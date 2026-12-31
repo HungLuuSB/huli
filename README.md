@@ -16,7 +16,7 @@ A small native Linux app, written in Rust. No browser inside, no account, no clo
 
 </div>
 
-![Huli finds a bug, asks before it changes the file, runs the tests, then switches themes and layouts](screenshots/demo.webp)
+![Huli finds a bug, asks before it changes the file, and runs the tests. Then themes and layouts change in the settings](screenshots/demo.webp)
 
 Huli is a desktop app for the [RustingStrata](https://github.com/RustingStudio/RustingStrata) model server.
 It has two modes. **Chat** is for questions, writing and pictures. **Code** lets the model work in a
