@@ -2,7 +2,8 @@
 
 use super::{App, Mode};
 use crate::server::State;
-use crate::store::{Look, Role, Thinking};
+use crate::store::{Role, Thinking};
+use crate::theme;
 use eframe::egui;
 
 #[derive(Clone, PartialEq)]
@@ -11,7 +12,7 @@ enum Action {
     Think,
     Level(Thinking),
     Themes,
-    Theme(Look),
+    Theme(&'static str),
     Add,
     Retry,
     Copy,
@@ -41,14 +42,6 @@ pub struct Command {
     /// Whether it can be used right now.
     pub ready: bool,
     action: Action,
-}
-
-pub fn about_theme(look: Look) -> &'static str {
-    match look {
-        Look::Night => "near black with purple",
-        Look::Paper => "light, warm paper",
-        Look::Mono => "black, white and gray",
-    }
 }
 
 pub fn about(level: Thinking) -> &'static str {
@@ -82,14 +75,14 @@ impl App {
                 .collect();
         }
         if let Some(name) = typed.strip_prefix("/theme ") {
-            let fits = Look::ALL.iter().filter(|l| l.name().starts_with(name.trim()));
+            let fits = theme::NAMES.into_iter().filter(|n| n.starts_with(name.trim()));
             return fits
-                .map(|l| Command {
-                    name: format!("/theme {}", l.name()),
-                    about: about_theme(*l).into(),
-                    note: if *l == self.config.theme { "now".into() } else { String::new() },
+                .map(|n| Command {
+                    name: format!("/theme {n}"),
+                    about: if self.theme(n).is_light() { "light".into() } else { "dark".into() },
+                    note: if n == self.config.theme { "now".into() } else { String::new() },
                     ready: true,
-                    action: Action::Theme(*l),
+                    action: Action::Theme(n),
                 })
                 .collect();
         }
@@ -160,7 +153,7 @@ impl App {
                 self.open(None);
             }
             Action::Level(level) => self.set_thinking(level),
-            Action::Theme(look) => self.set_theme(ctx, look),
+            Action::Theme(name) => self.set_theme(ctx, name),
             Action::Add => self.choose_files(),
             Action::Retry => self.retry(),
             Action::Copy => {
@@ -174,11 +167,24 @@ impl App {
         }
     }
 
-    pub fn set_theme(&mut self, ctx: &egui::Context, look: Look) {
-        crate::theme::select(ctx, look);
+    pub fn set_theme(&mut self, ctx: &egui::Context, name: &str) {
         let mut config = self.config.clone();
-        config.theme = look;
+        config.theme = name.to_owned();
         self.set_config(config);
+        self.recolor(ctx);
+    }
+
+    /// Applies the theme and the changes to it.
+    pub fn recolor(&mut self, ctx: &egui::Context) {
+        let changes = self.config.colors.get(&self.config.theme).cloned().unwrap_or_default();
+        if let Some(p) = theme::select(ctx, &self.config.theme, &changes) {
+            self.problem = Some(p);
+        }
+    }
+
+    /// A theme as it would look, with the changes to it.
+    pub fn theme(&self, name: &str) -> theme::Theme {
+        theme::named(name, self.config.colors.get(name).unwrap_or(&Default::default())).0
     }
 
     pub fn set_thinking(&mut self, level: Thinking) {

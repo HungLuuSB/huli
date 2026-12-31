@@ -1,12 +1,12 @@
 //! Drawing the window.
 
-use super::commands::{about, about_theme};
+use super::commands::about;
 use super::{App, Mode};
 use crate::files::{File, Kind as FileKind, Source};
 use crate::markdown::{self, Block};
 use crate::server::State;
-use crate::store::{Config, Look, Message, Messages, Preset, Role, Sampling, Sidebar, Status, Thinking, Width};
-use crate::theme::{bold, regular, t};
+use crate::store::{Config, Message, Messages, Preset, Role, Sampling, Sidebar, Status, Thinking, Width};
+use crate::theme::{self, bold, regular, t};
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
 use chrono::{Local, TimeZone};
 use eframe::egui::{
@@ -42,6 +42,12 @@ pub struct ViewState {
     loaded: Vec<(String, egui::ColorImage)>,
     /// Pictures to load after this frame.
     pub wanted: Vec<String>,
+    /// Whether the colors of the theme are being changed in the settings.
+    customize: bool,
+    /// The color code being typed: its key and text.
+    code: Option<(&'static str, String)>,
+    /// A color was changed and is not saved yet.
+    recolored: bool,
     /// Whether the programs for a screenshot are installed.
     screenshots: bool,
 }
@@ -66,6 +72,9 @@ impl Default for ViewState {
             thumbs: HashMap::new(),
             loaded: Vec::new(),
             wanted: Vec::new(),
+            customize: false,
+            code: None,
+            recolored: false,
             screenshots: installed("slurp") && installed("grim"),
         }
     }
@@ -860,10 +869,14 @@ impl App {
         ScrollArea::vertical().id_salt("settings").auto_shrink(false).show(ui, |ui| {
             centered(ui, t.empty, |ui| {
                 ui.add_space(14.0);
-                heading(ui, "display");
+                heading(ui, "theme");
+                self.theme_settings(ui);
+                c.theme = self.config.theme.clone();
+                c.colors = self.config.colors.clone();
+                ui.add_space(18.0);
+                heading(ui, "layout");
                 self.layout_settings(ui);
                 c.layout = self.config.layout.clone();
-                c.theme = self.config.theme;
                 ui.add_space(18.0);
                 heading(ui, "model");
                 self.model_settings(ui);
@@ -900,7 +913,7 @@ impl App {
                 input(ui, &mut c.server_command, "~/.local/bin/qwenrs", width);
                 label(ui, "port of the server on this computer");
                 number(ui, egui::DragValue::new(&mut c.port).range(1..=65535));
-                label(ui, "single colors, the font and sizes can be changed in this file");
+                label(ui, "the font, sizes, and colors for every theme can be changed in this file");
                 text(ui, self.paths.theme().display().to_string(), t.small, t.ink);
                 ui.add_space(14.0);
             });
@@ -920,8 +933,15 @@ fn inputs(images: bool) -> &'static str {
 
 /// A row of the settings: a name and its control.
 fn setting(ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)) {
+    let width = ui.available_width();
+    setting_in(ui, vec2(width, 24.0), name, add);
+}
+
+/// The same with a fixed size, for taller controls and for several next to each other.
+fn setting_in(ui: &mut Ui, size: egui::Vec2, name: &str, add: &mut dyn FnMut(&mut Ui)) {
     let t = t();
-    ui.horizontal(|ui| {
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_size(size);
         let (r, response) = ui.allocate_exact_size(vec2(130.0, 24.0), Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, name));
         ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, name, regular(t.small), t.muted);
@@ -963,7 +983,8 @@ fn parameters(ui: &mut Ui, c: &mut Config) {
     share(ui, "dry", dry_multiplier, 2.0, "avoids repeating whole passages, 0.8 is usual");
     number(ui, "longest reply", max_tokens, 65_536, 16.0, "in tokens, with the thinking");
     number(ui, "longest thinking", &mut c.thinking_budget, 32_768, 16.0, "in tokens");
-    setting(ui, "stop at", &mut |ui| {
+    let width = ui.available_width();
+    setting_in(ui, vec2(width, 32.0), "stop at", &mut |ui| {
         input(ui, stop, "none", 90.0 + 60.0);
         about(ui, "ends the reply before this text");
     });
@@ -1110,17 +1131,93 @@ fn command_list(area: &egui::Response, commands: &[super::commands::Command], ma
 }
 
 impl App {
+    /// The themes as small previews, and the colors of the chosen one. These apply at once.
+    fn theme_settings(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let columns = 4;
+        let gap = 6.0;
+        let width = ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32).floor();
+        let mut picked = None;
+        for names in theme::NAMES.chunks(columns) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for name in names {
+                    if preview(ui, name, &self.theme(name), width, *name == self.config.theme) {
+                        picked = Some(*name);
+                    }
+                }
+            });
+        }
+        if let Some(name) = picked {
+            self.view.code = None;
+            self.set_theme(&ctx, name);
+        }
+        let changed = self.config.colors.contains_key(&self.config.theme);
+        ui.horizontal(|ui| {
+            let open = self.view.customize;
+            let icon = if open { Icon::Down } else { Icon::Right };
+            if button("customize colors").icon(icon).kind(Kind::Quiet).show(ui).clicked() {
+                self.view.customize = !open;
+            }
+            if changed && button("reset colors").icon(Icon::Retry).kind(Kind::Quiet).show(ui).clicked() {
+                self.view.code = None;
+                let mut config = self.config.clone();
+                config.colors.remove(&config.theme);
+                self.set_config(config);
+                self.recolor(&ctx);
+            }
+        });
+        if self.view.customize {
+            let look = self.theme(&self.config.theme);
+            for pair in theme::COLORS.chunks(2) {
+                ui.horizontal(|ui| {
+                    for (key, label) in pair {
+                        self.color_setting(ui, key, label, look.color(key));
+                    }
+                });
+            }
+        }
+        // Dragging in the picker changes a color many times, so wait for the end to save.
+        if self.view.recolored && !ui.input(|i| i.pointer.any_down()) {
+            self.view.recolored = false;
+            self.disk.save_config(&self.config);
+        }
+    }
+
+    /// A color: a picker, and its code to type or paste.
+    fn color_setting(&mut self, ui: &mut Ui, key: &'static str, label: &str, now: Color32) {
+        let mut color = now;
+        let size = vec2(((ui.max_rect().width() - 6.0) / 2.0).floor(), 32.0);
+        setting_in(ui, size, label, &mut |ui| {
+            egui::color_picker::color_edit_button_srgba(ui, &mut color, egui::color_picker::Alpha::Opaque);
+            let mut code = match &self.view.code {
+                Some((k, text)) if *k == key => text.clone(),
+                _ => theme::hex(now),
+            };
+            let r = input(ui, &mut code, "#rrggbb", 90.0);
+            r.widget_info(|| WidgetInfo::labeled(egui::Role::TextInput, true, format!("{label} code")));
+            if r.has_focus() {
+                if r.changed()
+                    && let Some(c) = theme::parse_color(&code)
+                {
+                    color = c;
+                }
+                self.view.code = Some((key, code));
+            } else if r.lost_focus() {
+                self.view.code = None;
+            }
+        });
+        if color != now {
+            let name = self.config.theme.clone();
+            self.config.colors.entry(name).or_default().insert(key.into(), theme::hex(color));
+            self.view.recolored = true;
+            let ctx = ui.ctx().clone();
+            self.recolor(&ctx);
+        }
+    }
+
     /// These apply at once.
     fn layout_settings(&mut self, ui: &mut Ui) {
-        setting(ui, "theme", &mut |ui| {
-            let all: Vec<_> = Look::ALL.iter().map(|l| (*l, l.name())).collect();
-            if let Some(look) = choices(ui, self.config.theme, &all) {
-                let ctx = ui.ctx().clone();
-                self.set_theme(&ctx, look);
-            }
-            ui.add_space(6.0);
-            ui.add(Label::new(RichText::new(about_theme(self.config.theme)).size(t().small).color(t().muted)));
-        });
         let mut l = self.config.layout.clone();
         let presets: Vec<_> = Preset::ALL.iter().map(|p| (Some(*p), p.name())).collect();
         fn names<T: Copy + std::fmt::Debug>(all: &[T]) -> Vec<(T, String)> {
@@ -1184,6 +1281,23 @@ impl App {
 
 fn mtp(n: u64) -> String {
     if n == 0 { "off".into() } else { n.to_string() }
+}
+
+/// A theme's name in its own colors. Returns true when it was picked.
+fn preview(ui: &mut Ui, name: &str, look: &theme::Theme, width: f32, on: bool) -> bool {
+    let t = t();
+    let (r, response) = ui.allocate_exact_size(vec2(width, 44.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
+    let p = ui.painter();
+    let line = if on { t.ink } else if response.hovered() { t.muted } else { t.line };
+    p.rect(r, 0.0, look.bg, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    let galley = elided(ui, name, regular(t.small), look.ink, width - 18.0);
+    p.galley((r.min + vec2(9.0, 6.0)).round(), galley, look.ink);
+    let colors = [look.accent, look.code_keyword, look.code_string, look.code_number, look.code_function, look.muted];
+    for (i, c) in colors.into_iter().enumerate() {
+        p.rect_filled(Rect::from_min_size(pos2(r.left() + 9.0 + i as f32 * 14.0, r.bottom() - 15.0), vec2(10.0, 6.0)), 0.0, c);
+    }
+    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 /// A centered column of at most `width`, with room at the sides.

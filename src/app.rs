@@ -115,7 +115,7 @@ impl App {
     pub fn new(ctx: &egui::Context, paths: Paths, config: Config, problem: Option<String>) -> Self {
         let (tx, inbox) = channel();
         let events = Events { tx, ctx: ctx.clone() };
-        theme::select(ctx, config.theme);
+        let problem = theme::select(ctx, &config.theme, &config.colors.get(&config.theme).cloned().unwrap_or_default()).or(problem);
         Self {
             poller: Poller::start(config.port, events.clone()),
             disk: Disk::start(paths.clone(), events.clone()),

@@ -3,7 +3,9 @@
 use crate::app::{Event, Events};
 use crate::files::File;
 use crate::skills;
+use crate::theme::{self, Changes};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -114,9 +116,13 @@ pub struct Config {
     pub thinking: Thinking,
     /// Thinking tokens at most. 0 leaves the server's own limit.
     pub thinking_budget: u32,
-    pub theme: Look,
+    /// The name of the color theme.
+    pub theme: String,
     pub sampling: Sampling,
     pub layout: Layout,
+    /// Changed colors, by theme.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub colors: BTreeMap<String, Changes>,
 }
 
 /// More parameters for the model. 0 or an empty text leaves the server's own value.
@@ -196,7 +202,6 @@ macro_rules! choice {
 // How long the model reasons before it answers. The server treats any other name
 // like "high".
 choice!(Thinking: Off, Low, High, Xhigh);
-choice!(Look: Night, Paper, Mono);
 choice!(Preset: Focus, Normal, Full);
 choice!(Sidebar: Left, Right, Hidden);
 choice!(Messages: Plain, Boxes);
@@ -212,9 +217,10 @@ impl Default for Config {
             temperature: 0.7,
             thinking: Thinking::Off,
             thinking_budget: 0,
-            theme: Look::Night,
+            theme: theme::NAMES[0].into(),
             sampling: Sampling::default(),
             layout: Layout::default(),
+            colors: BTreeMap::new(),
         }
     }
 }
@@ -422,6 +428,7 @@ mod tests {
     fn settings_survive_a_round_trip_and_missing_keys() {
         let mut c = Config::default();
         c.layout.sidebar = Sidebar::Right;
+        c.colors.entry("nord".into()).or_default().insert("accent".into(), "#ffffff".into());
         assert_eq!(toml::from_str::<Config>(&toml::to_string_pretty(&c).unwrap()).unwrap(), c);
         let c: Config = toml::from_str("port = 9\n[layout]\nwidth = \"wide\"").unwrap();
         assert_eq!((c.port, c.layout.width, c.layout.status), (9, Width::Wide, Status::Short));

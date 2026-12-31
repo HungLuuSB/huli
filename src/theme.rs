@@ -1,42 +1,57 @@
-//! The window's look. All values come from `assets/theme.toml`, with overrides
-//! from `~/.config/huli/theme.toml`.
+//! The window's look. The "night" theme, the font and the sizes come from `assets/theme.toml`,
+//! the other themes from `assets/palettes.toml`. `~/.config/huli/theme.toml` replaces keys in
+//! every theme, and the settings can change the colors of a single one.
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke};
-use crate::store::Look;
 use serde::Deserialize;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeMap;
+use std::sync::{Arc, OnceLock, RwLock};
+use toml::Table;
 
 const DEFAULTS: &str = include_str!("../assets/theme.toml");
+const PALETTES: &str = include_str!("../assets/palettes.toml");
 
-/// What a theme replaces in the defaults.
-fn colors(look: Look) -> &'static str {
-    match look {
-        Look::Night => "",
-        Look::Paper => include_str!("../assets/themes/paper.toml"),
-        Look::Mono => include_str!("../assets/themes/mono.toml"),
-    }
-}
+pub const NAMES: [&str; 17] = [
+    "night",
+    "paper",
+    "mono",
+    "tokyo-night",
+    "ethereal",
+    "catppuccin",
+    "catppuccin-latte",
+    "gruvbox",
+    "nord",
+    "everforest",
+    "kanagawa",
+    "rose-pine",
+    "rose-pine-dawn",
+    "dracula",
+    "one-dark",
+    "solarized",
+    "matte-black",
+];
 
-#[derive(Deserialize)]
-struct Raw {
-    bg: String,
-    surface: String,
-    raised: String,
-    ink: String,
-    muted: String,
-    line: String,
-    accent: String,
-    accent_ink: String,
-    error: String,
-    added: String,
-    fox: String,
-    fox_cheek: String,
-    fox_eye: String,
-    code_keyword: String,
-    code_string: String,
-    code_number: String,
-    code_function: String,
+/// The colors that can be changed in the settings: key and label.
+pub const COLORS: [(&str, &str); 12] = [
+    ("bg", "background"),
+    ("surface", "panels"),
+    ("line", "lines"),
+    ("ink", "text"),
+    ("muted", "dim text"),
+    ("accent", "accent"),
+    ("error", "errors"),
+    ("added", "added lines"),
+    ("code_keyword", "code: keyword"),
+    ("code_string", "code: string"),
+    ("code_number", "code: number"),
+    ("code_function", "code: function"),
+];
+
+/// Changed colors of one theme, by key.
+pub type Changes = BTreeMap<String, String>;
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+struct Sizes {
     font: String,
     text: f32,
     small: f32,
@@ -47,7 +62,7 @@ struct Raw {
     empty: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Theme {
     pub bg: Color32,
     pub surface: Color32,
@@ -76,68 +91,176 @@ pub struct Theme {
     pub empty: f32,
 }
 
-/// All themes, in the order of [`Look::ALL`].
-static THEMES: OnceLock<Vec<Theme>> = OnceLock::new();
-static ACTIVE: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE: RwLock<Option<Arc<Theme>>> = RwLock::new(None);
+/// The user's own theme.toml.
+static USER: OnceLock<Table> = OnceLock::new();
 
 /// The active theme.
-pub fn t() -> &'static Theme {
-    &THEMES.get_or_init(|| all(None).expect("the built-in themes are valid"))[ACTIVE.load(Ordering::Relaxed)]
-}
-
-fn all(user: Option<&str>) -> Result<Vec<Theme>, String> {
-    Look::ALL.iter().map(|l| parse(*l, user)).collect()
-}
-
-fn color(name: &str, s: &str) -> Result<Color32, String> {
-    Color32::from_hex(s).map_err(|_| format!("theme.toml: {name} = \"{s}\" is not a #rrggbb color"))
-}
-
-fn parse(look: Look, user: Option<&str>) -> Result<Theme, String> {
-    let mut table: toml::Table = DEFAULTS.parse().map_err(|e| format!("built-in theme: {e}"))?;
-    table.extend(colors(look).parse::<toml::Table>().map_err(|e| format!("built-in theme: {e}"))?);
-    if let Some(user) = user {
-        let over: toml::Table = user.parse().map_err(|e| format!("theme.toml: {e}"))?;
-        table.extend(over);
+pub fn t() -> Arc<Theme> {
+    if let Some(t) = &*ACTIVE.read().unwrap() {
+        return t.clone();
     }
-    let r: Raw = table.try_into().map_err(|e| format!("theme.toml: {e}"))?;
+    ACTIVE.write().unwrap().get_or_insert_with(|| Arc::new(named(NAMES[0], &Changes::new()).0)).clone()
+}
+
+/// Reads the user's theme.toml. A broken one is left out, with a message.
+pub fn init(user: Option<&str>) -> Option<String> {
+    let table = user?.parse::<Table>().map_err(|e| format!("theme.toml: {}", e.message()));
+    match table.and_then(|t| build(NAMES[0], &t, &Changes::new()).map(|_| t)) {
+        Ok(t) => {
+            let _ = USER.set(t);
+            None
+        }
+        Err(e) => Some(e),
+    }
+}
+
+/// A theme with the user's changes. When that fails, the plain "night" and a message.
+pub fn named(name: &str, changes: &Changes) -> (Theme, Option<String>) {
+    let none = Table::new();
+    match build(name, USER.get().unwrap_or(&none), changes) {
+        Ok(t) => (t, None),
+        Err(e) => (build(NAMES[0], &none, &Changes::new()).expect("the built-in theme is valid"), Some(e)),
+    }
+}
+
+/// Changes the colors of a running window.
+pub fn select(ctx: &egui::Context, name: &str, changes: &Changes) -> Option<String> {
+    let (theme, problem) = named(name, changes);
+    *ACTIVE.write().unwrap() = Some(Arc::new(theme));
+    style(ctx);
+    problem
+}
+
+pub fn hex(c: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.r(), c.g(), c.b())
+}
+
+pub fn parse_color(s: &str) -> Option<Color32> {
+    let digits = s.trim().trim_start_matches('#');
+    let full = matches!(digits.len(), 3 | 6);
+    full.then(|| Color32::from_hex(&format!("#{digits}")).ok()).flatten()
+}
+
+fn build(name: &str, user: &Table, changes: &Changes) -> Result<Theme, String> {
+    static BUILT_IN: OnceLock<(Table, Table)> = OnceLock::new();
+    let (night, palettes) = BUILT_IN.get_or_init(|| {
+        (DEFAULTS.parse().expect("the built-in theme is valid"), PALETTES.parse().expect("the built-in palettes are valid"))
+    });
+    let palette = match name {
+        "night" => night,
+        _ => palettes.get(name).and_then(|p| p.as_table()).ok_or_else(|| format!("there is no theme named {name}"))?,
+    };
+    let mut sizes = night.clone();
+    sizes.extend(user.clone());
+    let s: Sizes = sizes.try_into().map_err(|e: toml::de::Error| format!("theme.toml: {}", e.message()))?;
+
+    // What the user chose is used exactly as it is.
+    let own = |key: &str| -> Result<Option<Color32>, String> {
+        let Some(v) = changes.get(key).map(String::as_str).or(user.get(key).map(|v| v.as_str().unwrap_or("?"))) else {
+            return Ok(None);
+        };
+        parse_color(v).map(Some).ok_or_else(|| format!("the theme's {key} = \"{v}\" is not a #rrggbb color"))
+    };
+    let given = |key: &str| palette.get(key).and_then(|v| parse_color(v.as_str()?));
+    let needed = |key: &str| given(key).ok_or_else(|| format!("the theme {name} has no {key}"));
+
+    let (own_bg, own_ink) = (own("bg")?, own("ink")?);
+    let bg = own_bg.map_or_else(|| needed("bg"), Ok)?;
+    let ink = own_ink.map_or_else(|| needed("ink"), Ok)?;
+    // Panels and lines follow a changed background.
+    let made = |key: &str, changed: bool, share: f32| -> Result<Color32, String> {
+        let given = if changed { None } else { given(key) };
+        Ok(own(key)?.or(given).unwrap_or_else(|| bg.lerp_to_gamma(ink, share)))
+    };
+    let surface = made("surface", own_bg.is_some(), 0.06)?;
+    let line = made("line", own_bg.is_some(), 0.16)?;
+    let raised = own("raised")?
+        .or(given("raised").filter(|_| own_bg.is_none() && own("surface").is_ok_and(|s| s.is_none())))
+        .unwrap_or_else(|| bg.lerp_to_gamma(surface, 0.5));
+    let text = |key: &str| -> Result<Color32, String> {
+        match own(key)? {
+            Some(c) => Ok(c),
+            None => Ok(readable(needed(key)?, ink, &[bg, surface, raised])),
+        }
+    };
+    let accent = text("accent")?;
+    let (light, dark) = if brightness(bg) > brightness(ink) { (bg, ink) } else { (ink, bg) };
+    let on_accent = [light, dark, Color32::WHITE, Color32::BLACK];
+    let best = |a: &Color32, b: &Color32| contrast(*a, accent).total_cmp(&contrast(*b, accent));
+    let accent_ink = on_accent.iter().copied().find(|c| contrast(*c, accent) >= READABLE).or(on_accent.iter().copied().max_by(best));
     Ok(Theme {
-        bg: color("bg", &r.bg)?,
-        surface: color("surface", &r.surface)?,
-        raised: color("raised", &r.raised)?,
-        ink: color("ink", &r.ink)?,
-        muted: color("muted", &r.muted)?,
-        line: color("line", &r.line)?,
-        accent: color("accent", &r.accent)?,
-        accent_ink: color("accent_ink", &r.accent_ink)?,
-        error: color("error", &r.error)?,
-        added: color("added", &r.added)?,
-        fox: color("fox", &r.fox)?,
-        fox_cheek: color("fox_cheek", &r.fox_cheek)?,
-        fox_eye: color("fox_eye", &r.fox_eye)?,
-        code_keyword: color("code_keyword", &r.code_keyword)?,
-        code_string: color("code_string", &r.code_string)?,
-        code_number: color("code_number", &r.code_number)?,
-        code_function: color("code_function", &r.code_function)?,
-        font: r.font,
-        text: r.text.clamp(8.0, 40.0),
-        small: r.small.clamp(8.0, 40.0),
-        label: r.label.clamp(8.0, 40.0),
-        line_height: r.line_height.clamp(1.0, 3.0),
-        sidebar: r.sidebar.clamp(160.0, 600.0),
-        column: r.column.clamp(300.0, 4000.0),
-        empty: r.empty.clamp(300.0, 4000.0),
+        bg,
+        surface,
+        raised,
+        ink,
+        muted: text("muted")?,
+        line,
+        accent,
+        accent_ink: own("accent_ink")?.or(accent_ink).unwrap_or(bg),
+        error: text("error")?,
+        added: text("added")?,
+        // The fox stays green, whatever the theme.
+        fox: own("fox")?.or(night.get("fox").and_then(|v| parse_color(v.as_str()?))).unwrap_or(ink),
+        fox_cheek: own("fox_cheek")?.unwrap_or(light),
+        fox_eye: own("fox_eye")?.unwrap_or(dark),
+        code_keyword: text("code_keyword")?,
+        code_string: text("code_string")?,
+        code_number: text("code_number")?,
+        code_function: text("code_function")?,
+        font: s.font,
+        text: s.text.clamp(8.0, 40.0),
+        small: s.small.clamp(8.0, 40.0),
+        label: s.label.clamp(8.0, 40.0),
+        line_height: s.line_height.clamp(1.0, 3.0),
+        sidebar: s.sidebar.clamp(160.0, 600.0),
+        column: s.column.clamp(300.0, 4000.0),
+        empty: s.empty.clamp(300.0, 4000.0),
     })
 }
 
-/// Loads the themes. A broken user file gives the built-in ones and a message.
-pub fn init(user: Option<&str>) -> Option<String> {
-    let (themes, problem) = match all(user) {
-        Ok(themes) => (themes, None),
-        Err(e) => (all(None).expect("the built-in themes are valid"), Some(e)),
-    };
-    let _ = THEMES.set(themes);
-    problem
+impl Theme {
+    /// The color with this key of [`COLORS`].
+    pub fn color(&self, key: &str) -> Color32 {
+        match key {
+            "bg" => self.bg,
+            "surface" => self.surface,
+            "line" => self.line,
+            "muted" => self.muted,
+            "accent" => self.accent,
+            "error" => self.error,
+            "added" => self.added,
+            "code_keyword" => self.code_keyword,
+            "code_string" => self.code_string,
+            "code_number" => self.code_number,
+            "code_function" => self.code_function,
+            _ => self.ink,
+        }
+    }
+
+    pub fn is_light(&self) -> bool {
+        brightness(self.bg) > brightness(self.ink)
+    }
+}
+
+/// The contrast that normal text needs, by the usual formula (WCAG AA).
+const READABLE: f32 = 4.5;
+
+fn brightness(c: Color32) -> f32 {
+    let [r, g, b, _] = egui::Rgba::from(c).to_array();
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn contrast(a: Color32, b: Color32) -> f32 {
+    let (a, b) = (brightness(a) + 0.05, brightness(b) + 0.05);
+    a.max(b) / a.min(b)
+}
+
+/// Makes a color lighter or darker, just until it can be read on all these backgrounds.
+fn readable(c: Color32, ink: Color32, on: &[Color32]) -> Color32 {
+    let end = if brightness(ink) > brightness(on[0]) { Color32::WHITE } else { Color32::BLACK };
+    let mut steps = (0..=40).map(|i| c.lerp_to_gamma(end, i as f32 / 40.0));
+    steps.find(|c| on.iter().all(|b| contrast(*c, *b) >= READABLE)).unwrap_or(ink)
 }
 
 pub fn regular(size: f32) -> FontId {
@@ -180,12 +303,6 @@ pub fn apply(ctx: &egui::Context) {
     style(ctx);
 }
 
-/// Changes the colors of a running window.
-pub fn select(ctx: &egui::Context, look: Look) {
-    ACTIVE.store(look as usize, Ordering::Relaxed);
-    style(ctx);
-}
-
 fn style(ctx: &egui::Context) {
     let t = t();
     ctx.set_theme(egui::Theme::Dark);
@@ -200,7 +317,7 @@ fn style(ctx: &egui::Context) {
         s.spacing.scroll.floating_allocated_width = 0.0;
         s.interaction.tooltip_delay = 0.4;
         let v = &mut s.visuals;
-        v.dark_mode = t.bg.intensity() < 0.5;
+        v.dark_mode = !t.is_light();
         v.panel_fill = t.bg;
         v.window_fill = t.surface;
         v.extreme_bg_color = t.bg;
@@ -241,37 +358,54 @@ fn style(ctx: &egui::Context) {
 mod tests {
     use super::*;
 
+    fn changes(pairs: &[(&str, &str)]) -> Changes {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
     #[test]
     fn user_file_replaces_only_its_keys() {
-        let t = parse(Look::Night, Some("accent = \"#112233\"")).unwrap();
-        assert_eq!(t.accent, Color32::from_rgb(0x11, 0x22, 0x33));
-        assert_eq!(t.bg, Color32::from_rgb(0x0b, 0x0d, 0x0c));
+        let user: Table = "accent = \"#112233\"\ntext = 15.0".parse().unwrap();
+        for name in ["night", "nord"] {
+            let (plain, t) = (build(name, &Table::new(), &Changes::new()).unwrap(), build(name, &user, &Changes::new()).unwrap());
+            assert_eq!((t.accent, t.text), (Color32::from_rgb(0x11, 0x22, 0x33), 15.0));
+            assert_eq!((t.bg, t.ink, t.surface), (plain.bg, plain.ink, plain.surface));
+        }
+    }
+
+    #[test]
+    fn changed_colors_are_exact_and_panels_follow_the_background() {
+        let none = Table::new();
+        let t = build("night", &none, &changes(&[("bg", "#ffffff"), ("ink", "#000000"), ("muted", "#eee")])).unwrap();
+        assert_eq!((t.bg, t.muted), (Color32::WHITE, Color32::from_rgb(0xee, 0xee, 0xee)));
+        assert!(brightness(t.surface) > 0.8 && brightness(t.raised) > 0.8 && t.is_light());
+        for (key, _) in COLORS {
+            let t = build("dracula", &none, &changes(&[(key, "#123456")])).unwrap();
+            assert_eq!(hex(t.color(key)), "#123456", "{key}");
+        }
     }
 
     #[test]
     fn bad_values_are_reported() {
-        assert!(parse(Look::Night, Some("accent = \"purple\"")).unwrap_err().contains("accent"));
-        assert!(parse(Look::Night, Some("text = \"big\"")).is_err());
-    }
-
-    /// The usual contrast formula for text on a background.
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let light = |c: Color32| {
-            let [r, g, b, _] = egui::Rgba::from(c).to_array();
-            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
-        };
-        light(a).max(light(b)) / light(a).min(light(b))
+        let error = |user: &str, c: &[(&str, &str)]| build("night", &user.parse().unwrap(), &changes(c)).unwrap_err();
+        assert!(error("accent = \"purple\"", &[]).contains("accent"));
+        assert!(error("text = \"big\"", &[]).contains("theme.toml"));
+        assert!(error("", &[("bg", "#12")]).contains("bg"));
+        assert!(build("nope", &Table::new(), &Changes::new()).unwrap_err().contains("nope"));
+        assert_eq!(parse_color("7aa2f7"), parse_color(" #7AA2F7 "));
     }
 
     #[test]
-    fn every_theme_is_readable() {
-        for (look, t) in Look::ALL.iter().zip(all(None).unwrap()) {
+    fn every_theme_is_complete_and_readable() {
+        assert_eq!(PALETTES.parse::<Table>().unwrap().len() + 1, NAMES.len());
+        for name in NAMES {
+            let t = build(name, &Table::new(), &Changes::new()).unwrap();
             for bg in [t.bg, t.surface, t.raised] {
-                for ink in [t.ink, t.muted, t.accent, t.error, t.code_keyword, t.code_string, t.code_number, t.code_function] {
-                    assert!(contrast(ink, bg) >= 4.5, "{look:?}: {ink:?} on {bg:?} is {:.1}", contrast(ink, bg));
+                for (key, _) in &COLORS[3..] {
+                    let c = contrast(t.color(key), bg);
+                    assert!(c >= READABLE, "{name}: {key} on {bg:?} has a contrast of {c:.1}");
                 }
             }
-            assert!(contrast(t.accent_ink, t.accent) >= 4.5);
+            assert!(contrast(t.accent_ink, t.accent) >= READABLE, "{name}");
         }
     }
 }

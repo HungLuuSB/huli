@@ -10,7 +10,8 @@ without any web engine.
 - Commands: type `/` for a list
 - Pictures, videos, text files and PDFs can be added to a message: with `+`, or paste a picture
 - Settings for the model: temperature, top p, top k, min p, penalties, limits and MTP
-- Three themes: night, paper and mono
+- 17 color themes, such as tokyo-night, ethereal, catppuccin, gruvbox and nord, each with
+  colors you can change, and layout presets
 - Chats are saved locally, and can be renamed, deleted and found by title
 - One request at a time: a second chat waits for the first
 - Starts and stops the model server, and frees the video memory on request
@@ -69,7 +70,7 @@ Huli only stops a server it started itself, and does so when it closes.
 |---|---|
 | `/new`, `/clear` | start a new chat with an empty context, the old one stays in the list |
 | `/thinking low` | set the thinking: `off`, `low`, `high` or `xhigh` |
-| `/theme paper` | change the colors: `night`, `paper` or `mono` |
+| `/theme nord` | change the colors, with a list of all themes |
 | `/add` | add files or pictures |
 | `/retry` | ask for the last reply again |
 | `/copy` | copy the last reply |
@@ -94,8 +95,10 @@ a skill instead of doing them.
 | `~/.local/share/huli/files/` | copies of files added to messages, deleted with their chat |
 | `~/.local/share/huli/server.log` | output of the server Huli started |
 
-To change a color, copy its line from [assets/theme.toml](assets/theme.toml) into
-your own `theme.toml`. For example, `accent = "#7fd18b"` makes the accent green.
+Pick a theme in the settings, and use "customize colors" there to change the colors of that
+theme. To change the font, a size, or a color in every theme, copy its line from
+[assets/theme.toml](assets/theme.toml) into your own `theme.toml`. For example,
+`accent = "#7fd18b"` makes the accent green everywhere.
 
 ## Tests
 

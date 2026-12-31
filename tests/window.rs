@@ -636,6 +636,36 @@ fn parameters_theme_and_mtp_can_be_set() {
     assert!(saved.contains("theme = \"night\"") && saved.contains("stop = \"END\""), "{saved}");
 }
 
+#[test]
+fn themes_can_be_picked_and_their_colors_changed() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("themes", port, "none");
+    w.see("ready");
+    w.click("settings");
+    w.click("tokyo-night");
+    w.click("customize colors");
+    let code = |w: &Window| w.h.get_by_label("accent code").accesskit_node().value().unwrap_or_default();
+    assert_eq!(code(&w), "#7aa2f7");
+    assert!(!w.shows("reset colors"));
+    w.h.get_by_label("accent code").click();
+    w.h.run_steps(2);
+    w.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    w.write("#ff0");
+    w.h.run_steps(2);
+    let file = w.dir.join("config/config.toml");
+    let saved = |what: &str| std::fs::read_to_string(&file).is_ok_and(|s| s.contains(what));
+    w.until("the color to be saved", |_| saved("[colors.tokyo-night]\naccent = \"#ffff00\""));
+
+    // Another theme has its own colors, and the changed one keeps them until it is reset.
+    w.click("nord");
+    assert_eq!(code(&w), "#88c0d0");
+    w.click("tokyo-night");
+    assert_eq!(code(&w), "#ffff00");
+    w.click("reset colors");
+    assert_eq!(code(&w), "#7aa2f7");
+    w.until("the change to be gone", |_| saved("theme = \"tokyo-night\"") && !saved("[colors"));
+}
+
 /// Needs a real server: `cargo test -- --ignored`
 #[test]
 #[ignore = "needs a running model server on port 8080"]
