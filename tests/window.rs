@@ -3,7 +3,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use eframe::egui::{Color32, ColorImage, Event, Key, Modifiers, OutputCommand};
+use eframe::egui::{self, Color32, ColorImage, Event, Key, Modifiers, OutputCommand};
 use huli::app::App;
 use huli::store::{Config, Paths};
 use huli::theme;
@@ -131,6 +131,12 @@ fn stream(c: &mut TcpStream, last: &str) -> std::io::Result<()> {
             delta("content", &format!("part{i} "))?;
         }
     }
+    if last.contains("tall") {
+        for i in 0..150 {
+            std::thread::sleep(Duration::from_millis(8));
+            delta("content", &format!("line {i}\n\n"))?;
+        }
+    }
     delta("content", &format!("echo: {last}"))?;
     write!(c, "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": {}, "finish_reason": "stop"}],
         "usage": {"completion_tokens": 7, "total_tokens": if last.contains("huge") { 60000 } else { 1234 }}, "timings": {"predicted_per_second": 42.5}}))
@@ -220,7 +226,7 @@ impl Window {
 
     fn start(dir: PathBuf, paths: Paths, config: Config, folder: Option<PathBuf>) -> Self {
         let mut app = None;
-        let h = Harness::builder().with_size([1200.0, 800.0]).allow_missing_glyphs().with_context_setup(theme::apply).build_ui(move |ui| {
+        let h = Harness::builder().with_size([1200.0, 800.0]).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_context_setup(theme::apply).build_ui(move |ui| {
             let app = app.get_or_insert_with(|| {
                 let mut app = App::new(ui.ctx(), paths.clone(), config.clone(), None);
                 folder.iter().for_each(|f| app.open_folder(f.clone()));
@@ -319,6 +325,33 @@ fn a_reply_streams_and_is_saved() {
     assert_eq!(w.saved()[0]["messages"].as_array().unwrap().len(), 4);
     w.click("hello fox");
     w.see("echo: and again");
+}
+
+#[test]
+fn a_new_question_is_followed_from_anywhere() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("follow", port, "none");
+    // The test window scrolls at once, unlike a real one.
+    w.h.ctx.all_styles_mut(|s| s.scroll_animation = Default::default());
+    w.say("tall first");
+    w.see("echo: tall first");
+    w.say("tall second");
+    w.see("echo: tall second");
+    w.h.hover_at(egui::pos2(700.0, 300.0));
+    w.h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 500.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    w.h.run_steps(30);
+    let bottom = |w: &Window, text: &str| w.h.get_by_label(text).rect().bottom();
+    assert!(bottom(&w, "echo: tall second") > 800.0, "scrolled up");
+    w.say("tall third");
+    w.see("echo: tall third");
+    w.h.run_steps(10);
+    assert!(bottom(&w, "echo: tall third") < 700.0, "{}", bottom(&w, "echo: tall third"));
 }
 
 #[test]

@@ -1023,7 +1023,8 @@ impl App {
                     text(ui, format!("waiting for {who} to finish…"), t.small, t.muted);
                 }
                 if follow {
-                    ui.scroll_to_cursor(Some(Align::BOTTOM));
+                    // At once: a reply that grows meanwhile would keep ahead, and never be followed.
+                    ui.scroll_to_cursor_animation(Some(Align::BOTTOM), egui::style::ScrollAnimation::none());
                 }
             });
         });
