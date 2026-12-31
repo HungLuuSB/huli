@@ -12,7 +12,7 @@ use crate::server;
 use crate::store::{Sampling, Thinking, Tool, write};
 use crate::web;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -332,9 +332,7 @@ fn prepare(job: &Job) -> std::io::Result<()> {
     let mut model = json!({
         "id": job.model,
         "reasoning": true,
-        "thinkingLevelMap": {
-            "off": "off", "minimal": null, "low": "low", "medium": null, "high": "high", "xhigh": "xhigh",
-        },
+        "thinkingLevelMap": Thinking::ALL.iter().map(|l| (l.name(), l.name().into())).collect::<Map<String, Value>>(),
         "input": if job.images { json!(["text", "image"]) } else { json!(["text"]) },
         "contextWindow": job.ctx,
         "samplingParams": server::parameters(job.temperature, job.thinking, job.thinking_budget, &job.sampling),

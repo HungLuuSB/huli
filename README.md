@@ -81,7 +81,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 **Model**
 
-- Thinking off, low, high or xhigh, temperature and other sampling settings, and MTP
+- The levels of thinking that your model has, temperature and other sampling settings, and MTP
 - Shows the speed and how full the context is, and summarizes long chats by itself
 - Starts and stops the server, switches the model, and frees the video memory
 - Skills in the [Agent Skills](https://agentskills.io) format
@@ -217,6 +217,10 @@ project is read.
 Thinking set to `low` or more works best here. With `off`, some models write their thoughts
 into the answer.
 
+The levels of thinking depend on the model: one has `medium`, another `xhigh` or `max`. Huli offers the
+levels that the server reports for the loaded model. When a model does not have the level you chose, Huli
+uses the closest one, and goes back to your choice with a model that has it.
+
 ### Web search
 
 It is off until you click "web off" at the message box, or type `/web`. The model can then search and
@@ -249,7 +253,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/new`, `/clear` | start a new chat or session with an empty context, the old one stays in the list |
 | `/plan add a login` | in Code mode: make a plan first, and start it when you agree |
 | `/web` | let the model search the web, or not any more |
-| `/thinking low` | set the thinking: `off`, `low`, `high` or `xhigh` |
+| `/thinking low` | set the thinking to one of the levels of your model |
 | `/theme nord` | change the colors, with a list of all themes |
 | `/layout tiles` | change the layout, with a list of all presets |
 | `/compact` | summarize the older messages to make room. `/compact the code` says what matters most |

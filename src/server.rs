@@ -44,6 +44,8 @@ pub struct Snapshot {
     pub images: bool,
     /// Tokens guessed ahead per step, when the server says so.
     pub mtp: Option<u64>,
+    /// How long the model can think. Empty when the server does not say.
+    pub levels: Vec<Thinking>,
     pub last_error: Option<String>,
     /// Prompt tokens read so far and in total, while reading.
     pub reading: (u64, u64),
@@ -73,8 +75,11 @@ fn snapshot(port: u16, models: &mut Option<Model>) -> Snapshot {
         *models = None;
         return Snapshot { state: State::Offline, ..Default::default() };
     };
-    if models.is_none() {
-        *models = get(port, "/api/models").and_then(|m| model(&m));
+    // The server only knows the levels of thinking while the model is in memory.
+    let in_memory = s["loading"] != true && s["unloaded"] != true;
+    let served = s["model"].as_str().unwrap_or("");
+    if models.as_ref().is_none_or(|m| m.served != served || in_memory && m.levels.is_none()) {
+        *models = get(port, "/api/models").and_then(|m| model(&m)).map(|m| Model { served: served.to_owned(), ..m });
     }
     let state = match s["state"].as_str() {
         _ if s["loading"] == true => State::Loading,
@@ -101,6 +106,7 @@ fn snapshot(port: u16, models: &mut Option<Model>) -> Snapshot {
         model_id: m.id,
         images: m.images,
         mtp: m.mtp,
+        levels: m.levels.unwrap_or_default(),
         last_error: s["last_error"].as_str().map(str::to_owned),
         reading: match state {
             State::Reading => (
@@ -120,6 +126,10 @@ struct Model {
     bytes: u64,
     images: bool,
     mtp: Option<u64>,
+    /// None when the model was not in memory.
+    levels: Option<Vec<Thinking>>,
+    /// The name in the server's status, which changes with the model.
+    served: String,
 }
 
 /// The loaded model.
@@ -143,6 +153,12 @@ fn model(models: &Value) -> Option<Model> {
         bytes: m["bytes"].as_u64().unwrap_or(0),
         images: m["image"] == true,
         mtp: models["options"]["mtp"].as_u64(),
+        levels: (m["unloaded"] != true).then(|| {
+            let names = models["reasoning_effort"].as_array().into_iter().flatten().filter_map(Value::as_str);
+            let names: Vec<_> = names.filter_map(Thinking::named).collect();
+            Thinking::ALL.iter().copied().filter(|l| names.contains(l)).collect()
+        }),
+        served: String::new(),
     })
 }
 
@@ -521,6 +537,17 @@ mod tests {
         assert_eq!((m.name.as_str(), m.bytes, m.images, m.mtp), ("Fox-35B-IQ3", 5, true, Some(1)));
         let m = json!({"models": [{"id": "/m/tiny.gguf", "bytes": 1, "loaded": false}]});
         assert_eq!(model(&m).unwrap().name, "tiny");
+    }
+
+    #[test]
+    fn levels_of_thinking_come_from_the_model() {
+        let levels = |unloaded: bool, names: Value| {
+            model(&json!({"models": [{"id": "a", "loaded": true, "unloaded": unloaded}], "reasoning_effort": names})).unwrap().levels
+        };
+        use Thinking::*;
+        assert_eq!(levels(false, json!(["max", "none", "medium", "0.5"])), Some(vec![Off, Medium, Max]));
+        assert_eq!(levels(false, Value::Null), Some(vec![]), "an older server");
+        assert_eq!(levels(true, json!([])), None, "asked again when it is loaded");
     }
 
     #[test]

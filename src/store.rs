@@ -331,9 +331,8 @@ macro_rules! choice {
     };
 }
 
-// How long the model reasons before it answers. The server treats any other name
-// like "high".
-choice!(Thinking: Off, Low, High, Xhigh);
+// How long the model reasons before it answers. Every model has only some of these.
+choice!(Thinking: Off, Minimal, Low, Medium, High, Xhigh, Max);
 // What the agent may do without asking.
 choice!(Access: Ask, Auto, Full);
 choice!(Preset: Normal, Focus, Full, Tiles, Terminal, Soft, Mirror, Notebook);
@@ -345,6 +344,24 @@ choice!(Panels: Lines, Flat, Tiles);
 choice!(Corners: Square, Round);
 choice!(Width: Narrow, Normal, Wide, Full);
 choice!(Status: Short, Full, Hidden);
+
+impl Thinking {
+    /// Offered as long as the server does not say what the model has.
+    pub const COMMON: &[Self] = &[Self::Off, Self::Low, Self::High, Self::Xhigh];
+
+    /// The level with a name of the server.
+    pub fn named(name: &str) -> Option<Self> {
+        let name = if name == "none" { "off" } else { name };
+        Self::ALL.iter().copied().find(|l| l.name() == name)
+    }
+
+    /// The closest level that a model has, the lower one of two. It only becomes "off"
+    /// when the model has nothing else.
+    pub fn closest(self, levels: &[Self]) -> Self {
+        let far = |l: &Self| (self != Self::Off && *l == Self::Off, (*l as i32 - self as i32).abs(), *l as i32);
+        levels.iter().copied().min_by_key(far).unwrap_or(self)
+    }
+}
 
 impl Default for Config {
     fn default() -> Self {
@@ -603,6 +620,17 @@ fn load_chats(dir: &Path) -> (Vec<Chat>, Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinking_fits_the_model() {
+        use Thinking::*;
+        let some = [Off, Low, Medium, Max];
+        assert_eq!([Off, Minimal, Low, High, Xhigh, Max].map(|l| l.closest(&some)), [Off, Low, Low, Medium, Max, Max]);
+        assert_eq!(Off.closest(&[Low, High]), Low, "a model that always thinks");
+        assert_eq!(High.closest(&[Off]), Off, "a model that never thinks");
+        assert_eq!(Medium.closest(&[]), Medium, "nothing known about the model");
+        assert_eq!((Thinking::named("none"), Thinking::named("xhigh"), Thinking::named("0.5")), (Some(Off), Some(Xhigh), None));
+    }
 
     #[test]
     fn settings_survive_a_round_trip_and_missing_keys() {

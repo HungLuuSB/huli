@@ -26,6 +26,8 @@ struct Seen {
     disconnects: AtomicUsize,
     unloads: AtomicUsize,
     mtp: AtomicUsize,
+    /// The model in use, and its levels of thinking.
+    model: Mutex<(&'static str, Vec<&'static str>)>,
 }
 
 /// Answers "slow" messages slowly, refuses "refuse" once, and echoes the rest.
@@ -65,10 +67,10 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             seen.searches.lock().unwrap().push(search.to_owned());
             json("200 OK", json!({"results": [{"title": "Fox", "url": "https://fox.example/red", "content": "a red animal"}]}))
         }
-        "/api/stats" => json("200 OK", json!({"state": "idle", "ctx": 65536, "vram": [5e9, 6e9], "experts": [18, 82],
+        "/api/stats" => json("200 OK", json!({"state": "idle", "model": seen.model.lock().unwrap().0, "ctx": 65536, "vram": [5e9, 6e9], "experts": [18, 82],
             "loading": false, "unloaded": seen.unloads.load(SeqCst) > 0, "backend": "cuda", "device": "Test GPU"})),
         "/api/models" => json("200 OK", json!({"models": [{"id": "/m/Fox-1B-00001-of-00002.gguf", "bytes": 1u64 << 30, "loaded": true, "image": true}],
-            "options": {"mtp": seen.mtp.load(SeqCst)}})),
+            "options": {"mtp": seen.mtp.load(SeqCst)}, "reasoning_effort": seen.model.lock().unwrap().1})),
         "/api/load" => {
             let body: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(body["model"], "/m/Fox-1B-00001-of-00002.gguf");
@@ -1087,7 +1089,9 @@ fn the_agent_searches_only_through_huli() {
 #[ignore = "needs the pi coding agent"]
 fn the_model_sees_line_numbers_and_no_files_of_git() {
     let (port, seen) = fake_server();
+    *seen.model.lock().unwrap() = ("bear", vec!["medium"]);
     let mut w = Window::project("numbers", port, Some("pi"));
+    w.see("think medium");
     let den = w.dir.join("den");
     std::fs::create_dir_all(den.join(".git/hooks")).unwrap();
     std::fs::write(den.join(".git/config"), "paw = 1\n").unwrap();
@@ -1097,6 +1101,7 @@ fn the_model_sees_line_numbers_and_no_files_of_git() {
     let output = |w: &mut Window, tool: &str, args: Value| attempt(w, tool, args, None)["output"].as_str().unwrap().to_owned();
 
     assert_eq!(output(&mut w, "read", json!({"path": "src/den.rs"})), "1\tfn den() {}\n2\tfn paw() {}\n");
+    assert_eq!(seen.chats.lock().unwrap().last().unwrap()["reasoning_effort"], "medium");
     let sent = seen.chats.lock().unwrap().last().unwrap()["messages"].to_string();
     assert!(sent.contains("2\\tfn paw"), "the model gets them too: {sent}");
     let part = output(&mut w, "read", json!({"path": "long.txt", "offset": 41, "limit": 2}));
@@ -1137,8 +1142,10 @@ const DEN: &str = "fn den() {}\nfn paw() {}\n";
 #[test]
 #[ignore = "needs the pi coding agent"]
 fn deny_blocks_an_edit_and_a_command() {
-    let (port, _) = fake_server();
+    let (port, seen) = fake_server();
+    *seen.model.lock().unwrap() = ("bear", vec!["max"]);
     let mut w = Window::project("deny", port, Some("pi"));
+    w.see("think max");
     let den = w.dir.join("den");
     let read = |name: &str| std::fs::read_to_string(den.join(name)).unwrap();
     let edit = |from: &str, to: &str| json!({"path": "src/den.rs", "edits": [{"oldText": from, "newText": to}]});
@@ -1155,6 +1162,7 @@ fn deny_blocks_an_edit_and_a_command() {
     w.click("deny");
     w.see("denied");
     w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    assert_eq!(seen.chats.lock().unwrap()[0]["reasoning_effort"], "max");
     assert_eq!(read("src/den.rs"), DEN);
 
     let denied = [
@@ -1672,6 +1680,38 @@ fn themes_can_be_picked_and_their_colors_changed() {
     w.click("reset colors");
     assert_eq!(code(&w), "#7aa2f7");
     w.until("the change to be gone", |_| saved("theme = \"tokyo-night\"") && !saved("[colors"));
+}
+
+#[test]
+fn offers_the_thinking_of_the_model() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("levels", port, "none");
+    w.see("ready");
+    w.write("/thinking x");
+    w.h.key_press(Key::Enter);
+    w.see("think xhigh");
+
+    // Another model, which knows neither "off" nor "xhigh".
+    *seen.model.lock().unwrap() = ("bear", vec!["low", "medium"]);
+    w.see("think medium");
+    w.write("/thinking ");
+    w.see("/thinking low");
+    w.see("/thinking medium");
+    for l in ["off", "minimal", "high", "xhigh", "max"] {
+        assert!(w.h.query_by_label(&format!("/thinking {l}")).is_none(), "{l} is not for this model");
+    }
+    w.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    w.h.key_press(Key::Backspace);
+    w.say("hello bear");
+    w.see("echo: hello bear");
+    assert_eq!(seen.chats.lock().unwrap()[0]["reasoning_effort"], "medium");
+
+    // The choice comes back with a model that has it.
+    *seen.model.lock().unwrap() = ("wolf", vec!["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+    w.see("think xhigh");
+    w.click("think xhigh");
+    w.click("minimal");
+    w.see("think minimal");
 }
 
 /// Needs a real server: `cargo test -- --ignored`

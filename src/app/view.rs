@@ -553,7 +553,7 @@ impl App {
                     row(ui, "server", "off");
                 }
                 section(ui, "replies");
-                row(ui, "thinking", &self.config.thinking.name());
+                row(ui, "thinking", &self.thinking().name());
                 row(ui, "temperature", &format!("{:.2}", self.config.temperature));
                 ui.add_space(12.0);
             });
@@ -1423,14 +1423,14 @@ impl App {
 
     fn thinking_menu(&mut self, ui: &mut Ui) {
         let t = t();
-        let now = self.config.thinking;
+        let now = self.thinking();
         let label = format!("think {}", now.name());
         let kind = if now == Thinking::Off { Kind::Quiet } else { Kind::On };
         let r = button(&label).trailing(Icon::Down).kind(kind).show(ui);
         let mut picked = None;
         egui::Popup::menu(&r).gap(4.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            for level in Thinking::ALL {
+            for level in self.levels() {
                 if line(ui, [&level.name(), about(*level), ""], 60.0, 330.0, *level == now, true).clicked() {
                     picked = Some(*level);
                     ui.close();

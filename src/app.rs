@@ -680,7 +680,7 @@ impl App {
             if let Some(folder) = chat.folder.clone() {
                 return self.start_agent(w, folder);
             }
-            let mut options = options(&self.config, &self.snapshot.model, &self.paths, chat);
+            let mut options = options(&self.config, &self.snapshot, &self.paths, chat);
             // A full context is made smaller first, and the question keeps its place in the queue.
             let full = w.compact.is_none() && full(chat, self.config.auto_compact, self.snapshot.ctx);
             let wish = w.compact.clone().or(full.then(String::new));
@@ -776,7 +776,7 @@ impl App {
             images: self.snapshot.images,
             ctx: self.snapshot.ctx,
             auto_compact: c.auto_compact,
-            thinking: c.thinking,
+            thinking: self.thinking(),
             thinking_budget: c.thinking_budget,
             temperature: c.temperature,
             sampling: c.sampling.clone(),
@@ -1168,7 +1168,7 @@ impl App {
         }
         // Back to the model with what they brought.
         self.disk.save(chat);
-        let options = options(&self.config, &self.snapshot.model, &self.paths, chat);
+        let options = options(&self.config, &self.snapshot, &self.paths, chat);
         let history = chat.sent().to_vec();
         chat.messages.push(Message::new(Role::Assistant, String::new()));
         a.work = Work::Chat { _request: Request::start(a.id, options, history, self.events.clone()) };
@@ -1525,7 +1525,7 @@ fn named(chat: &Chat, q: &Question) -> bool {
 }
 
 /// What a request for this chat needs besides its messages.
-fn options(config: &Config, model: &str, paths: &Paths, chat: &Chat) -> Options {
+fn options(config: &Config, server: &Snapshot, paths: &Paths, chat: &Chat) -> Options {
     let mut system = config.system_prompt.trim().to_owned();
     if config.web {
         system += &format!("\n\n{}", web::instructions());
@@ -1535,10 +1535,10 @@ fn options(config: &Config, model: &str, paths: &Paths, chat: &Chat) -> Options 
     }
     Options {
         port: config.port,
-        model: model.to_owned(),
+        model: server.model.clone(),
         system,
         temperature: config.temperature,
-        thinking: config.thinking,
+        thinking: config.thinking.closest(&server.levels),
         thinking_budget: config.thinking_budget,
         sampling: config.sampling.clone(),
         web: config.web,

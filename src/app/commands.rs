@@ -96,9 +96,12 @@ pub fn about_access(access: Access) -> &'static str {
 pub fn about(level: Thinking) -> &'static str {
     match level {
         Thinking::Off => "answers at once",
+        Thinking::Minimal => "hardly any thought",
         Thinking::Low => "a short thought first",
-        Thinking::High => "the server's normal amount",
-        Thinking::Xhigh => "the longest, for hard questions",
+        Thinking::Medium => "some more thought",
+        Thinking::High => "a long thought",
+        Thinking::Xhigh => "longer, for hard questions",
+        Thinking::Max => "as much as the model can",
     }
 }
 
@@ -115,12 +118,12 @@ impl App {
         }
         let typed = draft.to_lowercase();
         if let Some(level) = typed.strip_prefix("/thinking ").or_else(|| typed.strip_prefix("/think ")) {
-            let fits = Thinking::ALL.iter().filter(|l| l.name().starts_with(level.trim()));
+            let fits = self.levels().iter().filter(|l| l.name().starts_with(level.trim()));
             return fits
                 .map(|l| Command {
                     name: format!("/thinking {}", l.name()),
                     about: about(*l).into(),
-                    note: if *l == self.config.thinking { "now".into() } else { String::new() },
+                    note: if *l == self.thinking() { "now".into() } else { String::new() },
                     ready: true,
                     action: Action::Level(*l),
                 })
@@ -320,6 +323,16 @@ impl App {
     /// A theme as it would look, with the changes to it.
     pub fn theme(&self, name: &str) -> theme::Theme {
         theme::named(name, self.config.colors.get(name).unwrap_or(&Default::default())).0
+    }
+
+    /// How long the model can think.
+    pub fn levels(&self) -> &[Thinking] {
+        if self.snapshot.levels.is_empty() { Thinking::COMMON } else { &self.snapshot.levels }
+    }
+
+    /// The chosen level, or the closest one the model has.
+    pub fn thinking(&self) -> Thinking {
+        self.config.thinking.closest(&self.snapshot.levels)
     }
 
     pub fn set_thinking(&mut self, level: Thinking) {
