@@ -85,9 +85,18 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             let body: Value = serde_json::from_slice(&body).unwrap();
             // The agent asks with its tools: "use <tool> <json>" uses one, and its result is
             // echoed. Every line uses another one.
-            let message = body["messages"].as_array().unwrap().last().unwrap().clone();
-            let last = message["content"].clone();
-            let last = last.as_str().or(last[0]["text"].as_str()).unwrap_or("a picture").to_owned();
+            // "turns <n>" uses the ones in its lines in turn, one at a time.
+            let messages = body["messages"].as_array().unwrap();
+            let text = |m: &Value| m["content"].as_str().or(m["content"][0]["text"].as_str()).unwrap_or("a picture").to_owned();
+            let asked = messages.iter().rposition(|m| m["role"] == "user").unwrap_or(0);
+            let done = messages[asked..].iter().filter(|m| m["role"] == "tool").count();
+            let turn = text(&messages[asked]).strip_prefix("turns ").and_then(|t| {
+                let (n, lines) = t.split_once('\n')?;
+                let lines: Vec<_> = lines.lines().collect();
+                (done < n.parse().unwrap()).then(|| lines[done % lines.len()].to_owned())
+            });
+            let message = messages.last().unwrap().clone();
+            let last = text(&message);
             let again = seen.chats.lock().unwrap().contains(&body);
             seen.chats.lock().unwrap().push(body);
             if last.contains("refuse") && !again {
@@ -96,7 +105,7 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             let now = seen.running.fetch_add(1, SeqCst) + 1;
             seen.most_at_once.fetch_max(now, SeqCst);
             let calls = last.split("\n\n[Only make a plan").next().unwrap().strip_prefix("use ").filter(|_| message["role"] == "user");
-            let r = match calls {
+            let r = match calls.or(turn.as_deref()) {
                 Some(calls) => use_tools(&mut c, calls.split("\nuse ").filter_map(|l| l.split_once(' '))),
                 None => stream(&mut c, &last),
             };
@@ -1002,6 +1011,48 @@ fn planning_changes_nothing_even_with_full_access() {
     w.click("discard");
     w.say(&format!("use bash {}", json!({"command": "touch made.txt"})));
     w.until("the file", |_| den.join("made.txt").exists());
+}
+
+#[test]
+#[ignore = "needs the pi coding agent"]
+fn a_repeated_step_is_refused_and_then_the_agent_is_stopped() {
+    let (port, _) = fake_server();
+    let w = Window::project("repeats", port, Some("pi"));
+    let dir = w.dir.clone();
+    drop(w);
+    let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Full, ..Default::default() };
+    let mut w = Window::with_config(dir, config);
+    w.patience = Duration::from_secs(20);
+    let den = w.dir.join("den");
+    let ran = |name: &str| std::fs::read_to_string(den.join(name)).unwrap_or_default().lines().count();
+    let run = |command: &str| format!("bash {}", json!({"command": command}));
+    let mut ask = |text: String, end: &str| {
+        w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+        w.h.run_steps(3);
+        w.say(&text);
+        w.see(end);
+        w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+        let uses: usize = session(&w).iter().map(|m| m["tools"].as_array().map_or(0, Vec::len)).sum();
+        uses
+    };
+
+    // The same result three times is enough. The model is told, and can still answer.
+    ask(format!("turns 4\n{}", run("echo x >> same; echo x")), "echo: This was not done again");
+    assert_eq!(ran("same"), 3);
+    // Two steps in turn are a loop too, and one that does not listen is stopped.
+    let uses = ask(format!("turns 50\n{}\nread {{\"path\":\"src/den.rs\"}}", run("echo x >> pair; echo x")), "stopped, because the model repeated");
+    assert_eq!((ran("pair"), uses), (3, 9));
+    // Another result each time is fine for longer.
+    ask(format!("turns 11\n{}", run("echo x >> count; wc -l count")), "echo: This was not done again");
+    assert_eq!(ran("count"), 10);
+    // After a change the same command is worth it again.
+    let write = |i: usize| format!("write {}", json!({"path": format!("new{i}"), "content": "x"}));
+    let turns: Vec<_> = (0..6).flat_map(|i| [run("echo x >> tests; echo ok"), write(i)]).collect();
+    ask(format!("turns 12\n{}", turns.join("\n")), "echo: Successfully wrote");
+    assert_eq!(ran("tests"), 6);
+    // The next question starts fresh.
+    w.say("hello fox");
+    w.see("echo: hello fox");
 }
 
 /// Programs that got this folder as an argument.

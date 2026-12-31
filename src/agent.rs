@@ -440,6 +440,7 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
     let mut asked = false;
     let mut deadline = Some(Instant::now() + START);
     let mut stopping = false;
+    let mut end = Ok(());
     loop {
         let wait = deadline.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
         let line = match rx.recv_timeout(wait) {
@@ -472,9 +473,9 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
                 continue;
             }
             Err(RecvTimeoutError::Timeout) if deadline.is_none() => continue,
-            Err(RecvTimeoutError::Timeout) if stopping => return Ok(()),
+            Err(RecvTimeoutError::Timeout) if stopping => return end,
             Err(RecvTimeoutError::Timeout) => return Err("the agent did not start in time".into()),
-            _ if stopping => return Ok(()),
+            _ if stopping => return end,
             _ => return Err(String::new()),
         };
         let Ok(r) = serde_json::from_str::<Record>(&line) else { continue };
@@ -484,6 +485,13 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
                 asked = true;
                 deadline = None;
                 tell(ask(job))?;
+            }
+            // The guard refuses a step that was done again and again, and the model still wants it.
+            "extension_ui_request" if !stopping && r.status_key == "huli" && r.status_text == "stuck" => {
+                end = Err("stopped, because the model repeated the same step again and again".into());
+                stopping = true;
+                deadline = Some(Instant::now() + END);
+                tell(json!({"type": "abort"}))?;
             }
             "extension_ui_request" if r.method == "select" || r.method == "input" => match Question::read(r.id.clone(), &r.title) {
                 Some(q) => send(Update::Ask(Box::new(q))),
@@ -496,7 +504,7 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
             }
             "response" if !r.success && r.command == "prompt" => return Err(r.error),
             "response" if r.command == "compact" => return Ok(()),
-            "agent_settled" => return Ok(()),
+            "agent_settled" => return end,
             _ => update(r).into_iter().for_each(send),
         }
     }

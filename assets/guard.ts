@@ -1,5 +1,5 @@
 // Decides what the agent's tools may do. Huli starts no work before this reports "ready".
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -91,6 +91,28 @@ function huli(pi: ExtensionAPI, name: string, description: string, parameters: R
 
 const block = (reason: string) => ({ block: true, reason });
 
+/** A step is one use of a tool. After this many equal results, or uses in total, it is not done again. */
+const mostEqual = 3;
+const mostUses = 10;
+/** So many refused repeats are fine. After them the model is stuck, and Huli stops it. */
+const mostRefused = 2;
+const repeated = "This was not done again, because you did exactly this several times already. Use what it gave you, "
+  + "do it in another way, or say what is missing, and stop.";
+const steps = new Map<string, { writes: boolean, result: string, equal: number, uses: number }>();
+const running = new Map<string, string>();
+let refused = 0;
+
+function remember(step: string, tool: string, result: string, failed: boolean) {
+  const writes = writing.has(tool);
+  // After a new change the same command or search can bring something else.
+  if (writes && !failed && !steps.has(step)) {
+    for (const [s, { writes }] of steps) if (!writes) steps.delete(s);
+    refused = 0;
+  }
+  const old = steps.get(step);
+  steps.set(step, { writes, result, equal: old?.result === result ? old.equal + 1 : 1, uses: (old?.uses ?? 0) + 1 });
+}
+
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => ctx.ui.setStatus("huli", "ready"));
   huli(pi, "helper", "Give one task to a helper: another agent that starts fresh, can only read the project, and gives back "
@@ -107,6 +129,20 @@ export default function (pi: ExtensionAPI) {
     offset: Type.Optional(Type.Integer({ description: "the character to go on from, for a long page" })),
   }));
   pi.on("tool_call", async (event, ctx) => {
+    // Before anything changes the input.
+    const step = JSON.stringify([event.toolName, event.input]);
+    const old = steps.get(step);
+    if (old && (old.equal >= mostEqual || old.uses >= mostUses)) {
+      refused += 1;
+      if (refused > mostRefused) ctx.ui.setStatus("huli", "stuck");
+      return block(repeated);
+    }
+    const no = await check(event, ctx);
+    if (no) remember(step, event.toolName, no.reason, true);
+    else running.set(event.toolCallId, step);
+    return no;
+  });
+  const check = async (event: ToolCallEvent, ctx: ExtensionContext) => {
     const tool = event.toolName;
     const input = event.input as Record<string, unknown>;
     const question = { huli: "ask", tool, call: event.toolCallId, input, path: "", name: "", exists: false, outside: false, git: false, before: null as string | null, at: [] as number[] };
@@ -156,8 +192,11 @@ export default function (pi: ExtensionAPI) {
     // A link that changed while the question was open leads somewhere else now.
     if (question.path && real(question.path) !== question.path) return block("This path has changed in the meantime.");
     return undefined;
-  });
+  };
   pi.on("tool_result", async (event) => {
+    const step = running.get(event.toolCallId);
+    running.delete(event.toolCallId);
+    if (step) remember(step, event.toolName, JSON.stringify(event.content), event.isError);
     const [part] = event.content;
     if (event.toolName !== "read" || event.isError || event.content.length !== 1 || part.type !== "text" || part.text === "") return undefined;
     const details = event.details as { truncation?: { firstLineExceedsLimit?: boolean } } | undefined;
