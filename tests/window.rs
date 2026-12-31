@@ -697,6 +697,42 @@ fn layout_choices_apply_at_once_and_are_kept() {
 }
 
 #[test]
+fn a_search_finds_words_in_messages_and_opens_the_place() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("search", port, "none");
+    w.see("start a chat");
+    w.say("first of all\n\na burrow");
+    w.see("echo: first of all");
+    for i in 0..14 {
+        w.say(&format!("question {i}\nwith\nsome\nmore\nlines"));
+        w.see(&format!("echo: question {i}"));
+    }
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.say("hello");
+    w.see("echo: hello");
+    let search = |w: &mut Window, words: &str| {
+        w.h.get_by_role(egui::accesskit::Role::TextInput).focus();
+        w.h.run_steps(2);
+        w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+        w.write(words);
+    };
+    search(&mut w, "no such words");
+    w.see("nothing found");
+    // The title does not have it.
+    search(&mut w, "BURROW");
+    w.until("only one chat", |h| h.query_by_role_and_label(egui::accesskit::Role::Button, "hello").is_none());
+    w.click("first of all");
+    let in_sight = |h: &Harness<'static>, text: &str| h.query_all_by_label_contains(text).any(|n| (0.0..800.0).contains(&n.rect().center().y));
+    w.until("the message", |h| in_sight(h, "echo: first of all"));
+    w.h.run_steps(5);
+    assert!(in_sight(&w.h, "echo: first of all") && !in_sight(&w.h, "echo: question 13"), "it stays there");
+    // An answer brings it to the end again.
+    w.say("go on");
+    w.until("the end", |h| in_sight(h, "echo: go on"));
+}
+
+#[test]
 fn a_chat_works_in_every_layout() {
     let (port, _) = fake_server();
     let mut w = Window::open("layouts", port, "none");
@@ -1432,7 +1468,7 @@ fn changes_of_the_agent_can_be_undone() {
     let turn = |w: &mut Window, steps: &[String], files: &str| {
         w.say(&format!("turns {}\n{}", steps.len() + 1, steps.join("\n")));
         let dir = w.dir.clone();
-        let noted = |c: &Value| c["messages"].as_array().unwrap().last().unwrap()["changed"]["files"].to_string() == files;
+        let noted = |c: &Value| c["messages"].as_array().unwrap().last().unwrap()["changed"]["files"] == serde_json::from_str::<Value>(files).unwrap();
         w.until("the changes to be noted", |h| Window::saved_in(&dir).iter().any(noted) && h.query_by_label("undo").is_some());
     };
 

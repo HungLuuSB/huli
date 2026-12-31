@@ -10,6 +10,7 @@ use crate::git::Git;
 use crate::markdown::{self, Block};
 use crate::process;
 use crate::rules;
+use crate::search::Search;
 use crate::server::State;
 use crate::shell::RUN;
 use crate::store::{
@@ -90,6 +91,11 @@ pub struct Find {
 pub struct ViewState {
     pub mode: Mode,
     search: String,
+    hits: Search,
+    /// The message that a search has led to, and how far down in it the words are.
+    found: Option<(usize, f32)>,
+    /// It has to come into sight on the next frame.
+    jump: bool,
     rename: Option<(String, String)>,
     /// The chat whose delete button was pressed once.
     confirm: Option<String>,
@@ -161,6 +167,9 @@ impl Default for ViewState {
         Self {
             mode: Mode::Chat,
             search: String::new(),
+            hits: Search::default(),
+            found: None,
+            jump: false,
             rename: None,
             confirm: None,
             settings: None,
@@ -227,6 +236,8 @@ impl ViewState {
         self.tools_open.clear();
         self.summary_open = false;
         self.replaces = None;
+        self.found = None;
+        self.jump = false;
         self.thumbs.clear();
         self.settings = None;
         self.skills_read = false;
@@ -928,9 +939,13 @@ impl App {
         let t = t();
         let find = self.view.search.trim().to_lowercase();
         let code = self.view.mode == Mode::Code;
+        let done = self.view.hits.look(&find, self.chats.iter().filter(|c| c.folder.is_some() == code), Duration::from_millis(5));
+        if !done {
+            ui.ctx().request_repaint();
+        }
         let found = |c: &&Chat| {
             let folder = c.folder.as_deref().map(short).unwrap_or_default();
-            find.is_empty() || c.title.to_lowercase().contains(&find) || folder.to_lowercase().contains(&find)
+            find.is_empty() || c.title.to_lowercase().contains(&find) || folder.to_lowercase().contains(&find) || self.view.hits.hit(&c.id).is_some()
         };
         let shown = self.chats.iter().filter(|c| self.fits(c)).filter(found);
         // Chats are listed by day, sessions by project.
@@ -953,6 +968,7 @@ impl App {
             let note = match (find.is_empty(), code) {
                 (true, true) => "no sessions yet",
                 (true, false) => "no chats yet",
+                _ if !done => "searching…",
                 _ => "nothing found",
             };
             Frame::new().inner_margin(Margin { left: 19, right: 12, top: 12, bottom: 0 }).show(ui, |ui| {
@@ -994,17 +1010,29 @@ impl App {
             }
             return;
         }
-        let (row, _) = ui.allocate_exact_size(vec2(t.sidebar - 1.0, 31.0), Sense::hover());
-        let row = row.shrink2(vec2(10.0, 0.5));
-        if !ui.is_rect_visible(row) {
+        let hit = self.view.hits.hit(id).cloned();
+        let (row, _) = ui.allocate_exact_size(vec2(t.sidebar - 1.0, if hit.is_some() { 48.0 } else { 31.0 }), Sense::hover());
+        let whole = row.shrink2(vec2(10.0, 0.5));
+        if !ui.is_rect_visible(whole) {
             return;
         }
-        let response = ui.interact(row, Id::unique(("chat", id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        // The title and the buttons are in the first line.
+        let row = whole.with_max_y(whole.top() + 30.0);
+        let response = ui.interact(whole, Id::unique(("chat", id)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, title));
         let on = self.current.as_deref() == Some(id);
-        let hot = ui.rect_contains_pointer(row);
+        let hot = ui.rect_contains_pointer(whole);
         if on || hot {
-            ui.painter().rect_filled(row, t.radius * 0.6, t.surface);
+            ui.painter().rect_filled(whole, t.radius * 0.6, t.surface);
+        }
+        if let Some(h) = &hit {
+            let mut job = egui::text::LayoutJob::default();
+            for (part, color) in h.text.iter().zip([t.muted, t.accent, t.muted]) {
+                job.append(part, 0.0, egui::TextFormat::simple(regular(t.label), color));
+            }
+            job.wrap = egui::text::TextWrapping::truncate_at_width(whole.width() - 18.0);
+            let galley = ui.fonts_mut(|f| f.layout_job(job));
+            ui.painter().galley(pos2(whole.left() + 9.0, row.bottom() - 4.0).round(), galley, t.muted);
         }
         let confirm = self.view.confirm.as_deref() == Some(id);
         let state = match (self.is_active(id) || self.is_running(id), self.is_waiting(id)) {
@@ -1049,6 +1077,11 @@ impl App {
         }
         if response.clicked() {
             self.open(Some(id.to_owned()));
+            if let Some(h) = hit {
+                self.view.found = Some((h.message, h.down));
+                self.view.jump = true;
+                self.view.follow = false;
+            }
         } else if response.clicked() {
             self.view.settings = None;
         }
@@ -1334,6 +1367,7 @@ impl App {
         let mut share = None;
         let steers = self.active.as_ref().filter(|a| a.chat == id).map_or(Vec::new(), |a| a.steers.iter().cloned().collect());
         let follow = std::mem::take(&mut self.view.follow);
+        let jump = std::mem::take(&mut self.view.jump);
         let shape = self.config.layout.messages;
         let column = self.column();
         let view = &mut self.view;
@@ -1343,7 +1377,7 @@ impl App {
         let question = messages.iter().rposition(|m| m.role == Role::User);
         // When a box was just made larger, its start stays in sight, and not the end of the chat.
         let resized = view.tools_open.iter().any(|k| k.starts_with(RESIZED));
-        let shown = ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(!resized).show(ui, |ui| {
+        let shown = ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(!resized && !jump).show(ui, |ui| {
             centered(ui, column, |ui| {
                 let gap = if shape == Messages::Compact { 8.0 } else { 18.0 };
                 ui.spacing_mut().item_spacing.y = gap;
@@ -1402,7 +1436,15 @@ impl App {
                             }
                         }
                     });
-                    view.heights[i] = (width, r.response.rect.height());
+                    let place = r.response.rect;
+                    view.heights[i] = (width, place.height());
+                    if let Some((_, down)) = view.found.filter(|(of, _)| *of == i) {
+                        ui.painter().vline(place.left() - 9.0, place.y_range(), Stroke::new(2.0, t.accent));
+                        if jump {
+                            let at = Rect::from_center_size(pos2(place.left(), place.top() + place.height() * down), vec2(1.0, 1.0));
+                            ui.scroll_to_rect_animation(at, Some(Align::Center), egui::style::ScrollAnimation::none());
+                        }
+                    }
                 }
                 if let Some(c) = compact.filter(|c| c.from >= messages.len()) {
                     summary(ui, &c.summary, &mut view.summary_open);

@@ -12,6 +12,7 @@ pub mod markdown;
 pub mod plan;
 pub mod process;
 pub mod rules;
+pub mod search;
 pub mod server;
 pub mod shell;
 pub mod skills;
