@@ -1335,7 +1335,9 @@ impl App {
         let compact = self.chats[index].compact.as_ref();
         let folder = self.chats[index].folder.as_deref();
         let question = messages.iter().rposition(|m| m.role == Role::User);
-        let shown = ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+        // When a box was just made larger, its start stays in sight, and not the end of the chat.
+        let resized = view.tools_open.iter().any(|k| k.starts_with(RESIZED));
+        let shown = ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(!resized).show(ui, |ui| {
             centered(ui, column, |ui| {
                 let gap = if shape == Messages::Compact { 8.0 } else { 18.0 };
                 ui.spacing_mut().item_spacing.y = gap;
@@ -1455,7 +1457,7 @@ impl App {
             Mode::Code if self.can_steer() => "write to the model while it works",
             Mode::Code => "ask about the project, @ file, / command, ! terminal",
         };
-        let mut run = self.command_keys(ui, commands.len(), focused);
+        let [tab, mut run] = self.command_keys(ui, commands.len(), focused);
         let keys = if focused { self.terminal_keys(ui) } else { [false; 4] };
         let terminal = self.terminal().is_some();
         let options = self.options();
@@ -1514,7 +1516,7 @@ impl App {
                         let r = egui::TextEdit::multiline(draft)
                             .id(key)
                             .hint_text(RichText::new(hint).color(t.muted))
-                            // Tab moves through the commands while the list is open.
+                            // Tab completes a command while the list is open.
                             .lock_focus(!commands.is_empty() || terminal)
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
@@ -1578,7 +1580,7 @@ impl App {
             });
             if !commands.is_empty() {
                 let moved = std::mem::take(&mut self.view.mark_moved);
-                run = run.or(command_list(&area.response, above, &commands, self.view.marked.0, moved, "tab to move, enter to pick, esc to close"));
+                run = run.or(command_list(&area.response, above, &commands, self.view.marked.0, moved, "tab to complete, up and down to move, enter to pick, esc to close"));
             } else if !options.is_empty() {
                 let at = self.view.completion.as_ref().and_then(|c| c.at).unwrap_or(usize::MAX);
                 option = command_list(&area.response, above, &options, at, true, "tab for the next one, enter to run, esc to close");
@@ -1588,7 +1590,9 @@ impl App {
         if let Some(c) = self.view.completion.take_if(|_| option.is_some()) {
             self.set_draft(c.found.before + &c.found.options[option.unwrap_or(0)]);
         }
-        if let Some(c) = run.and_then(|i| commands.get(i)) {
+        if let Some(c) = tab.and_then(|i| commands.get(i)) {
+            self.write_out(c);
+        } else if let Some(c) = run.and_then(|i| commands.get(i)) {
             let ctx = ui.ctx().clone();
             self.run(&ctx, c);
         } else if send {
@@ -1788,8 +1792,9 @@ impl App {
         }
     }
 
-    /// Moves the mark in the command list. Returns the line picked with Enter.
-    fn command_keys(&mut self, ui: &mut Ui, count: usize, focused: bool) -> Option<usize> {
+    /// Moves the mark in the command list. Returns the line to complete with Tab, and the one
+    /// picked with Enter.
+    fn command_keys(&mut self, ui: &mut Ui, count: usize, focused: bool) -> [Option<usize>; 2] {
         let draft = self.drafts.get(&self.current).map_or("", |d| d.as_str());
         if self.view.marked.1 != draft {
             if draft == "/" {
@@ -1808,19 +1813,18 @@ impl App {
             self.view.dismissed = None;
         }
         if count == 0 || !focused {
-            return None;
+            return [None; 2];
         }
         let mark = &mut self.view.marked.0;
         let before = *mark;
-        let picked = ui.input_mut(|i| {
-            // Shift+Tab first, because a plain Tab also matches it.
-            let up = i.consume_key(Modifiers::SHIFT, Key::Tab) | i.consume_key(Modifiers::NONE, Key::ArrowUp);
-            let down = i.consume_key(Modifiers::NONE, Key::Tab) | i.consume_key(Modifiers::NONE, Key::ArrowDown);
+        let keys = ui.input_mut(|i| {
+            let up = i.consume_key(Modifiers::NONE, Key::ArrowUp);
+            let down = i.consume_key(Modifiers::NONE, Key::ArrowDown);
             *mark = (*mark + usize::from(down) + if up { count - 1 } else { 0 }) % count;
-            i.consume_key(Modifiers::NONE, Key::Enter).then_some(*mark)
+            [Key::Tab, Key::Enter].map(|key| i.consume_key(Modifiers::NONE, key).then_some(*mark))
         });
         self.view.mark_moved |= *mark != before;
-        picked
+        keys
     }
 
     /// Takes the keys of a terminal while a command is typed: back, tab, up and down.
@@ -3122,6 +3126,9 @@ pub fn name_of(tool: &Tool) -> &str {
 /// Lines of a running command that show without opening it.
 const LIVE: usize = 8;
 
+/// Marks a tool whose box has another size since the last frame.
+const RESIZED: &str = "resized ";
+
 /// One use of a tool: a line that opens to show what came back.
 fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Instant>, shown: &mut HashSet<String>) {
     let t = t();
@@ -3172,27 +3179,40 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
         shown.insert(tool.id.clone());
     }
     let output = if tool.output.is_empty() { "nothing" } else { tool.output.trim_end() };
-    match () {
-        _ if open && !changes.is_empty() => {
-            markdown::diff_box(ui, &changes, 320.0);
-        }
+    let resized = format!("{RESIZED}{}", tool.id);
+    if shown.remove(&resized) {
+        ui.scroll_to_rect_animation(r, None, egui::style::ScrollAnimation::none());
+    }
+    let key = format!("tall {}", tool.id);
+    let tall = shown.contains(&key);
+    let height = if tall { f32::INFINITY } else { 320.0 };
+    // The box, and what its button copies.
+    let ((place, more), copied) = match () {
+        _ if open && !changes.is_empty() => (markdown::diff_box(ui, &changes, height), ""),
         _ if open && tool.done && (tool.name == HELPER || web::is_web(&tool.name)) => {
             // Text, not code: its lines are broken.
             let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();
-            let place = markdown::diff_box(ui, &lines, 320.0);
-            markdown::copy_corner(ui, place, &tool.output);
+            (markdown::diff_box(ui, &lines, height), tool.output.as_str())
         }
         _ if open && tool.done => {
             let language = if tool.failed { "" } else { &language };
-            let place = markdown::code_box(ui, language, written.unwrap_or(output), 320.0, false);
-            markdown::copy_corner(ui, place, written.unwrap_or(&tool.output));
+            (markdown::code_box(ui, language, written.unwrap_or(output), height, false), written.unwrap_or(&tool.output))
         }
         // What a running command says shows by itself: its last lines, or all of it.
         _ if !tool.done && !tool.output.is_empty() => {
             let last = output.rmatch_indices('\n').nth(LIVE - 1).map_or(output, |(i, _)| &output[i + 1..]);
-            markdown::code_box(ui, "", if open { output } else { last }, 320.0, true);
+            let text = if open || tall { output } else { last };
+            let (place, more) = markdown::code_box(ui, "", text, height, true);
+            ((place, more || text.len() < output.len()), "")
         }
-        _ => {}
+        _ => return,
+    };
+    if markdown::corner(ui, place, copied, (more || tall).then_some(tall)) {
+        if !shown.remove(&key) {
+            shown.insert(key);
+        }
+        shown.insert(resized);
+        ui.ctx().request_repaint();
     }
 }
 

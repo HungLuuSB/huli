@@ -261,12 +261,9 @@ impl App {
         }
     }
 
-    pub fn run(&mut self, ctx: &egui::Context, command: &Command) {
-        if !command.ready {
-            return;
-        }
-        self.view.focus_input = true;
-        let start = match &command.action {
+    /// The text that a command puts into the message box, when something has to follow it.
+    fn start(&self, command: &Command) -> Option<String> {
+        match &command.action {
             Action::Think => Some("/thinking ".to_owned()),
             Action::Plan => Some("/plan ".to_owned()),
             Action::Themes => Some("/theme ".to_owned()),
@@ -278,11 +275,21 @@ impl App {
                 mention(draft).map(|(before, _)| format!("{before}@{path} "))
             }
             _ => None,
-        };
-        if let Some(start) = start {
-            self.drafts.insert(self.current.clone(), start);
-            self.view.cursor_to_end = true;
+        }
+    }
+
+    /// Completes what is typed to this command, without running it.
+    pub fn write_out(&mut self, command: &Command) {
+        self.set_draft(self.start(command).unwrap_or_else(|| command.name.clone()));
+    }
+
+    pub fn run(&mut self, ctx: &egui::Context, command: &Command) {
+        if !command.ready {
             return;
+        }
+        self.view.focus_input = true;
+        if let Some(start) = self.start(command) {
+            return self.set_draft(start);
         }
         self.drafts.remove(&self.current);
         match command.action {

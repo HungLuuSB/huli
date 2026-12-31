@@ -960,10 +960,17 @@ fn git_and_the_context_are_watched() {
     // The message box has the focus again.
     w.write("a warm den");
     assert_eq!(draft(&w), "a warm den");
-    w.h.key_press_modifiers(Modifiers::CTRL, Key::A);
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
     w.h.key_press(Key::Backspace);
+    w.h.run_steps(2);
+    assert_eq!(draft(&w), "");
     w.click("close file");
     git(&["checkout", "-q", "."]);
+    // Coming back to the window.
+    for focused in [false, true] {
+        w.h.input_mut().focused = focused;
+        w.h.run_steps(2);
+    }
     w.until("the clean state", |h| h.query_all_by_label_contains("not committed").next().is_none());
     std::fs::write(den.join("new.txt"), "x").unwrap();
     w.say("and now?");
@@ -997,6 +1004,34 @@ fn problems_of_the_agent_are_shown() {
     w.click("delete chat");
     w.click("delete");
     w.see("no sessions yet");
+}
+
+#[test]
+fn a_long_output_can_be_shown_as_a_whole() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("long-output", port, None);
+    w.see("ready");
+    let height = |w: &Window| w.h.get_by_label_contains("run seq").rect().top();
+    w.say("!echo short");
+    w.see("copy output");
+    assert!(!w.shows("show all"));
+    w.say("!seq 1000 1200");
+    w.click("show all");
+    w.see("show less");
+    w.h.run_steps(5);
+    // It grows below, and the start stays in sight.
+    let inside = |y: f32| (0.0..800.0).contains(&y);
+    assert!(inside(height(&w)) && w.shows("go to the end"), "{}", height(&w));
+    assert_eq!(draft(&w), "");
+    w.write("typing goes on");
+    assert_eq!(draft(&w), "typing goes on");
+    w.click("go to the end");
+    w.until("the end", |h| h.query_by_label("go to the end").is_none());
+    // The button is still there, and closing it leads back to the start.
+    w.click("show less");
+    w.see("show all");
+    w.h.run_steps(5);
+    assert!(inside(height(&w)), "{}", height(&w));
 }
 
 #[test]
@@ -2012,7 +2047,7 @@ fn commands_are_listed_and_run() {
     w.h.run_steps(3);
     w.see("think xhigh");
 
-    // Tab and Shift+Tab go around the list.
+    // The arrows go around the list.
     w.write("/thinking ");
     let marked = |w: &Window| ["off", "low", "high", "xhigh"].into_iter().find(|l| {
         w.h.get_by_label(&format!("/thinking {l}")).accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
@@ -2020,16 +2055,44 @@ fn commands_are_listed_and_run() {
     w.see("/thinking off");
     assert_eq!(marked(&w), Some("off"));
     for next in ["low", "high", "xhigh", "off", "low"] {
-        w.h.key_press(Key::Tab);
+        w.h.key_press(Key::ArrowDown);
         w.h.run_steps(2);
         assert_eq!(marked(&w), Some(next));
     }
-    w.h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    w.h.key_press(Key::ArrowUp);
     w.h.run_steps(2);
     assert_eq!(marked(&w), Some("off"));
     w.write("x");
     w.h.key_press(Key::Enter);
     w.h.run_steps(3);
+
+    // Tab completes the marked one and does not run it.
+    for (typed, down, full) in [("/thi", 0, "/thinking "), ("", 2, "/thinking high"), ("", 0, "/thinking high")] {
+        w.write(typed);
+        for _ in 0..down {
+            w.h.key_press(Key::ArrowDown);
+        }
+        w.h.key_press(Key::Tab);
+        w.h.run_steps(3);
+        assert_eq!(draft(&w), full);
+    }
+    w.see("think xhigh");
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+    w.see("think high");
+    assert_eq!(draft(&w), "");
+    w.write("/thinking xh");
+    w.h.key_press(Key::Enter);
+    w.write("/set");
+    w.h.key_press(Key::Tab);
+    w.h.run_steps(3);
+    assert_eq!(draft(&w), "/settings");
+    assert!(!w.shows("look settings"));
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.h.run_steps(3);
+    w.h.key_press(Key::Backspace);
+    w.h.run_steps(3);
+    assert_eq!(draft(&w), "");
 
     w.write("/");
     w.h.key_press(Key::ArrowUp); // wraps to the last one

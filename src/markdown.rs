@@ -266,23 +266,32 @@ fn code(ui: &mut Ui, i: usize, lang: &str, text: &str) {
 }
 
 /// Code or other text that keeps its lines, in a box of at most this height.
-/// It stays at the end while more text comes. Returns its place.
-pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32, live: bool) -> Rect {
+/// It stays at the end while more text comes. Without a limit, long lines are broken. Returns
+/// its place, and whether a part of the text is out of sight.
+pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32, live: bool) -> (Rect, bool) {
     let t = t();
-    panel(t.surface, t.line, Margin::same(1)).show(ui, |ui| {
+    let shown = panel(t.surface, t.line, Margin::same(1)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ScrollArea::both().id_salt("box").max_height(height).stick_to_bottom(live).show(ui, |ui| {
-            egui::Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
-                ui.add(Label::new(code_job(lang, text)).extend());
-            });
+        let inside = egui::Frame::new().inner_margin(Margin::symmetric(12, 8));
+        if height.is_infinite() {
+            inside.show(ui, |ui| ui.add(Label::new(code_job(lang, text)).wrap()));
+            return false;
+        }
+        let area = ScrollArea::both().id_salt("box").max_height(height).stick_to_bottom(live).show(ui, |ui| {
+            inside.show(ui, |ui| ui.add(Label::new(code_job(lang, text)).extend()));
         });
-    })
-    .response
-    .rect
+        hides(&area)
+    });
+    (shown.response.rect, shown.inner)
+}
+
+fn hides(area: &egui::scroll_area::ScrollAreaOutput<()>) -> bool {
+    let (all, seen) = (area.content_size, area.inner_rect.size());
+    all.y > seen.y + 1.0 || all.x > seen.x + 1.0
 }
 
 /// Exactly what would change or run, with signs that could hide something made visible.
-pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> Rect {
+pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> (Rect, bool) {
     let t = t();
     let mut job = LayoutJob::default();
     let line_height = Some((t.text * t.line_height).round());
@@ -327,10 +336,12 @@ pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> Rect {
         let sign = if plain { String::new() } else { format!("{kind} ") };
         add(&format!("{sign}{}", visible(line)), color);
     }
-    panel(t.bg, t.line, Margin::same(1)).show(ui, |ui| {
+    let shown = panel(t.bg, t.line, Margin::same(1)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        // Without a limit it is as high as its text.
+        let least = if height.is_infinite() { 1e6 } else { 64.0 };
         // Long lines are broken, so that no part of them is out of sight.
-        ScrollArea::vertical().id_salt("diff").max_height(height).show(ui, |ui| {
+        let area = ScrollArea::vertical().id_salt("diff").max_height(height).min_scrolled_height(least).show(ui, |ui| {
             let sides = ui.available_rect_before_wrap().x_range();
             egui::Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -359,9 +370,9 @@ pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> Rect {
                 ui.painter().set(below, egui::Shape::Vec(rows));
             });
         });
-    })
-    .response
-    .rect
+        hides(&area)
+    });
+    (shown.response.rect, shown.inner)
 }
 
 /// Writes out characters that do not show, or that change the order of others.
@@ -405,16 +416,32 @@ pub fn copy_button(ui: &mut Ui, text: &str) {
     copy(ui, text, |copied| if copied { button("copied").icon(Icon::Check) } else { button("copy").icon(Icon::Copy) }.kind(Kind::Quiet));
 }
 
-/// A small copy button in the corner of a box that is already drawn.
-pub fn copy_corner(ui: &mut Ui, place: Rect, text: &str) {
-    if text.trim().is_empty() {
-        return;
+/// Small buttons in the corner of a box that is already drawn: to copy its text, and to show all
+/// of it or less, if `tall` says which one it is now. Returns whether that was clicked.
+pub fn corner(ui: &mut Ui, place: Rect, text: &str, tall: Option<bool>) -> bool {
+    // They stay in sight while a long text goes by.
+    let top = (place.top().max(ui.clip_rect().top()) + 6.0).min(place.bottom() - 30.0).max(place.top() + 1.0);
+    let mut at = Rect::from_min_size(egui::pos2(place.right() - 36.0, top), vec2(24.0, 24.0));
+    let clip = ui.clip_rect().intersect(place);
+    let mut clicked = false;
+    if !text.trim().is_empty() {
+        let mut ui = ui.new_child(UiBuilder::new().id_salt("copy").max_rect(at));
+        ui.set_clip_rect(clip);
+        ui.painter().rect_filled(at, t().radius * 0.6, t().surface);
+        copy(&mut ui, text, |copied| if copied { icon_button(Icon::Check, "copied") } else { icon_button(Icon::Copy, "copy output") });
+        at = at.translate(vec2(-26.0, 0.0));
     }
-    let at = Rect::from_min_size(place.right_top() + vec2(-36.0, 6.0), vec2(24.0, 24.0));
-    let mut ui = ui.new_child(UiBuilder::new().id_salt("copy").max_rect(at));
-    ui.set_clip_rect(ui.clip_rect().intersect(place));
-    ui.painter().rect_filled(at, t().radius * 0.6, t().surface);
-    copy(&mut ui, text, |copied| if copied { icon_button(Icon::Check, "copied") } else { icon_button(Icon::Copy, "copy output") });
+    if let Some(tall) = tall {
+        let mut ui = ui.new_child(UiBuilder::new().id_salt("tall").max_rect(at));
+        ui.set_clip_rect(clip);
+        ui.painter().rect_filled(at, t().radius * 0.6, t().surface);
+        let look = if tall { icon_button(Icon::Shrink, "show less") } else { icon_button(Icon::Expand, "show all") };
+        clicked = look.show(&mut ui).clicked();
+        if clicked {
+            ui.memory_mut(|m| m.request_focus(egui::Id::unique("message")));
+        }
+    }
+    clicked
 }
 
 fn copy(ui: &mut Ui, text: &str, look: fn(bool) -> Button<'static>) {

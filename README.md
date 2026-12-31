@@ -88,7 +88,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Three levels of access: ask before everything, work alone in a sandbox, or full access
 - `/plan` for larger work: check the steps first, then let the model do them one by one
 - Helpers that search the project or review your changes without filling the conversation
-- Shows the output of a command while it runs, and Stop also ends everything the model started
+- Shows the output of a command while it runs, opens a long one to its full height, and Stop also ends everything the model started
 - Warns when your work is not saved in git
 
 **Model**
@@ -273,7 +273,8 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 |---|---|
 | Enter | send |
 | Shift+Enter | new line |
-| Tab, ↑, ↓ | after `!`: complete a program or file, and go through earlier commands |
+| Tab | complete a command, a file after `@`, or a program or file after `!` |
+| ↑, ↓ | move in the list, or after `!` go through earlier commands |
 | Esc | cancel an edit, or stop the reply |
 | Ctrl+V | paste text or a picture |
 | Ctrl+N | new chat or session |
@@ -303,7 +304,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `!!cargo test` | the same, but keep the result from the model |
 | `/<skill> question` | ask with the instructions of a skill |
 
-Tab and Shift+Tab move through the list, Enter picks, Esc closes it.
+Tab completes what you type, the up and down arrows move through the list, Enter picks, Esc closes it.
 
 A skill is a folder with a `SKILL.md`, in the
 [Agent Skills](https://agentskills.io) format. Put yours into
