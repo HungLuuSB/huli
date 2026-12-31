@@ -26,7 +26,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 - **Private.** Your chats stay on your computer. Huli has no account and no telemetry, and itself only connects
   to `127.0.0.1` until you switch web search on.
-- **Light.** It opens in 0.09 seconds and needs 51 MB of memory and 26 MB of video memory, so the rest is left
+- **Light.** It opens in 0.09 seconds and needs 60 MB of memory and 24 MB of video memory, so the rest is left
   for the model. When nothing happens, it draws nothing.
 - **You stay in control.** In Code mode you see the exact change or command before it happens. Allow it once,
   allow it for the session, or deny it.
@@ -48,6 +48,11 @@ project folder: it reads files, edits them and runs commands, and you decide how
 **Code mode** shows the exact change and asks first:
 
 ![Code mode: the model found a bug and asks before it changes the file](screenshots/code.png)
+
+| Files | Terminal |
+|---|---|
+| ![The changes of a file since the last commit, in red and green](screenshots/files.png) | ![The output of two commands, run with an exclamation mark](screenshots/terminal.png) |
+| Read the files of the project and see what has changed | Run your own commands with `!`, and let the model use the result |
 
 **A helper** looks through the project and gives back only its answer. Here it also noticed a bug:
 
@@ -94,16 +99,16 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 ## Benchmarks
 
-Measured with Huli 0.1.0 at 1920×1080, on a 16-thread computer with a GTX 1660 SUPER (6 GB) and 32 GB of memory.
+Measured with Huli 0.2.0 at 1920×1080, on a 16-thread computer with a GTX 1660 SUPER (6 GB) and 32 GB of memory.
 
 | | Result |
 |---|---|
 | Start until the window shows | **0.09 s**, also with 1,000 saved chats |
-| Memory | **51 MB**, or 90 MB with a chat of 2,000 messages open |
-| Video memory | **26 MB** |
+| Memory | **60 MB**, or 100 MB with a chat of 2,000 messages open |
+| Video memory | **24 MB** |
 | CPU when idle | **0%**: too little to measure |
 | CPU while a reply is written at 40 tokens/s | **1.2%** of one core |
-| CPU while a reply is written at 200 tokens/s | **2.4%** of one core |
+| CPU while a reply is written at 200 tokens/s | **2.2%** of one core |
 | CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **16%** of one core |
 
 Code mode uses the [pi](https://pi.dev) coding agent. Compared with running pi 1.12.0 directly:
@@ -111,10 +116,11 @@ Code mode uses the [pi](https://pi.dev) coding agent. Compared with running pi 1
 | | Huli | pi |
 |---|---|---|
 | First prompt, with a short question | **2,048 tokens** | 3,240 tokens |
-| From Enter to the request | 0.33 s | **0.30 s** |
+| From Enter to the request | 0.32 s | **0.29 s** |
 
 <sub>Memory is the proportional share (PSS), which counts shared libraries only in part. Start time is the median of 10
-starts with the files already in memory. The CPU values come from a stand-in server that writes at a fixed speed.</sub>
+starts with the files already in memory. The CPU values come from a stand-in server that writes at a fixed speed. The
+prompt was counted with Huli 0.1.0 and has grown by about 2% since then.</sub>
 
 ## Install
 

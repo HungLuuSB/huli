@@ -789,6 +789,7 @@ impl App {
                 });
             });
         });
+        self.view.focus_input |= compared != self.view.compared && find.is_none();
         self.view.find = find;
         self.view.compared = compared;
         self.view.in_sight = in_sight;

@@ -957,6 +957,11 @@ fn git_and_the_context_are_watched() {
     w.click("changes +2 -1");
     w.h.run_steps(3);
     assert!(!w.shows("- fn paw() {}") && w.shows("fn nose() {}"));
+    // The message box has the focus again.
+    w.write("a warm den");
+    assert_eq!(draft(&w), "a warm den");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::A);
+    w.h.key_press(Key::Backspace);
     w.click("close file");
     git(&["checkout", "-q", "."]);
     w.until("the clean state", |h| h.query_all_by_label_contains("not committed").next().is_none());
