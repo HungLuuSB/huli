@@ -3,7 +3,7 @@
 use crate::diff;
 use crate::highlight::{self, Token};
 use crate::theme::{bold, regular, t};
-use crate::ui::{Icon, Kind, button, panel};
+use crate::ui::{Button, Icon, Kind, button, icon_button, panel};
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, Label, Margin, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
@@ -266,8 +266,8 @@ fn code(ui: &mut Ui, i: usize, lang: &str, text: &str) {
 }
 
 /// Code or other text that keeps its lines, in a box of at most this height.
-/// It stays at the end while more text comes.
-pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32, live: bool) {
+/// It stays at the end while more text comes. Returns its place.
+pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32, live: bool) -> Rect {
     let t = t();
     panel(t.surface, t.line, Margin::same(1)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -276,11 +276,13 @@ pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32, live: bool) {
                 ui.add(Label::new(code_job(lang, text)).extend());
             });
         });
-    });
+    })
+    .response
+    .rect
 }
 
 /// Exactly what would change or run, with signs that could hide something made visible.
-pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) {
+pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> Rect {
     let t = t();
     let mut job = LayoutJob::default();
     let line_height = Some((t.text * t.line_height).round());
@@ -357,7 +359,9 @@ pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) {
                 ui.painter().set(below, egui::Shape::Vec(rows));
             });
         });
-    });
+    })
+    .response
+    .rect
 }
 
 /// Writes out characters that do not show, or that change the order of others.
@@ -393,13 +397,30 @@ fn code_job(lang: &str, text: &str) -> LayoutJob {
 
 /// A copy button that says so for a moment after a click.
 pub fn copy_button(ui: &mut Ui, text: &str) {
+    copy(ui, text, |copied| if copied { button("copied").icon(Icon::Check) } else { button("copy").icon(Icon::Copy) }.kind(Kind::Quiet));
+}
+
+/// A small copy button in the corner of a box that is already drawn.
+pub fn copy_corner(ui: &mut Ui, place: Rect, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let at = Rect::from_min_size(place.right_top() + vec2(-36.0, 6.0), vec2(24.0, 24.0));
+    let mut ui = ui.new_child(UiBuilder::new().id_salt("copy").max_rect(at));
+    ui.set_clip_rect(ui.clip_rect().intersect(place));
+    ui.painter().rect_filled(at, t().radius * 0.6, t().surface);
+    copy(&mut ui, text, |copied| if copied { icon_button(Icon::Check, "copied") } else { icon_button(Icon::Copy, "copy output") });
+}
+
+fn copy(ui: &mut Ui, text: &str, look: fn(bool) -> Button<'static>) {
     let id = ui.next_auto_id().with("copied");
     let now = ui.input(|i| i.time);
     let copied = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|at| now - at < 1.5);
-    let (icon, label) = if copied { (Icon::Check, "copied") } else { (Icon::Copy, "copy") };
-    if button(label).icon(icon).kind(Kind::Quiet).show(ui).clicked() {
+    if look(copied).show(ui).clicked() {
         ui.copy_text(text.to_owned());
         ui.data_mut(|d| d.insert_temp(id, now));
+        // The next text goes to the message box, as before.
+        ui.memory_mut(|m| m.request_focus(egui::Id::unique("message")));
         ui.request_repaint_after(std::time::Duration::from_millis(1600));
     }
 }

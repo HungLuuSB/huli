@@ -49,6 +49,10 @@ pub struct Snapshot {
     pub last_error: Option<String>,
     /// Prompt tokens read so far and in total, while reading.
     pub reading: (u64, u64),
+    /// Prompt tokens per second, while reading.
+    pub reading_speed: u64,
+    /// Tokens written so far, while writing.
+    pub written: u64,
 }
 
 impl Snapshot {
@@ -114,6 +118,14 @@ fn snapshot(port: u16, models: &mut Option<Model>) -> Snapshot {
                 s["live_prompt"].as_u64().unwrap_or(0),
             ),
             _ => (0, 0),
+        },
+        reading_speed: match state {
+            State::Reading => s["live_prefill_tok_s"].as_f64().unwrap_or(0.0) as u64,
+            _ => 0,
+        },
+        written: match state {
+            State::Generating => s["live_tokens"].as_u64().unwrap_or(0),
+            _ => 0,
         },
     }
 }

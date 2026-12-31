@@ -13,7 +13,7 @@ use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::shell::{self, Shell};
 use crate::skills::Skill;
-use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Paths, Role, Sampling, Thinking, Tool, expand, title};
+use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, Paths, Role, Sampling, Thinking, Tool, expand, last_mode, title};
 use crate::theme;
 use crate::web;
 use eframe::egui;
@@ -78,7 +78,7 @@ impl Events {
             e,
             Event::Chat(_, Update::Text(_) | Update::Thinking(_))
                 | Event::Shell(_, _, shell::Output { failed: None, .. })
-                | Event::Agent(_, agent::Update::Text(_) | agent::Update::Thinking(_) | agent::Update::Output(..))
+                | Event::Agent(_, agent::Update::Text(_) | agent::Update::Thinking(_) | agent::Update::Piece | agent::Update::Output(..))
         );
         if self.tx.send(e).is_ok() {
             match soon {
@@ -87,12 +87,6 @@ impl Events {
             }
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mode {
-    Chat,
-    Code,
 }
 
 /// The reply being written.
@@ -106,6 +100,10 @@ struct Active {
     first: Option<Instant>,
     /// Pieces received so far, for the live speed.
     tokens: u64,
+    /// The tool the model writes a task for.
+    calling: String,
+    /// How many tools it has used.
+    used: usize,
     /// Set while a summary is written instead of a reply.
     summary: Option<Summary>,
     part: Part,
@@ -156,6 +154,16 @@ impl Active {
             m.ttft_ms = self.sent.elapsed().as_millis() as u64;
         }
     }
+}
+
+/// What happens in the open chat until its reply is complete.
+struct Progress {
+    what: String,
+    facts: Vec<String>,
+    /// How much of it is done, from 0 to 1, when its end is known.
+    part: Option<f32>,
+    used: usize,
+    time: Duration,
 }
 
 enum Work {
@@ -251,6 +259,9 @@ impl App {
         let events = Events { tx, ctx: ctx.clone() };
         let changes = config.colors.get(&config.theme).cloned().unwrap_or_default();
         let round = config.layout.corners == Corners::Round;
+        let mut view = view::ViewState::default();
+        view.mode = last_mode(&paths);
+        let (current, other) = if view.mode == Mode::Code { (Some(String::new()), None) } else { (None, Some(String::new())) };
         let problem = theme::select(ctx, &config.theme, &changes, round).or(problem);
         Self {
             poller: Poller::start(config.port, events.clone()),
@@ -271,8 +282,8 @@ impl App {
             next_id: 0,
             waiting: VecDeque::new(),
             chats: Vec::new(),
-            current: None,
-            other: Some(String::new()),
+            current,
+            other,
             folder: None,
             listed: None,
             git: None,
@@ -288,7 +299,7 @@ impl App {
             deleted: HashMap::new(),
             skills: Vec::new(),
             problem,
-            view: view::ViewState::default(),
+            view,
         }
     }
 
@@ -474,6 +485,7 @@ impl App {
         if self.mode() != mode {
             self.cancel_edit();
             self.view.mode = mode;
+            self.disk.save_mode(mode);
             std::mem::swap(&mut self.current, &mut self.other);
             self.view.opened();
         }
@@ -754,6 +766,7 @@ impl App {
             self.view.forget(from);
         }
         chat.messages.push(message);
+        chat.name_after_question();
         if task_given {
             chat.plan = Some(Plan::default());
         }
@@ -985,6 +998,8 @@ impl App {
                 sent: Instant::now(),
                 first: None,
                 tokens: 0,
+                calling: String::new(),
+                used: 0,
                 summary,
                 part: Part::None,
                 stopping: false,
@@ -1024,6 +1039,8 @@ impl App {
             sent: Instant::now(),
             first: None,
             tokens: 0,
+            calling: String::new(),
+            used: 0,
             summary: compact.then(|| Summary { text: String::new(), from: 0 }),
             part: w.part,
             stopping: false,
@@ -1143,8 +1160,17 @@ impl App {
                 }
                 a.first = None;
                 a.tokens = 0;
+                a.calling.clear();
             }
             (U::Paragraph, Some(m)) if !m.text.is_empty() => m.text += "\n\n",
+            (U::Calling(tool), Some(m)) => {
+                a.count(m);
+                a.calling = tool;
+                if m.think_ms == 0 && !m.thinking.is_empty() {
+                    m.think_ms = a.first.map_or(0, |t| t.elapsed().as_millis() as u64);
+                }
+            }
+            (U::Piece, Some(m)) => a.count(m),
             (U::Thinking(s), Some(m)) => {
                 a.count(m);
                 m.thinking += &s;
@@ -1167,6 +1193,7 @@ impl App {
                 m.cut = cut;
                 m.error = error;
                 a.first = None;
+                a.calling.clear();
                 a.sent = Instant::now();
                 self.disk.save(chat);
             }
@@ -1178,7 +1205,10 @@ impl App {
                 }
                 match m.tools.iter_mut().find(|t| t.id == new.id) {
                     Some(t) => *t = Tool { args: std::mem::take(&mut t.args), denied: t.denied, ..new },
-                    None => m.tools.push(new),
+                    None => {
+                        a.used += 1;
+                        m.tools.push(new);
+                    }
                 }
             }
             (U::Output(id, output, lines), Some(m)) => {
@@ -1472,7 +1502,7 @@ impl App {
         let history = chat.sent().to_vec();
         chat.messages.push(Message::new(Role::Assistant, String::new()));
         a.work = Work::Chat { _request: Request::start(a.id, options, history, self.events.clone()) };
-        (a.sent, a.tokens) = (Instant::now(), 0);
+        (a.sent, a.first, a.tokens) = (Instant::now(), None, 0);
     }
 
     /// Whether the question is about a command that failed in the sandbox.
@@ -1592,7 +1622,13 @@ impl App {
                 }
                 m.text += &s;
             }
-            Update::Tools(tools) => m.tools = tools,
+            Update::Tools(tools) => {
+                a.used += tools.len();
+                if m.think_ms == 0 && !m.thinking.is_empty() {
+                    m.think_ms = a.first.map_or(0, |t| t.elapsed().as_millis() as u64);
+                }
+                m.tools = tools;
+            }
             Update::Done(s) => {
                 m.tokens = s.tokens;
                 m.context = s.context;
@@ -1810,19 +1846,81 @@ impl App {
         self.decide();
     }
 
-    /// What the reply is waiting for, before its first token.
-    fn progress(&self) -> String {
+    /// Tokens the model has written into this message.
+    fn written(&self, a: &Active) -> u64 {
+        // The server knows better: a piece can be several tokens. Its last answer may still be
+        // about the message before.
+        let fresh = a.first.is_some_and(|f| f.elapsed() > Duration::from_secs(1));
+        if fresh { a.tokens.max(self.snapshot.written) } else { a.tokens }
+    }
+
+    /// Tokens per second in the message that is being written.
+    fn speed(&self, a: &Active) -> Option<f32> {
+        let s = a.first?.elapsed().as_secs_f32();
+        (s > 0.3).then(|| self.written(a) as f32 / s)
+    }
+
+    /// Thinking tokens at most, when that is known.
+    fn budget(&mut self) -> Option<u64> {
+        let most = match self.config.thinking_budget {
+            0 => self.arguments().iter().find(|(name, _)| name == "thinking-budget")?.1.parse().ok()?,
+            own => own.into(),
+        };
+        (most > 0).then_some(most)
+    }
+
+    /// What happens in the open chat now. Nothing while it waits for the user.
+    fn progress(&mut self) -> Option<Progress> {
+        let mine = |a: &&Active| Some(&a.chat) == self.current.as_ref() && a.questions.is_empty();
+        self.active.as_ref().filter(mine)?;
+        let budget = self.budget();
+        let a = self.active.as_ref()?;
         let s = &self.snapshot;
-        match s.state {
-            _ if self.active.as_ref().is_some_and(|a| a.stopping) => "stopping…".into(),
-            _ if self.reloading => "loading the model…".into(),
-            State::Loading | State::Unloaded => "loading the model…".into(),
-            State::Reading if s.reading.1 > 0 => format!("reading the message, {} of {} tokens…", s.reading.0, s.reading.1),
-            State::Generating if self.active.as_ref().is_some_and(|a| a.sent.elapsed().as_secs() >= 2) => {
-                "waiting: the server is answering another program…".into()
+        let m = self.current_chat()?.messages.last()?;
+        let (mut facts, mut part) = (Vec::new(), None);
+        let tool = m.tools.iter().find(|t| !t.done);
+        let reads = s.state == State::Reading && a.first.is_none();
+        let writes = s.state == State::Generating && a.first.is_none();
+        let what = match tool {
+            _ if a.stopping => "stopping".into(),
+            _ if self.reloading || matches!(s.state, State::Loading | State::Unloaded) => "loading the model".into(),
+            _ if a.summary.is_some() => "summarizing the older messages".into(),
+            _ if a.helper.is_some() && reads => "the helper reads".into(),
+            _ if a.helper.is_some() && writes => "the helper thinks or writes".into(),
+            _ if a.helper.is_some() => "the helper works".into(),
+            Some(t) => format!("running {}", view::name_of(t)),
+            _ if a.first.is_some() => match a.calling.as_str() {
+                "" if m.text.is_empty() => "thinking".into(),
+                "" => "writing".into(),
+                "write" => "writing a file".into(),
+                "edit" => "writing a change".into(),
+                "bash" => "writing a command".into(),
+                name => format!("asking for {name}"),
+            },
+            _ if writes && a.sent.elapsed() >= Duration::from_secs(2) => match a.work {
+                Work::Chat { .. } => "waiting: the server is answering another program".into(),
+                Work::Agent(_) => "waiting for the model".into(),
+            },
+            _ => "reading".into(),
+        };
+        if a.stopping {
+        } else if reads && s.reading.1 > 0 {
+            let (read, all) = s.reading;
+            facts.push(format!("{} of {} tokens", view::count(read), view::count(all)));
+            facts.extend(all.saturating_sub(read).checked_div(s.reading_speed).map(view::left));
+            part = Some(read as f32 / all as f32);
+        } else if a.first.is_some() && tool.is_none() || writes && (a.helper.is_some() || a.summary.is_some()) {
+            let n = if a.first.is_some() { self.written(a) } else { s.written.max(a.tokens) };
+            match budget.filter(|_| what == "thinking") {
+                Some(most) => {
+                    facts.push(format!("{} of at most {} tokens", view::count(n), view::count(most)));
+                    part = Some(n as f32 / most as f32);
+                }
+                None => facts.push(format!("{} tokens", view::count(n))),
             }
-            _ => "reading the message…".into(),
+            facts.extend(self.speed(a).map(|v| format!("{v:.1} tok/s")));
         }
+        Some(Progress { what, facts, part: part.map(|p| p.min(1.0)), used: a.used, time: a.started.elapsed() })
     }
 }
 

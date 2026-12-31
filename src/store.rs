@@ -59,6 +59,11 @@ impl Default for Message {
 }
 
 impl Message {
+    /// Whether it is a command that the user ran.
+    pub fn is_command(&self) -> bool {
+        self.role == Role::User && !self.tools.is_empty()
+    }
+
     /// About how much context it takes.
     pub fn estimate(&self) -> u64 {
         let tools: usize = self.tools.iter().map(|t| t.output.chars().count() + 60).sum();
@@ -152,6 +157,16 @@ impl Chat {
         }
     }
 
+    /// Names a session that began with a command of the user after its first question. A name that
+    /// the user gave stays.
+    pub fn name_after_question(&mut self) {
+        let of_command = self.messages.first().is_some_and(|m| m.is_command() && title(&m.text) == self.title);
+        let question = self.messages.iter().find(|m| m.role == Role::User && !m.is_command() && !m.text.trim().is_empty());
+        if let Some(m) = question.filter(|_| of_command) {
+            self.title = title(m.text.strip_prefix("/plan ").unwrap_or(&m.text));
+        }
+    }
+
     /// The messages that are sent as they are.
     pub fn sent(&self) -> &[Message] {
         &self.messages[self.compact.as_ref().map_or(0, |c| c.from).min(self.messages.len())..]
@@ -174,6 +189,20 @@ impl Chat {
             Some(c) => c.seen = c.seen.min(from),
             None => {}
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Chat,
+    Code,
+}
+
+/// The mode that was open last.
+pub fn last_mode(paths: &Paths) -> Mode {
+    match fs::read_to_string(paths.mode()) {
+        Ok(s) if s.trim() == "code" => Mode::Code,
+        _ => Mode::Chat,
     }
 }
 
@@ -427,6 +456,10 @@ impl Paths {
         self.config.join("theme.toml")
     }
 
+    fn mode(&self) -> PathBuf {
+        self.data.join("mode")
+    }
+
     pub fn skills(&self) -> PathBuf {
         self.config.join("skills")
     }
@@ -485,6 +518,7 @@ enum Job {
     /// Copies of files that no message needs any more.
     Remove(Vec<String>),
     Config(Box<Config>),
+    Mode(Mode),
     Skills,
     /// The files of a project.
     List(PathBuf),
@@ -526,13 +560,14 @@ impl Disk {
                     Job::Config(c) => toml::to_string_pretty(c)
                         .map_err(io::Error::other)
                         .and_then(|s| write(&paths.settings(), s.as_bytes())),
+                    Job::Mode(m) => write(&paths.mode(), if *m == Mode::Code { b"code\n" } else { b"chat\n" }),
                 };
                 if let Err(e) = result {
                     let what = match job {
                         Job::Save(_) => "save the chat",
                         Job::Delete(_) => "delete the chat",
                         Job::Remove(_) => "delete the copy of a file",
-                        Job::Config(_) => "save the settings",
+                        Job::Config(_) | Job::Mode(_) => "save the settings",
                         Job::Skills | Job::List(_) => "read the folder",
                     };
                     events.send(Event::Problem(format!("cannot {what}: {e}")));
@@ -573,6 +608,10 @@ impl Disk {
 
     pub fn save_config(&self, config: &Config) {
         self.send(Job::Config(Box::new(config.clone())));
+    }
+
+    pub fn save_mode(&self, mode: Mode) {
+        self.send(Job::Mode(mode));
     }
 }
 
@@ -632,6 +671,7 @@ fn load_chats(dir: &Path) -> (Vec<Chat>, Option<String>) {
             _ => broken.push(entry.file_name().to_string_lossy().into_owned()),
         }
     }
+    chats.iter_mut().for_each(Chat::name_after_question);
     chats.sort_by_key(|c| std::cmp::Reverse(c.updated));
     let problem = (!broken.is_empty())
         .then(|| format!("{} saved chat(s) cannot be read and were left alone: {}", broken.len(), broken.join(", ")));
@@ -696,6 +736,24 @@ mod tests {
         assert_eq!(title("\n  hello fox \nmore"), "hello fox");
         assert_eq!(title(&"x".repeat(70)).chars().count(), 61);
         assert_eq!(title("  "), "new chat");
+    }
+
+    #[test]
+    fn a_session_is_named_after_its_first_question() {
+        let mut c = Chat::new("!cat s");
+        let mut ran = Message::new(Role::User, "!cat s".into());
+        ran.tools.push(Tool::default());
+        c.messages.push(ran);
+        c.name_after_question();
+        assert_eq!(c.title, "!cat s");
+        c.messages.push(Message::new(Role::User, "/plan a den".into()));
+        let mut own = Chat { title: "foxes".into(), ..c.clone() };
+        c.name_after_question();
+        own.name_after_question();
+        assert_eq!((c.title.as_str(), own.title.as_str()), ("a den", "foxes"));
+        c.messages.push(Message::new(Role::User, "and more".into()));
+        c.name_after_question();
+        assert_eq!(c.title, "a den");
     }
 
     #[test]

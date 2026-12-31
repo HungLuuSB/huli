@@ -104,6 +104,10 @@ pub enum Update {
     Text(String),
     /// Another paragraph of the text starts.
     Paragraph,
+    /// The model starts to write what this tool should do.
+    Calling(String),
+    /// Another piece of that.
+    Piece,
     /// The message is complete.
     Written { tokens: u64, context: u64, cut: bool, error: Option<String> },
     /// A tool starts, or has ended.
@@ -603,6 +607,8 @@ struct Delta {
     kind: String,
     #[serde(deserialize_with = "text")]
     delta: String,
+    #[serde(rename = "toolName", deserialize_with = "text")]
+    tool: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -635,6 +641,8 @@ fn update(r: Record) -> Option<Update> {
             "thinking_delta" => Some(Update::Thinking(r.assistant_message_event.delta)),
             "text_delta" => Some(Update::Text(r.assistant_message_event.delta)),
             "text_start" => Some(Update::Paragraph),
+            "toolcall_start" => Some(Update::Calling(r.assistant_message_event.tool)),
+            "toolcall_delta" => Some(Update::Piece),
             _ => None,
         },
         "message_end" if writes => {
@@ -724,6 +732,10 @@ mod tests {
         assert_eq!(
             read(r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"name":"read"}}}"#),
             None
+        );
+        assert_eq!(
+            read(r#"{"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","contentIndex":1,"id":"1","toolName":"write"}}"#),
+            Some(Update::Calling("write".into()))
         );
         assert_eq!(
             read(r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"full","usage":{"output":3,"totalTokens":9}}}"#),

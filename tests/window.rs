@@ -26,6 +26,8 @@ struct Seen {
     disconnects: AtomicUsize,
     unloads: AtomicUsize,
     mtp: AtomicUsize,
+    /// What the status says besides, while the model reads.
+    reading: AtomicUsize,
     /// The model in use, and its levels of thinking.
     model: Mutex<(&'static str, Vec<&'static str>)>,
 }
@@ -67,6 +69,8 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             seen.searches.lock().unwrap().push(search.to_owned());
             json("200 OK", json!({"results": [{"title": "Fox", "url": "https://fox.example/red", "content": "a red animal"}]}))
         }
+        "/api/stats" if seen.reading.load(SeqCst) > 0 => json("200 OK", json!({"state": "reading", "ctx": 65536, "loading": false, "unloaded": false,
+            "live_prompt_read": 30_000, "live_prompt": 40_000, "live_prefill_tok_s": 500.2, "live_tokens": 0})),
         "/api/stats" => json("200 OK", json!({"state": "idle", "model": seen.model.lock().unwrap().0, "ctx": 65536, "vram": [5e9, 6e9], "experts": [18, 82],
             "loading": false, "unloaded": seen.unloads.load(SeqCst) > 0, "backend": "cuda", "device": "Test GPU"})),
         "/api/models" => json("200 OK", json!({"models": [{"id": "/m/Fox-1B-00001-of-00002.gguf", "bytes": 1u64 << 30, "loaded": true, "image": true}],
@@ -105,6 +109,11 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             let now = seen.running.fetch_add(1, SeqCst) + 1;
             seen.most_at_once.fetch_max(now, SeqCst);
             let calls = last.split("\n\n[Only make a plan").next().unwrap().strip_prefix("use ").filter(|_| message["role"] == "user");
+            if last.contains("long read") {
+                seen.reading.store(1, SeqCst);
+                std::thread::sleep(Duration::from_millis(1500));
+                seen.reading.store(0, SeqCst);
+            }
             let r = match calls.or(turn.as_deref()) {
                 Some(calls) => use_tools(&mut c, calls.split("\nuse ").filter_map(|l| l.split_once(' '))),
                 None => stream(&mut c, &last),
@@ -134,7 +143,7 @@ fn stream(c: &mut TcpStream, last: &str) -> std::io::Result<()> {
     write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")?;
     let mut delta = |field: &str, s: &str| write!(c, "data: {}\n\n", json!({"choices": [{"delta": {field: s}, "finish_reason": null}]}));
     delta("reasoning_content", "let me see")?;
-    std::thread::sleep(Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(if last.contains("long read") { 800 } else { 30 }));
     if last.contains("slow") {
         let turns = if last.contains("endless") { 600 } else { 15 };
         for i in 0..turns {
@@ -396,6 +405,38 @@ fn stop_ends_the_request_and_keeps_the_text() {
     let w = Window::reopen(dir, port, "none");
     let m = &w.saved()[0]["messages"][1];
     assert!(m["text"].as_str().unwrap().contains("part3") && m["stopped"] == true);
+}
+
+#[test]
+fn a_line_shows_how_far_the_model_is() {
+    let (port, _) = fake_server();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("progress");
+    let _ = std::fs::remove_dir_all(&dir);
+    let paths = Paths { config: dir.join("config"), data: dir.join("data") };
+    let config = Config { port, thinking_budget: 100, notify: false, ..Default::default() };
+    let mut w = Window::start(dir, paths, config, None);
+    w.say("a long read, slow");
+    w.see("reading · 30.0k of 40.0k tokens · about 20 s left");
+    w.see("thinking · 1 of at most 100 tokens");
+    w.see("writing · ");
+    w.see("echo: a long read");
+    w.see("ready");
+    assert!(!w.shows("writing · "), "gone when the reply is complete");
+}
+
+#[test]
+fn the_last_mode_opens_again() {
+    let (port, _) = fake_server();
+    let w = Window::project("last-mode", port, None);
+    let dir = w.dir.clone();
+    drop(w); // writes everything
+    let mut w = Window::reopen(dir.clone(), port, "none");
+    w.see("start a session");
+    w.click("chat");
+    w.see("start a chat");
+    drop(w);
+    let mut w = Window::reopen(dir, port, "none");
+    w.see("start a chat");
 }
 
 #[test]
@@ -760,6 +801,7 @@ fn a_running_command_shows_its_output() {
     w.say("start digging");
     w.see("9 m");
     assert!(w.shows("2 m") && !w.shows("1 m"), "only the last lines");
+    assert!(w.shows("running bash"));
     w.click("bash dig");
     w.see("1 m");
     w.click("stop");
@@ -895,6 +937,9 @@ fn own_commands_run_and_the_model_gets_what_is_shared() {
     w.see("fn den()");
     w.see("context on");
     assert_eq!(log(&w), "", "that is not for the agent");
+    w.click("copy output");
+    w.see("copied");
+    assert_eq!(session_title(&w), "!cat src/den.rs; echo a red fox; exit 3");
     w.write("!!echo a secret");
     w.see("context off");
     w.h.key_press(Key::Enter);
@@ -902,6 +947,7 @@ fn own_commands_run_and_the_model_gets_what_is_shared() {
     w.say("where is it?");
     w.see("it is in the den");
     w.see("in context");
+    assert_eq!(session_title(&w), "where is it?");
     let sent = log(&w);
     assert!(sent.contains("where is it?") && sent.contains("a red fox\\n[exit code 3]") && !sent.contains("secret"), "{sent}");
     // Each result is sent once, and the other one only when it is switched on.
@@ -952,6 +998,10 @@ fn the_settings_show_what_the_server_was_started_with() {
     w.click("server settings");
     w.h.run_steps(5);
     assert!(!w.shows("started with"));
+}
+
+fn session_title(w: &Window) -> String {
+    w.saved()[0]["title"].as_str().unwrap().to_owned()
 }
 
 /// What is in the message box.
@@ -2168,7 +2218,7 @@ fn talks_to_a_real_server() {
         w.write(q);
         w.h.key_press(Key::Enter);
         w.h.run_steps(3);
-        w.until("the end", |h| h.query_by_label("send").is_some() && h.query_all_by_label_contains("compacting:").next().is_none());
+        w.until("the end", |h| h.query_by_label("send").is_some() && h.query_all_by_label_contains("summarizing the older").next().is_none());
     }
     w.see("the messages above are summarized");
     w.write("What is my cat called, and in which city do I live? Answer in capital letters.");

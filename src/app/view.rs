@@ -1,7 +1,7 @@
 //! Drawing the window.
 
 use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
-use super::{App, Choice, Mode};
+use super::{App, Choice, Mode, Progress};
 use crate::agent::{HELPER, installed};
 use crate::complete::Found;
 use crate::diff;
@@ -166,10 +166,26 @@ impl ViewState {
     }
 }
 
-fn count(n: u64) -> String {
+pub fn count(n: u64) -> String {
     match n {
         0..1000 => n.to_string(),
         _ => format!("{:.1}k", n as f64 / 1000.0),
+    }
+}
+
+/// About how long something still takes.
+pub fn left(s: u64) -> String {
+    match s {
+        0..90 => format!("about {} s left", s.max(1)),
+        _ => format!("about {} min left", (s + 30) / 60),
+    }
+}
+
+/// Minutes and seconds, as on a clock.
+fn clock(s: u64) -> String {
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
     }
 }
 
@@ -871,10 +887,7 @@ impl App {
         let s = &self.snapshot;
         let last = self.current_chat().and_then(|c| c.messages.iter().rev().find(|m| m.role == Role::Assistant));
         let context = self.current_chat().map_or((0, false), |c| c.context());
-        let live = self.active.as_ref().filter(|a| Some(&a.chat) == self.current.as_ref() && a.summary.is_none()).and_then(|a| {
-            let s = a.first?.elapsed().as_secs_f32();
-            (s > 0.3).then(|| a.tokens as f32 / s)
-        });
+        let live = self.active.as_ref().filter(|a| Some(&a.chat) == self.current.as_ref() && a.summary.is_none()).and_then(|a| self.speed(a));
         let speed = live.or(last.map(|m| m.per_second).filter(|v| *v > 0.0));
         let mut parts: Vec<(String, Color32)> = Vec::new();
         if let Some(v) = speed {
@@ -898,6 +911,8 @@ impl App {
         if let Some(p) = s.experts_pct.filter(|_| full) {
             field(format!("experts {p}%"));
         }
+        let thinks = self.active.as_ref().is_some_and(|a| Some(&a.chat) == self.current.as_ref() && a.first.is_some() && a.calling.is_empty() && a.summary.is_none())
+            && last.is_some_and(|m| m.text.is_empty());
         let state = match s.state {
             _ if self.active.as_ref().is_some_and(|a| !a.questions.is_empty()) => "waits for your answer",
             _ if self.current.as_deref().is_some_and(|id| self.is_running(id)) => "running",
@@ -907,6 +922,7 @@ impl App {
             State::Unloaded => "model unloaded",
             State::Loading => "loading model",
             State::Reading => "reading",
+            State::Generating if thinks => "thinking",
             State::Generating => "writing",
             State::Idle if self.active.is_some() => "working",
             State::Idle => "ready",
@@ -970,10 +986,9 @@ impl App {
         let t = t();
         let Some(id) = self.current.clone() else { return };
         let Some(index) = self.chats.iter().position(|c| c.id == id) else { return };
-        let compacting = self.active.as_ref().filter(|_| self.is_compacting(&id)).map(|a| a.tokens);
-        let active = self.is_active(&id) && compacting.is_none();
-        let waiting = self.is_waiting(&id) && compacting.is_none();
-        let progress = if active { self.progress() } else { String::new() };
+        let compacting = self.is_compacting(&id);
+        let active = self.is_active(&id) && !compacting;
+        let waiting = self.is_waiting(&id) && !compacting;
         let ahead = self
             .active
             .as_ref()
@@ -1019,6 +1034,10 @@ impl App {
                         continue;
                     }
                     let live = active && last;
+                    // The line above the message box says what happens until then.
+                    if live && super::unwritten(m) && m.role == Role::Assistant && m.error.is_none() {
+                        continue;
+                    }
                     let r = ui.push_id(i, |ui| match m.role {
                         // A command that the user ran.
                         Role::User if !m.tools.is_empty() => {
@@ -1041,17 +1060,13 @@ impl App {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
                             let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry };
-                            retry |= reply(ui, m, &blocks.1, (open, &mut view.tools_open), &progress, style);
+                            retry |= reply(ui, m, &blocks.1, (open, &mut view.tools_open), style);
                         }
                     });
                     view.heights[i] = (width, r.response.rect.height());
                 }
                 if let Some(c) = compact.filter(|c| c.from >= messages.len()) {
                     summary(ui, &c.summary, &mut view.summary_open);
-                }
-                if let Some(n) = compacting {
-                    let n = if n > 0 { format!(" {n} tokens") } else { String::new() };
-                    text(ui, format!("compacting: summarizing the older messages…{n}"), t.small, t.muted);
                 }
                 for (i, m) in steers.iter().enumerate() {
                     ui.push_id(("steer", i), |ui| user_message(ui, m, shape, false, &mut view.thumbs, &mut view.wanted));
@@ -1065,8 +1080,10 @@ impl App {
                     text(ui, format!("waiting for {who} to finish…"), t.small, t.muted);
                 }
                 if follow {
-                    // At once: a reply that grows meanwhile would keep ahead, and never be followed.
-                    ui.scroll_to_cursor_animation(Some(Align::BOTTOM), egui::style::ScrollAnimation::none());
+                    // At once, and beyond the end: it is reached in the next frame, when it may be further
+                    // down. Only a view that is exactly at the end follows the reply.
+                    let end = ui.cursor().translate(vec2(0.0, 1e5));
+                    ui.scroll_to_rect_animation(end, Some(Align::BOTTOM), egui::style::ScrollAnimation::none());
                 }
             });
         });
@@ -1110,9 +1127,13 @@ impl App {
         let terminal = self.terminal().is_some();
         let options = self.options();
         let mut option = None;
+        let progress = self.progress();
         centered(ui, self.column(), |ui| {
             self.approval(ui);
             self.plan(ui);
+            if let Some(p) = &progress {
+                progress_line(ui, p);
+            }
             let line = match focused {
                 // What is typed now runs, and is not a message.
                 _ if terminal => t.accent,
@@ -2554,7 +2575,6 @@ fn reply(
     m: &Message,
     blocks: &[Block],
     (open, tools_open): (&mut bool, &mut HashSet<String>),
-    progress: &str,
     style: Style<'_>,
 ) -> bool {
     let t = t();
@@ -2572,7 +2592,7 @@ fn reply(
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
         if !m.thinking.is_empty() {
-            thinking(ui, m, open, live && m.text.is_empty() && m.tools.is_empty());
+            thinking(ui, m, open, live && m.text.is_empty() && m.tools.is_empty() && m.think_ms == 0);
         }
         if !blocks.is_empty() {
             ui.scope(|ui| markdown::show(ui, blocks));
@@ -2584,11 +2604,6 @@ fn reply(
                     ui.push_id(&tool.id, |ui| tool_card(ui, tool, folder, since, tools_open));
                 }
             });
-        }
-        // Also while the model reads what the tools returned.
-        let read = !m.tools.is_empty() && m.tools.iter().all(|t| t.done);
-        if live && (read || m.text.is_empty() && m.thinking.is_empty() && m.tools.is_empty()) {
-            text(ui, progress, t.text, t.muted);
         }
         if let Some(e) = &m.error {
             panel(t.error.gamma_multiply(0.08), t.error, Margin::symmetric(10, 8)).show(ui, |ui| {
@@ -2674,7 +2689,7 @@ pub fn summary_of(tool: &Tool, folder: Option<&Path>) -> String {
     format!("{} {}", name_of(tool), what.lines().next().unwrap_or_default())
 }
 
-fn name_of(tool: &Tool) -> &str {
+pub fn name_of(tool: &Tool) -> &str {
     match tool.name.as_str() {
         web::SEARCH => "search",
         web::READ => "open",
@@ -2736,15 +2751,19 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     }
     let output = if tool.output.is_empty() { "nothing" } else { tool.output.trim_end() };
     match () {
-        _ if open && !changes.is_empty() => markdown::diff_box(ui, &changes, 320.0),
+        _ if open && !changes.is_empty() => {
+            markdown::diff_box(ui, &changes, 320.0);
+        }
         _ if open && tool.done && (tool.name == HELPER || web::is_web(&tool.name)) => {
             // Text, not code: its lines are broken.
             let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();
-            markdown::diff_box(ui, &lines, 320.0);
+            let place = markdown::diff_box(ui, &lines, 320.0);
+            markdown::copy_corner(ui, place, &tool.output);
         }
         _ if open && tool.done => {
             let language = if tool.failed { "" } else { &language };
-            markdown::code_box(ui, language, written.unwrap_or(output), 320.0, false);
+            let place = markdown::code_box(ui, language, written.unwrap_or(output), 320.0, false);
+            markdown::copy_corner(ui, place, written.unwrap_or(&tool.output));
         }
         // What a running command says shows by itself: its last lines, or all of it.
         _ if !tool.done && !tool.output.is_empty() => {
@@ -2753,6 +2772,38 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
         }
         _ => {}
     }
+}
+
+/// What happens now, with a bar when its end is known.
+fn progress_line(ui: &mut Ui, p: &Progress) {
+    let t = t();
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    let tools = match p.used {
+        0 => String::new(),
+        1 => "1 tool used · ".into(),
+        n => format!("{n} tools used · "),
+    };
+    let time = format!("{tools}{}", clock(p.time.as_secs()));
+    let facts = p.facts.iter().map(|f| format!(" · {f}")).collect::<String>();
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, format!("{}{facts}", p.what)));
+    let y = r.top() + 9.0;
+    let put = |x: f32, g: std::sync::Arc<egui::Galley>| {
+        let width = g.size().x;
+        ui.painter().galley(pos2(x, y - g.size().y / 2.0).round(), g, t.muted);
+        width
+    };
+    let time = elided(ui, &time, regular(t.small), t.muted, r.width() * 0.5);
+    let room = r.width() - time.size().x - 44.0;
+    put(r.right() - 14.0 - time.size().x, time);
+    let what = put(r.left() + 14.0, elided(ui, &p.what, regular(t.small), t.ink, room));
+    put(r.left() + 14.0 + what, elided(ui, &facts, regular(t.small), t.muted, room - what));
+    if let Some(part) = p.part {
+        let bar = Rect::from_min_max(pos2(r.left(), r.bottom() - 2.0), r.max);
+        ui.painter().rect_filled(bar, 0.0, t.line);
+        ui.painter().rect_filled(bar.with_max_x(bar.left() + bar.width() * part), 0.0, t.accent);
+    }
+    // The clock goes on also when nothing else changes.
+    ui.ctx().request_repaint_after(Duration::from_secs(1));
 }
 
 /// Whether the model gets the result of the user's own command.
