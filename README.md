@@ -16,7 +16,7 @@ A small native Linux app, written in Rust. No browser inside, no account, no clo
 
 </div>
 
-![Code mode: the model found a bug and asks before it changes the file](screenshots/code.png)
+![Huli finds a bug, asks before it changes the file, runs the tests, then switches themes and layouts](screenshots/demo.webp)
 
 Huli is a desktop app for the [RustingStrata](https://github.com/RustingStudio/RustingStrata) model server.
 It has two modes. **Chat** is for questions, writing and pictures. **Code** lets the model work in a
@@ -44,6 +44,10 @@ project folder: it reads files, edits them and runs commands, and you decide how
 |---|---|
 | ![A chat with a code block and a table](screenshots/chat.png) | ![A plan to change and start](screenshots/plan.png) |
 | Code with highlighting, tables, pictures and files | The model writes the steps, you change and start them |
+
+**Code mode** shows the exact change and asks first:
+
+![Code mode: the model found a bug and asks before it changes the file](screenshots/code.png)
 
 **A helper** looks through the project and gives back only its answer. Here it also noticed a bug:
 
