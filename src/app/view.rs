@@ -574,7 +574,7 @@ impl App {
             if on {
                 ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.ink));
             }
-            if response.clicked() && !on {
+            if response.clicked() {
                 self.set_mode(mode);
             }
         }
@@ -698,7 +698,7 @@ impl App {
         } else if !state.is_empty() {
             side.add(Label::new(RichText::new(state).size(t.label).color(t.muted)).selectable(false));
         }
-        if response.clicked() && !on {
+        if response.clicked() {
             self.open(Some(id.to_owned()));
         } else if response.clicked() {
             self.view.settings = None;
@@ -1517,6 +1517,11 @@ impl App {
                             ui.add_space(6.0);
                             ui.add(Label::new(RichText::new("not saved yet").size(t.small).color(t.muted)).selectable(false));
                         }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let author = env!("CARGO_PKG_AUTHORS").split(" <").next().unwrap_or_default();
+                            let about = format!("huli {} · {author}", env!("CARGO_PKG_VERSION"));
+                            ui.add(Label::new(RichText::new(about).size(t.small).color(t.muted)).selectable(false));
+                        });
                     });
                 });
             });

@@ -299,6 +299,7 @@ impl Window {
 fn a_reply_streams_and_is_saved() {
     let (port, seen) = fake_server();
     let mut w = Window::open("reply", port, "none");
+    w.click("chat"); // the message box keeps the focus
     w.say("hello fox");
     w.see("echo: hello fox");
     w.see("thought for");
@@ -1612,6 +1613,7 @@ fn parameters_theme_and_mtp_can_be_set() {
     });
     w.click("look settings");
     w.click("paper");
+    w.see(concat!("huli ", env!("CARGO_PKG_VERSION"), " · "));
     w.click("replies settings");
     w.h.get_by_label("stop at").scroll_to_me();
     w.h.run_steps(4);

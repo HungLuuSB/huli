@@ -13,8 +13,8 @@ without any web engine.
 - Commands: type `/` for a list
 - Pictures, videos, text files and PDFs can be added to a message: with `+`, or paste a picture
 - Settings for the model: temperature, top p, top k, min p, penalties, limits and MTP
-- 17 color themes, such as tokyo-night, ethereal, catppuccin, gruvbox and nord, each with
-  colors you can change
+- 17 color themes: ethereal by default, and others such as tokyo-night, catppuccin, gruvbox and
+  nord, each with colors you can change
 - 8 layouts to start from: chats at a side or as tabs, an info panel, the message box at the
   bottom, center or top, bubbles or dense lines, tiles, round corners
 - Long chats are summarized before the context is full, by itself or with `/compact`
@@ -182,3 +182,7 @@ theme. To change the font, a size, or a color in every theme, copy its line from
 cargo test                # uses a fake server
 cargo test -- --ignored   # needs pi, bubblewrap, and a model server on port 8080
 ```
+
+## Author
+
+Luu Thai Hung (hungluu344@gmail.com)

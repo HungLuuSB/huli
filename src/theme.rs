@@ -11,12 +11,13 @@ use toml::Table;
 const DEFAULTS: &str = include_str!("../assets/theme.toml");
 const PALETTES: &str = include_str!("../assets/palettes.toml");
 
+/// The first one is the default.
 pub const NAMES: [&str; 17] = [
+    "ethereal",
     "night",
     "paper",
     "mono",
     "tokyo-night",
-    "ethereal",
     "catppuccin",
     "catppuccin-latte",
     "gruvbox",
@@ -118,7 +119,7 @@ pub fn init(user: Option<&str>) -> Option<String> {
     }
 }
 
-/// A theme with the user's changes. When that fails, the plain "night" and a message.
+/// A theme with the user's changes. When that fails, the plain default and a message.
 pub fn named(name: &str, changes: &Changes) -> (Theme, Option<String>) {
     let none = Table::new();
     match build(name, USER.get().unwrap_or(&none), changes) {

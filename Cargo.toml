@@ -2,6 +2,7 @@
 name = "huli"
 version = "0.1.0"
 edition = "2024"
+authors = ["Luu Thai Hung <hungluu344@gmail.com>"]
 description = "Native desktop app for a local RustingStrata model server"
 
 [lib]

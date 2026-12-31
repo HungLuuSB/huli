@@ -3,10 +3,14 @@ use huli::{app::App, store, theme};
 
 fn main() -> eframe::Result {
     let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    if folder.as_ref().is_some_and(|f| f.as_os_str() == "--version") {
+        println!("huli {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     let folder = match folder.as_ref().map(std::fs::canonicalize) {
         Some(Ok(f)) if f.is_dir() => Some(f),
         Some(_) => {
-            eprintln!("usage: huli [project folder]");
+            eprintln!("usage: huli [project folder | --version]");
             std::process::exit(2);
         }
         None => None,
