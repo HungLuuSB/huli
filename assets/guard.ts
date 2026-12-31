@@ -136,10 +136,13 @@ export default function (pi: ExtensionAPI) {
     } else if (tool !== "bash") {
       return block("Huli does not know this tool.");
     }
-    const answer = await ctx.ui.select(JSON.stringify(question), ["allow", "sandbox", "deny"], { signal: ctx.signal });
+    const answer = await ctx.ui.select(JSON.stringify(question), ["allow", "sandbox", "deny", "plan"], { signal: ctx.signal });
     if (answer === "sandbox" && tool === "bash") {
       input.command = sandboxed(String(input.command));
       return undefined;
+    }
+    if (answer === "plan") {
+      return block("You only make a plan now, so nothing is changed or run. Read the files you need, and write the plan.");
     }
     if (answer !== "allow") {
       return block(denied);

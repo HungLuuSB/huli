@@ -19,6 +19,7 @@ without any web engine.
   bottom, center or top, bubbles or dense lines, tiles, round corners
 - Long chats are summarized before the context is full, by itself or with `/compact`
 - Chats are saved locally, and can be renamed, deleted and found by title
+- Plans: the model reads and writes the steps, you change and start them
 - Web search, when you switch it on
 - One request at a time: a second chat waits for the first
 - Starts and stops the model server, and frees the video memory on request
@@ -99,6 +100,11 @@ example. A command that fails in the sandbox and is tried again asks to run with
 also name commands that never need the sandbox, such as `npm install`. The list is a
 convenience and the sandbox is the protection: a program can still delete files inside the
 project, so commit your work first.
+
+For larger work, type `/plan` and the task. The model then only reads, also with full access, and writes
+a list of steps. Change, remove or add steps, or write what should be different. After "start" the model
+gets one step after the other, with the same questions as always, and checks the result at the end. The plan
+pauses when you stop or deny something, or when the model is stuck.
 
 Stop ends the model's work, and every command it started.
 

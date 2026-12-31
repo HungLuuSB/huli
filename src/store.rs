@@ -2,6 +2,7 @@
 
 use crate::app::{Event, Events};
 use crate::files::File;
+use crate::plan::Plan;
 use crate::skills;
 use crate::theme::{self, Changes};
 use serde::{Deserialize, Serialize};
@@ -115,6 +116,8 @@ pub struct Chat {
     pub folder: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<Compact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<Plan>,
 }
 
 /// A summary that is sent instead of the first messages.
@@ -139,6 +142,7 @@ impl Chat {
             messages: Vec::new(),
             folder: None,
             compact: None,
+            plan: None,
         }
     }
 

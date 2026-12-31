@@ -15,6 +15,7 @@ enum Action {
     Theme(&'static str),
     Layouts,
     Layout(Preset),
+    Plan,
     Web,
     Compact,
     AutoCompacts,
@@ -30,10 +31,11 @@ enum Action {
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 13] = [
+const ALL: [(&str, &str, Action); 14] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/thinking", "choose how long the model thinks", Action::Think),
+    ("/plan", "in code mode: make a plan first, and start it when you agree", Action::Plan),
     ("/web", "let the model search the web, or not any more", Action::Web),
     ("/theme", "choose the colors", Action::Themes),
     ("/layout", "choose where things are", Action::Layouts),
@@ -236,6 +238,7 @@ impl App {
         match action {
             Action::Retry => self.can_retry() && self.current_chat().is_some_and(|c| !c.messages.is_empty()),
             Action::Copy => self.last_reply().is_some(),
+            Action::Plan => self.view.mode == super::Mode::Code,
             Action::Compact => self.can_send() && self.can_compact(),
             Action::Unload => self.can_unload(),
             _ => true,
@@ -249,6 +252,7 @@ impl App {
         self.view.focus_input = true;
         let start = match &command.action {
             Action::Think => Some("/thinking ".to_owned()),
+            Action::Plan => Some("/plan ".to_owned()),
             Action::Themes => Some("/theme ".to_owned()),
             Action::Layouts => Some("/layout ".to_owned()),
             Action::AutoCompacts => Some("/autocompact ".to_owned()),
@@ -286,7 +290,7 @@ impl App {
             }
             Action::Unload => self.unload(),
             Action::Settings => self.view.settings = Some(self.config.clone()),
-            Action::Think | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) | Action::File(_) => {}
+            Action::Think | Action::Plan | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) | Action::File(_) => {}
         }
     }
 

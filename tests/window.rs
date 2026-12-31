@@ -92,7 +92,7 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             }
             let now = seen.running.fetch_add(1, SeqCst) + 1;
             seen.most_at_once.fetch_max(now, SeqCst);
-            let call = last.strip_prefix("use ").filter(|_| message["role"] == "user").and_then(|l| l.split_once(' '));
+            let call = last.split("\n\n[Only make a plan").next().unwrap().strip_prefix("use ").filter(|_| message["role"] == "user").and_then(|l| l.split_once(' '));
             let r = match call {
                 Some((tool, args)) => use_tool(&mut c, tool, args),
                 None => stream(&mut c, &last),
@@ -147,6 +147,12 @@ while read -r line; do
     *crash*) echo 'Error: the fox tripped' >&2; exit 3 ;;
     *)
       printf '%s\n' "$line" >> "$0.log"
+      answer='it is in the den'
+      case "$line" in
+        *'where to live'*'Only make a plan'*) answer='Which den do you mean?' ;;
+        *'Only make a plan'*) answer='I read it.\n\n1. **dig** a den\n2. fly to the moon\n3. line it' ;;
+        *'Do step 2 now'*moon*) answer='stuck: foxes cannot fly' ;;
+      esac
       say '{"type":"message_start","message":{"role":"assistant"}}'
       say '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"where is it"}}'
       say '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","usage":{"output":5,"totalTokens":100}}}'
@@ -158,7 +164,7 @@ while read -r line; do
       case "$line" in *slow*) continue ;; esac
       say '{"type":"tool_execution_end","toolCallId":"t1","toolName":"read","result":{"content":[{"type":"text","text":"fn den() {}\nfn paw() {}"}]},"isError":false}'
       say '{"type":"message_start","message":{"role":"assistant"}}'
-      say '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"it is in the den"}}'
+      say '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"'"$answer"'"}}'
       say '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"output":7,"totalTokens":1500}}}'
       say '{"type":"agent_settled","aborted":false}' ;;
   esac
@@ -258,8 +264,10 @@ impl Window {
 
     #[track_caller]
     fn say(&mut self, text: &str) {
-        // "working" is another chat, which this one waits for.
-        self.until("the server", |h| ["ready", "working"].iter().any(|s| h.query_by_label_contains(s).is_some()));
+        // "working" is another chat, which this one waits for. This one has to be done.
+        self.until("the server", |h| {
+            h.query_by_label("stop").is_none() && ["ready", "working"].iter().any(|s| h.query_by_label_contains(s).is_some())
+        });
         self.write(text);
         self.h.key_press(Key::Enter);
         self.h.run_steps(3);
@@ -607,9 +615,12 @@ fn a_chat_can_search_the_web() {
     w.click("stop");
     w.see("ready");
     assert!(!w.shows("the model wants to"));
-    let saved = w.saved();
-    let chat = saved.iter().max_by_key(|c| c["id"].as_str().unwrap()).unwrap();
-    assert_eq!(chat["messages"].as_array().unwrap().last().unwrap()["tools"][0]["output"], "stopped");
+    let dir = w.dir.clone();
+    w.until("the end on the disk", |_| {
+        let saved = Window::saved_in(&dir);
+        let chat = saved.iter().max_by_key(|c| c["id"].as_str().unwrap().to_owned());
+        chat.is_some_and(|c| c["messages"].as_array().unwrap().last().unwrap()["tools"][0]["output"] == "stopped")
+    });
     w.click("retry");
     w.see("the model wants to open this page");
 }
@@ -641,6 +652,65 @@ fn a_running_command_shows_its_output() {
     w.see("stopped");
     w.until("the agent to end", |h| h.query_by_label("stop").is_none());
     assert!(session(&w)[1]["tools"][0]["output"].as_str().unwrap().starts_with("1 m\n2 m"), "it stays");
+}
+
+#[test]
+fn a_plan_is_made_changed_and_worked_through() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("session-plan", port, None);
+    let log = |w: &Window| std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
+    // A question first, which does not end the planning.
+    w.say("/plan where to live");
+    w.see("Which den do you mean?");
+    w.see("no plan yet");
+    w.say("a new one");
+    w.see("the plan: change it here");
+    assert_eq!(log(&w).matches("Only make a plan").count(), 2);
+    assert!(!log(&w).contains("Do step"), "nothing starts by itself");
+    let (dir, all) = (w.dir.clone(), json!(["dig a den", "fly to the moon", "line it"]));
+    w.until("the plan on the disk", |_| Window::saved_in(&dir).first().is_some_and(|c| c["plan"]["steps"] == all));
+
+    w.click("start");
+    w.see("plan: paused at step 2 of 3");
+    w.see("stuck: foxes cannot fly");
+    w.see("step 1 of 3: dig a den");
+    assert!(!log(&w).contains("Do step 3"));
+    // It is still there in a new window.
+    let dir = w.dir.clone();
+    drop(w);
+    let pi = dir.join("pi");
+    let mut w = Window::with(dir, port, "none", pi.to_str().unwrap(), None);
+    w.click("code");
+    w.click("where to live");
+    w.see("plan: paused at step 2 of 3");
+    w.see("ready");
+    w.click("skip this step");
+    w.see("step 3 of 3: line it");
+    w.see("check the result");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    w.see("ready");
+    assert!(!w.shows("plan: "));
+    let dir = w.dir.clone();
+    w.until("the plan to go", |_| Window::saved_in(&dir).first().is_some_and(|c| c["plan"].is_null()));
+    assert_eq!(log(&w).matches("Do step").count(), 3);
+    assert!(log(&w).contains("All steps of this plan are done"));
+
+    // The steps can be changed before.
+    w.say("/plan more");
+    w.see("the plan: change it here");
+    w.click("remove step 2");
+    w.click("add a step");
+    w.write("sleep");
+    w.click("start");
+    w.see("step 3 of 3: sleep");
+    w.see("check the result");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    w.say("/plan again");
+    w.see("the plan: change it here");
+    w.click("discard");
+    w.say("hello");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    assert!(!w.shows("the plan:") && !log(&w).contains("hello\\n"));
 }
 
 #[test]
@@ -742,7 +812,10 @@ fn attempt(w: &mut Window, tool: &str, args: Value, answer: Option<&str>) -> Val
         let there = Window::saved_in(&dir).iter().any(|c| c["messages"].as_array().unwrap().len() == before + 3);
         there && h.query_by_label("stop").is_none()
     });
-    session(w)[before + 1]["tools"][0].clone()
+    let messages = session(w);
+    let t = messages[before + 1]["tools"][0].clone();
+    assert!(t.is_object(), "{before} {messages:#?}");
+    t
 }
 
 #[test]
@@ -805,6 +878,39 @@ fn the_real_agent_reads_only_the_project() {
     assert_eq!(t["output"], "1\tthe secret");
     assert_eq!(attempt(&mut w, "read", secret, None)["output"], "1\tthe secret");
     attempt(&mut w, "read", json!({"path": "../den-other/secret.txt"}), Some("deny"));
+}
+
+#[test]
+#[ignore = "needs the pi coding agent"]
+fn planning_changes_nothing_even_with_full_access() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("plan-only", port, Some("pi"));
+    let dir = w.dir.clone();
+    drop(w);
+    let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Full, ..Default::default() };
+    w = Window::with_config(dir, config);
+    let den = w.dir.join("den");
+    w.see("access full");
+    for (tool, args) in [
+        ("bash", json!({"command": "touch made.txt"})),
+        ("write", json!({"path": "made.txt", "content": "x"})),
+        ("edit", json!({"path": "src/den.rs", "edits": [{"oldText": "paw", "newText": "tail"}]})),
+    ] {
+        w.say(&format!("/plan use {tool} {args}"));
+        w.see("echo: You only make a plan now");
+        w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+        assert!(!den.join("made.txt").exists());
+        assert_eq!(std::fs::read_to_string(den.join("src/den.rs")).unwrap(), DEN);
+        w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+        w.h.run_steps(3);
+    }
+    // Reading works, and without a plan it may do everything again.
+    w.say("/plan use read {\"path\":\"src/den.rs\"}");
+    w.see("fn paw");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    w.click("discard");
+    w.say(&format!("use bash {}", json!({"command": "touch made.txt"})));
+    w.until("the file", |_| den.join("made.txt").exists());
 }
 
 #[test]

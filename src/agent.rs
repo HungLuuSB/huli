@@ -102,6 +102,8 @@ pub enum Answer {
     /// Allow a command, without internet and with write access only to the project.
     Sandbox,
     Deny,
+    /// Not now, because the model only makes a plan.
+    Plan,
 }
 
 /// Something the agent wants to do. Nothing happens before the answer.
@@ -425,6 +427,7 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
                 let value = match answer {
                     Answer::Allow if !stopping => "allow",
                     Answer::Sandbox if !stopping => "sandbox",
+                    Answer::Plan if !stopping => "plan",
                     _ => "deny",
                 };
                 tell(json!({"type": "extension_ui_response", "id": id, "value": value}))?;

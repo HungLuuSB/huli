@@ -6,6 +6,7 @@ mod view;
 use crate::agent::{self, Agent, Answer, Question, Task};
 use crate::files::{self, File, Source};
 use crate::git::{self, Git};
+use crate::plan::{self, Plan};
 use crate::process;
 use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
@@ -94,6 +95,7 @@ struct Active {
     tokens: u64,
     /// Set while a summary is written instead of a reply.
     summary: Option<Summary>,
+    part: Part,
     /// The agent was told to stop and has not ended yet.
     stopping: bool,
     /// What the agent wants to do and may not yet.
@@ -140,6 +142,17 @@ struct Waiting {
     chat: String,
     /// Only make a summary, with this wish for it.
     compact: Option<String>,
+    part: Part,
+}
+
+/// What a request has to do with the plan of its session.
+#[derive(Clone, Copy, PartialEq)]
+enum Part {
+    None,
+    /// The model makes the plan, and may change nothing.
+    Planning,
+    /// It does one step.
+    Step,
 }
 
 pub struct App {
@@ -470,6 +483,9 @@ impl App {
             return;
         }
         let code = self.mode() == Mode::Code;
+        let task = text.strip_prefix("/plan").filter(|t| code && t.starts_with(char::is_whitespace)).map(str::trim_start);
+        // An answer to a plan that has not started goes on with it.
+        let planning = task.is_some() || self.current_chat().and_then(|c| c.plan.as_ref()).is_some_and(Plan::is_draft);
         if code && attached.iter().any(|f| f.kind == files::Kind::Video) {
             self.problem = Some("videos work only in chats".into());
             return;
@@ -477,10 +493,11 @@ impl App {
         self.drafts.remove(&self.current);
         self.attached.remove(&self.current);
         let editing = self.editing.take();
+        let task_given = task.is_some();
         let id = match self.current_chat() {
             Some(c) => c.id.clone(),
             None => {
-                let mut c = Chat::new(if text.is_empty() { &attached[0].name } else { &text });
+                let mut c = Chat::new(if text.is_empty() { &attached[0].name } else { task.unwrap_or(&text) });
                 c.folder = self.project().cloned();
                 let id = c.id.clone();
                 self.chats.insert(0, c);
@@ -488,9 +505,10 @@ impl App {
                 id
             }
         };
+        let request = planning.then(|| plan::request(task.unwrap_or(&text)));
         let mut message = Message::new(Role::User, text);
         let skill = if code { self.skill_call(&message.text) } else { self.with_skill(&message.text) };
-        message.prompt = skill.unwrap_or_default();
+        message.prompt = request.or(skill).unwrap_or_default();
         message.files = attached;
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
         if let Some(from) = editing.filter(|i| *i < chat.messages.len()) {
@@ -501,8 +519,11 @@ impl App {
             self.view.forget(from);
         }
         chat.messages.push(message);
+        if task_given {
+            chat.plan = Some(Plan::default());
+        }
         self.touch(&id);
-        self.ask(id);
+        self.ask(id, if planning { Part::Planning } else { Part::None });
     }
 
     /// Puts the last question back into the message box. Nothing changes until it is sent.
@@ -614,14 +635,14 @@ impl App {
         }
         chat.changed(chat.messages.len().saturating_sub(1));
         if chat.messages.last().is_some_and(|m| m.role == Role::User) {
-            self.ask(id);
+            self.ask(id, Part::None);
         }
     }
 
-    fn ask(&mut self, id: String) {
+    fn ask(&mut self, id: String, part: Part) {
         self.view.follow = true;
         self.view.focus_input = true;
-        self.waiting.push_back(Waiting { chat: id, compact: None });
+        self.waiting.push_back(Waiting { chat: id, compact: None, part });
         self.next();
     }
 
@@ -670,6 +691,7 @@ impl App {
                 first: None,
                 tokens: 0,
                 summary,
+                part: Part::None,
                 stopping: false,
                 questions: VecDeque::new(),
                 sandboxed: HashSet::new(),
@@ -723,6 +745,7 @@ impl App {
             first: None,
             tokens: 0,
             summary: compact.then(|| Summary { text: String::new(), from: 0 }),
+            part: w.part,
             stopping: false,
             questions: VecDeque::new(),
             sandboxed: HashSet::new(),
@@ -833,8 +856,87 @@ impl App {
         if lost.is_some() {
             self.problem = lost;
         }
-        self.tell(&a);
+        if !self.go_on(&a) {
+            self.tell(&a);
+        }
         self.next();
+    }
+
+    /// Reads the plan the model has made, or gives it the next step. Returns true when it goes on.
+    fn go_on(&mut self, a: &Active) -> bool {
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == a.chat) else { return false };
+        let asked = chat.messages.iter().rposition(|m| m.role == Role::User).unwrap_or(0);
+        let Some(last) = chat.messages.last().filter(|m| m.role == Role::Assistant) else { return false };
+        let failed = a.stopping || last.error.is_some() || last.cut;
+        let denied = chat.messages[asked..].iter().flat_map(|m| &m.tools).any(|t| t.denied);
+        let text = last.text.clone();
+        let Some(plan) = &mut chat.plan else { return false };
+        match (a.part, plan.done) {
+            (Part::Planning, None) => {
+                // A question instead of a plan leaves the one before.
+                let steps = plan::steps(&text);
+                if !failed && !steps.is_empty() {
+                    plan.steps = steps;
+                }
+            }
+            (Part::Step, Some(_)) if failed || denied || plan::is_stuck(&text) => {}
+            (Part::Step, Some(n)) if n < plan.steps.len() => {
+                plan.done = Some(n + 1);
+                self.next_step(&a.chat);
+                return true;
+            }
+            (Part::Step, Some(_)) => chat.plan = None,
+            _ => return false,
+        }
+        self.disk.save(chat);
+        false
+    }
+
+    /// Asks the model for the next step of the plan that the user has started.
+    fn next_step(&mut self, id: &str) {
+        let Some(chat) = self.chat_mut(id) else { return };
+        let Some((text, prompt)) = chat.plan.as_ref().and_then(Plan::next) else { return };
+        let mut message = Message::new(Role::User, text);
+        message.prompt = prompt;
+        chat.messages.push(message);
+        self.touch(id);
+        self.waiting.push_back(Waiting { chat: id.to_owned(), compact: None, part: Part::Step });
+        if self.current.as_deref() == Some(id) {
+            self.view.follow = true;
+        }
+    }
+
+    /// Starts the plan of the open session, or goes on with it.
+    fn start_plan(&mut self, skip: bool) {
+        if !self.can_send() {
+            return;
+        }
+        let Some(id) = self.current.clone() else { return };
+        let Some(plan) = self.chat_mut(&id).and_then(|c| c.plan.as_mut()) else { return };
+        if plan.is_draft() {
+            plan.steps.iter_mut().for_each(|s| *s = s.trim().to_owned());
+            plan.steps.retain(|s| !s.is_empty());
+            if plan.steps.is_empty() {
+                return;
+            }
+        }
+        let done = plan.done.unwrap_or(0) + usize::from(skip);
+        if done > plan.steps.len() {
+            return self.drop_plan();
+        }
+        plan.done = Some(done);
+        self.view.focus_input = true;
+        self.next_step(&id);
+        self.next();
+    }
+
+    fn drop_plan(&mut self) {
+        let Some(id) = self.current.clone() else { return };
+        if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
+            chat.plan = None;
+            self.disk.save(chat);
+        }
+        self.view.focus_input = true;
     }
 
     /// Tells the desktop that a long reply is ready, when the window is not in use.
@@ -865,7 +967,9 @@ impl App {
             let (allowed, failed) = (self.allowed.get(&a.chat), self.failed.get(&a.chat));
             let known = q.scope().is_some_and(|s| allowed.is_some_and(|all| all.contains(&s)));
             let again = q.input["command"].as_str().is_some_and(|c| failed.is_some_and(|all| all.contains(c)));
+            let changes = matches!(q.tool.as_str(), "bash" | "edit" | "write");
             let answer = match &a.work {
+                _ if a.part == Part::Planning && changes => Some(Answer::Plan),
                 _ if known => Some(Answer::Allow),
                 Work::Agent(_) => rules::answer(q, &self.config, self.view.sandbox, again),
                 // In a chat the switch is the permission, but not for addresses out of nowhere.
@@ -1001,7 +1105,7 @@ impl App {
         }
         let Some(chat) = self.current.clone().filter(|_| self.can_send()) else { return };
         self.view.follow = true;
-        self.waiting.push_back(Waiting { chat, compact: Some(wish) });
+        self.waiting.push_back(Waiting { chat, compact: Some(wish), part: Part::None });
         self.next();
     }
 

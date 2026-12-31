@@ -8,6 +8,7 @@ pub mod git;
 pub mod highlight;
 pub mod http;
 pub mod markdown;
+pub mod plan;
 pub mod process;
 pub mod rules;
 pub mod server;

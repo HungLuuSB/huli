@@ -1054,11 +1054,13 @@ impl App {
         let commands = self.commands();
         let hint = match self.view.mode {
             Mode::Chat => "message, or / for commands",
+            Mode::Code if self.plan_open() => "write to change the plan",
             Mode::Code => "ask about the project, @ for a file, / for commands",
         };
         let mut run = self.command_keys(ui, commands.len(), focused);
         centered(ui, self.column(), |ui| {
             self.approval(ui);
+            self.plan(ui);
             let line = if focused { t.line.lerp_to_gamma(t.muted, 0.5) } else { t.line };
             let frame = panel(t.raised, line, Margin { left: 5, right: 9, top: 11, bottom: 8 });
             let area = frame.show(ui, |ui| {
@@ -1236,6 +1238,114 @@ impl App {
         if let Some(answer) = answer {
             let id = q.id.clone();
             self.answer(&id, answer);
+        }
+    }
+
+    /// Whether the plan of the open session waits for the user.
+    fn plan_open(&self) -> bool {
+        !self.is_busy() && self.current_chat().and_then(|c| c.plan.as_ref()).is_some_and(|p| p.is_draft() && !p.steps.is_empty())
+    }
+
+    /// The plan of the session: its steps to change and start, or how far it is.
+    fn plan(&mut self, ui: &mut Ui) {
+        let t = t();
+        let (busy, asks, ready) = (self.is_busy(), self.question().is_some(), self.can_send());
+        let Some(id) = self.current.clone() else { return };
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
+        let Some(plan) = &mut chat.plan else { return };
+        let all = plan.steps.len();
+        let title = match plan.done {
+            None if busy => return,
+            None if all == 0 => "no plan yet: write to go on planning".to_owned(),
+            None => "the plan: change it here, or write what should be different".into(),
+            Some(n) if n >= all && busy => "plan: checking the result".into(),
+            Some(n) if busy => format!("plan: step {} of {all}", n + 1),
+            Some(n) if n >= all => "plan: the last check did not finish".into(),
+            Some(n) => format!("plan: paused at step {} of {all}", n + 1),
+        };
+        let height = ui.ctx().content_rect().height() * 0.3;
+        let (mut save, mut start, mut skip, mut discard) = (false, false, false, false);
+        panel(t.raised, if busy { t.line } else { t.accent }, Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 6.0;
+            text(ui, title, t.small, if busy { t.muted } else { t.ink });
+            // A question of the model needs the room.
+            if !asks && all > 0 {
+                ScrollArea::vertical().id_salt(("plan", &id)).max_height(height).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    let mut gone = None;
+                    for (i, step) in plan.steps.iter_mut().enumerate() {
+                        ui.horizontal_top(|ui| match plan.done {
+                            None => {
+                                ui.add_sized(vec2(20.0, 20.0), Label::new(RichText::new(format!("{}", i + 1)).size(t.small).color(t.muted)));
+                                let r = egui::TextEdit::multiline(step)
+                                    .id(Id::unique(("step", &id, i)))
+                                    .desired_rows(1)
+                                    .desired_width(ui.available_width() - 34.0)
+                                    .return_key(None)
+                                    .frame(Frame::NONE)
+                                    .margin(Margin::ZERO)
+                                    .show(ui)
+                                    .response
+                                    .response;
+                                save |= r.lost_focus();
+                                if icon_button(Icon::Close, &format!("remove step {}", i + 1)).show(ui).clicked() {
+                                    gone = Some(i);
+                                }
+                            }
+                            Some(done) => {
+                                let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                                let icon = Rect::from_center_size(r.center(), vec2(12.0, 12.0));
+                                let color = match i.cmp(&done) {
+                                    std::cmp::Ordering::Less => {
+                                        Icon::Check.paint(ui.painter(), icon, t.added);
+                                        t.muted
+                                    }
+                                    std::cmp::Ordering::Equal => {
+                                        Icon::Right.paint(ui.painter(), icon, t.accent);
+                                        t.ink
+                                    }
+                                    _ => t.muted,
+                                };
+                                let label = RichText::new(step.as_str()).size(t.text).color(color);
+                                ui.add(Label::new(label).selectable(false).truncate()).on_hover_text(step.as_str());
+                            }
+                        });
+                    }
+                    if let Some(i) = gone {
+                        plan.steps.remove(i);
+                        save = true;
+                    }
+                });
+            }
+            if busy {
+                return;
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let draft = plan.is_draft();
+                if !draft || all > 0 {
+                    let b = button(if draft { "start" } else { "go on" }).kind(Kind::Small).enabled(ready);
+                    start = b.show(ui).clicked();
+                }
+                if draft && all > 0 && button("add a step").kind(Kind::Small).show(ui).clicked() {
+                    plan.steps.push(String::new());
+                    ui.memory_mut(|m| m.request_focus(Id::unique(("step", &id, all))));
+                }
+                if !draft && button("skip this step").kind(Kind::Small).enabled(ready).show(ui).clicked() {
+                    skip = true;
+                }
+                discard = button("discard").kind(Kind::Small).show(ui).clicked();
+            });
+        });
+        ui.add_space(4.0);
+        if save {
+            self.disk.save(chat);
+        }
+        if discard {
+            self.drop_plan();
+        } else if start || skip {
+            self.start_plan(skip);
         }
     }
 
