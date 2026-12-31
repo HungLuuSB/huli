@@ -1,6 +1,7 @@
 //! Saved chats and settings. One thread does all disk work.
 
 use crate::app::{Event, Events};
+use crate::skills;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{self, Write};
@@ -21,6 +22,9 @@ pub enum Role {
 pub struct Message {
     pub role: Role,
     pub text: String,
+    /// What was sent instead of the text, when a skill was used.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub prompt: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub thinking: String,
     pub think_ms: u64,
@@ -49,6 +53,7 @@ impl Message {
         Self {
             role,
             text,
+            prompt: String::new(),
             thinking: String::new(),
             think_ms: 0,
             at: chrono::Local::now().timestamp(),
@@ -102,7 +107,7 @@ pub struct Config {
     pub server_command: String,
     pub system_prompt: String,
     pub temperature: f32,
-    pub think: bool,
+    pub thinking: Thinking,
     /// Thinking tokens at most. 0 leaves the server's own limit.
     pub thinking_budget: u32,
     pub layout: Layout,
@@ -132,6 +137,25 @@ impl Default for Layout {
     }
 }
 
+impl Layout {
+    /// This layout with a preset applied. Message style and size stay, and so does
+    /// the side of a visible sidebar.
+    pub fn with(&self, preset: Preset) -> Self {
+        let side = if self.sidebar == Sidebar::Right { Sidebar::Right } else { Sidebar::Left };
+        let (sidebar, width, status) = match preset {
+            Preset::Focus => (Sidebar::Hidden, Width::Narrow, Status::Hidden),
+            Preset::Normal => (side, Width::Normal, Status::Short),
+            Preset::Full => (side, Width::Wide, Status::Full),
+        };
+        Self { sidebar, width, status, ..self.clone() }
+    }
+
+    /// The preset that looks like this, if any.
+    pub fn preset(&self) -> Option<Preset> {
+        Preset::ALL.iter().copied().find(|p| self.with(*p) == *self)
+    }
+}
+
 macro_rules! choice {
     ($name:ident: $($option:ident),+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -140,10 +164,18 @@ macro_rules! choice {
 
         impl $name {
             pub const ALL: &[Self] = &[$(Self::$option),+];
+
+            pub fn name(self) -> String {
+                format!("{self:?}").to_lowercase()
+            }
         }
     };
 }
 
+// How long the model reasons before it answers. The server treats any other name
+// like "high".
+choice!(Thinking: Off, Low, High, Xhigh);
+choice!(Preset: Focus, Normal, Full);
 choice!(Sidebar: Left, Right, Hidden);
 choice!(Messages: Plain, Boxes);
 choice!(Width: Narrow, Normal, Wide);
@@ -156,7 +188,7 @@ impl Default for Config {
             server_command: "~/.local/bin/qwenrs".into(),
             system_prompt: "You are Huli, a helpful assistant. Answer clearly and to the point.".into(),
             temperature: 0.7,
-            think: false,
+            thinking: Thinking::Off,
             thinking_budget: 0,
             layout: Layout::default(),
         }
@@ -184,6 +216,10 @@ impl Paths {
 
     pub fn theme(&self) -> PathBuf {
         self.config.join("theme.toml")
+    }
+
+    fn skills(&self) -> PathBuf {
+        self.config.join("skills")
     }
 
     fn settings(&self) -> PathBuf {
@@ -219,6 +255,7 @@ enum Job {
     Save(Box<Chat>),
     Delete(String),
     Config(Box<Config>),
+    Skills,
 }
 
 pub struct Disk {
@@ -236,8 +273,13 @@ impl Disk {
             if let Some(p) = problems {
                 events.send(Event::Problem(p));
             }
+            events.send(Event::Skills(skills::load(&paths.skills())));
             for job in rx {
                 let result = match &job {
+                    Job::Skills => {
+                        events.send(Event::Skills(skills::load(&paths.skills())));
+                        Ok(())
+                    }
                     Job::Save(c) => serde_json::to_vec_pretty(c)
                         .map_err(io::Error::other)
                         .and_then(|b| write(&paths.chats().join(format!("{}.json", c.id)), &b)),
@@ -254,6 +296,7 @@ impl Disk {
                         Job::Save(_) => "save the chat",
                         Job::Delete(_) => "delete the chat",
                         Job::Config(_) => "save the settings",
+                        Job::Skills => "read the skills",
                     };
                     events.send(Event::Problem(format!("cannot {what}: {e}")));
                 }
@@ -274,6 +317,11 @@ impl Disk {
 
     pub fn delete(&self, id: &str) {
         self.send(Job::Delete(id.to_owned()));
+    }
+
+    /// Reads the skills again, so that edited ones are up to date.
+    pub fn load_skills(&self) {
+        self.send(Job::Skills);
     }
 
     pub fn save_config(&self, config: &Config) {
@@ -334,6 +382,16 @@ mod tests {
         assert_eq!(toml::from_str::<Config>(&toml::to_string_pretty(&c).unwrap()).unwrap(), c);
         let c: Config = toml::from_str("port = 9\n[layout]\nwidth = \"wide\"").unwrap();
         assert_eq!((c.port, c.layout.width, c.layout.status), (9, Width::Wide, Status::Short));
+    }
+
+    #[test]
+    fn presets_keep_message_style_size_and_side() {
+        let own = Layout { messages: Messages::Boxes, size: 125, sidebar: Sidebar::Right, ..Default::default() };
+        assert_eq!(own.preset(), Some(Preset::Normal));
+        let full = own.with(Preset::Full);
+        assert_eq!((full.messages, full.size, full.sidebar, full.width), (Messages::Boxes, 125, Sidebar::Right, Width::Wide));
+        assert_eq!(full.preset(), Some(Preset::Full));
+        assert_eq!(Layout { width: Width::Narrow, ..own }.preset(), None);
     }
 
     #[test]

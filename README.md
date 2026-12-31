@@ -6,7 +6,8 @@ without any web engine.
 
 - Replies stream as they are written, and can be stopped
 - Markdown, tables, and code blocks with syntax highlighting and a copy button
-- Optional thinking, collapsed by default
+- Thinking off, low, high or xhigh, collapsed in the reply
+- Commands: type `/` for a list
 - Chats are saved locally, and can be renamed, deleted and found by title
 - One request at a time: a second chat waits for the first
 - Starts and stops the model server, and frees the video memory on request
@@ -55,6 +56,25 @@ Huli only stops a server it started itself, and does so when it closes.
 | Esc | stop the reply |
 | Ctrl+N | new chat |
 | Ctrl+B | show or hide the sidebar |
+
+## Commands
+
+| Command | Action |
+|---|---|
+| `/new`, `/clear` | start a new chat with an empty context, the old one stays in the list |
+| `/thinking low` | set the thinking: `off`, `low`, `high` or `xhigh` |
+| `/retry` | ask for the last reply again |
+| `/copy` | copy the last reply |
+| `/unload` | free the video memory |
+| `/settings` | open the settings |
+| `/<skill> question` | ask with the instructions of a skill |
+
+Tab and Shift+Tab move through the list, Enter picks, Esc closes it.
+
+A skill is a folder with a `SKILL.md`, in the
+[Agent Skills](https://agentskills.io) format. Put yours into
+`~/.config/huli/skills`. A chat has no tools, so the model explains the steps of
+a skill instead of doing them.
 
 ## Files
 

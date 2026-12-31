@@ -6,6 +6,7 @@ pub mod http;
 pub mod markdown;
 pub mod process;
 pub mod server;
+pub mod skills;
 pub mod store;
 pub mod theme;
 pub mod ui;

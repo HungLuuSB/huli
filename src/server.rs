@@ -3,7 +3,7 @@
 
 use crate::app::{Event, Events};
 use crate::http::{Closer, Conn};
-use crate::store::{Message, Role};
+use crate::store::{Message, Role, Thinking};
 use serde_json::{Value, json};
 use std::io::BufRead;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -167,7 +167,7 @@ pub struct Options {
     pub model: String,
     pub system: String,
     pub temperature: f32,
-    pub think: bool,
+    pub thinking: Thinking,
     /// Thinking tokens at most. 0 leaves the server's own limit.
     pub thinking_budget: u32,
 }
@@ -180,7 +180,10 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
     }
     for m in history {
         match m.role {
-            Role::User => messages.push(json!({"role": "user", "content": m.text})),
+            Role::User => {
+                let text = if m.prompt.is_empty() { &m.text } else { &m.prompt };
+                messages.push(json!({"role": "user", "content": text}));
+            }
             Role::Assistant if m.text.is_empty() => {}
             // The thinking goes back too: the server then finds the same text in its
             // cache and reads only the new message.
@@ -190,8 +193,9 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
             Role::Assistant => messages.push(json!({"role": "assistant", "content": m.text})),
         }
     }
-    let mut kwargs = json!({"enable_thinking": o.think});
-    if o.think && o.thinking_budget > 0 {
+    let think = o.thinking != Thinking::Off;
+    let mut kwargs = json!({"enable_thinking": think});
+    if think && o.thinking_budget > 0 {
         kwargs["thinking_budget"] = o.thinking_budget.into();
     }
     json!({
@@ -199,6 +203,7 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
         "stream": true,
         "stream_options": {"include_usage": true},
         "temperature": (o.temperature as f64 * 100.0).round() / 100.0,
+        "reasoning_effort": o.thinking.name(),
         "chat_template_kwargs": kwargs,
         "messages": messages,
     })
@@ -385,7 +390,7 @@ mod tests {
 
     #[test]
     fn history_keeps_thinking_and_skips_empty_replies() {
-        let o = Options { port: 1, model: "m".into(), system: " ".into(), temperature: 0.7, think: true, thinking_budget: 0 };
+        let o = Options { port: 1, model: "m".into(), system: " ".into(), temperature: 0.7, thinking: Thinking::Low, thinking_budget: 0 };
         let mut reply = Message::new(Role::Assistant, "hi".into());
         reply.thinking = "greet".into();
         let h = [Message::new(Role::User, "hey".into()), reply, Message::new(Role::Assistant, String::new())];
@@ -395,6 +400,7 @@ mod tests {
             {"role": "assistant", "content": "hi", "reasoning_content": "greet"},
         ]));
         assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking": true}));
+        assert_eq!(b["reasoning_effort"], "low");
         assert_eq!(b["temperature"], json!(0.7));
     }
 }

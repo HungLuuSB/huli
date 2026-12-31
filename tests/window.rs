@@ -3,7 +3,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use eframe::egui::{Event, Key, Modifiers};
+use eframe::egui::{Event, Key, Modifiers, OutputCommand};
 use huli::app::App;
 use huli::store::{Config, Paths};
 use huli::theme;
@@ -188,12 +188,15 @@ fn a_reply_streams_and_is_saved() {
     w.h.get_by_label_contains("thought for").click();
     w.see("let me see");
     w.click("think off");
+    w.click("low");
     w.say("and again");
     w.see("echo: and again");
 
     let chats = seen.chats.lock().unwrap().clone();
     assert_eq!(chats[0]["chat_template_kwargs"]["enable_thinking"], false);
+    assert_eq!(chats[0]["reasoning_effort"], "off");
     assert_eq!(chats[1]["chat_template_kwargs"]["enable_thinking"], true);
+    assert_eq!(chats[1]["reasoning_effort"], "low");
     assert_eq!(chats[0]["messages"][0]["role"], "system");
     assert_eq!(chats[1]["messages"][2]["reasoning_content"], "let me see");
     let dir = w.dir.clone();
@@ -348,7 +351,8 @@ fn layout_choices_apply_at_once_and_are_kept() {
     w.see("ready");
     assert!(!w.shows("vram"));
     w.click("settings");
-    w.click("full");
+    w.h.get_all_by_label("full").last().unwrap().click(); // the status bar's
+    w.h.run_steps(3);
     w.see("vram 4.7 GB");
     let x = |w: &Window| w.h.get_by_label("huli").rect().left();
     assert!(x(&w) < 100.0);
@@ -365,6 +369,120 @@ fn layout_choices_apply_at_once_and_are_kept() {
     assert!(std::fs::read_to_string(file).unwrap().contains("status = \"full\""));
 }
 
+#[test]
+fn layout_presets_change_several_options() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("presets", port, "none");
+    w.see("ready");
+    w.click("settings");
+    w.click("focus");
+    w.h.run_steps(2);
+    assert!(w.h.query_by_label("huli").is_none() && !w.shows("ctx 0/"));
+    w.h.get_all_by_label("full").next().unwrap().click(); // the preset
+    w.h.run_steps(3);
+    assert!(w.shows("vram 4.7 GB") && w.h.query_by_label("huli").is_some());
+}
+
+#[test]
+fn commands_are_listed_and_run() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("commands", port, "none");
+    w.see("ready");
+    w.write("/");
+    for name in ["/new", "/clear", "/thinking", "/retry", "/copy", "/unload", "/settings"] {
+        w.see(name);
+    }
+    assert!(w.h.get_by_label("/retry").accesskit_node().is_disabled(), "nothing to retry yet");
+    w.write("th");
+    assert!(w.h.query_by_label("/new").is_none());
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+    w.see("/thinking xhigh");
+    w.write("x");
+    assert!(w.h.query_by_label("/thinking low").is_none(), "typing goes on after the space");
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+    w.see("think xhigh");
+
+    // Tab and Shift+Tab go around the list.
+    w.write("/thinking ");
+    let marked = |w: &Window| ["off", "low", "high", "xhigh"].into_iter().find(|l| {
+        w.h.get_by_label(&format!("/thinking {l}")).accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True)
+    });
+    w.see("/thinking off");
+    assert_eq!(marked(&w), Some("off"));
+    for next in ["low", "high", "xhigh", "off", "low"] {
+        w.h.key_press(Key::Tab);
+        w.h.run_steps(2);
+        assert_eq!(marked(&w), Some(next));
+    }
+    w.h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+    w.h.run_steps(2);
+    assert_eq!(marked(&w), Some("off"));
+    w.write("x");
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+
+    w.write("/");
+    w.h.key_press(Key::ArrowUp); // wraps to the last one
+    w.h.run_steps(2);
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+    w.see("port of the server on this computer");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+
+    // Not a command: sent as it is.
+    w.say("/etc/hosts is what?");
+    w.see("echo: /etc/hosts is what?");
+    assert_eq!(seen.chats.lock().unwrap()[0]["reasoning_effort"], "xhigh");
+    w.see("ready");
+    w.write("/copy");
+    // Only the press: the release would be a second frame with its own output.
+    let (key, modifiers) = (Key::Enter, Modifiers::NONE);
+    w.h.event(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers });
+    w.h.step();
+    let copied = w.h.output().platform_output.commands.iter().any(|c| matches!(c, OutputCommand::CopyText(t) if t.starts_with("echo:")));
+    assert!(copied);
+    w.h.run_steps(2);
+
+    // Esc closes the list and keeps the text.
+    w.write("/new");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(w.h.query_by_label("/new").is_none());
+    w.write(" idea");
+    w.h.key_press(Key::Enter);
+    w.see("echo: /new idea");
+}
+
+#[test]
+fn skills_are_commands_that_add_their_instructions() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("skills", port, "none");
+    w.see("ready");
+    // Added while Huli runs.
+    let folder = w.dir.join("config/skills/tidy");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("SKILL.md"), "---\nname: tidy\ndescription: Clean up a folder\n---\nSort by date.").unwrap();
+    w.write("/");
+    w.write("ti");
+    w.see("/tidy");
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+    w.write("my desk");
+    w.h.key_press(Key::Enter);
+    w.see("my desk");
+    w.see("thought for");
+    let sent = seen.chats.lock().unwrap()[0]["messages"][1]["content"].as_str().unwrap().to_owned();
+    assert!(sent.contains("Sort by date.") && sent.ends_with("my desk"));
+    let dir = w.dir.clone();
+    drop(w);
+    let w = Window::reopen(dir, port, "none");
+    assert_eq!(w.saved()[0]["messages"][0]["text"], "/tidy my desk");
+    assert_eq!(w.saved()[0]["messages"][0]["prompt"], sent);
+}
+
 /// Needs a real server: `cargo test -- --ignored`
 #[test]
 #[ignore = "needs a running model server on port 8080"]
@@ -373,13 +491,15 @@ fn talks_to_a_real_server() {
     w.patience = Duration::from_secs(40);
     w.until("the server", |h| h.query_by_label("send").is_some() && h.query_all_by_label_contains("ctx 0/").next().is_some());
     w.click("think off");
+    w.click("high");
     w.write("What is 17 * 23? Give the result, then a one-line Python code block that prints it.");
     w.h.key_press(Key::Enter);
     w.see("thought for");
     w.see(" tok/s · ttft");
     w.see("391");
     assert!(w.shows("print("));
-    w.click("think on");
+    w.click("think high");
+    w.click("off");
     w.write("Write a very long story about a fox.");
     w.h.key_press(Key::Enter);
     w.see("writing");

@@ -1,9 +1,10 @@
 //! Drawing the window.
 
+use super::commands::about;
 use super::{App, Mode};
 use crate::markdown::{self, Block};
 use crate::server::State;
-use crate::store::{Config, Message, Messages, Role, Sidebar, Status, Width};
+use crate::store::{Config, Message, Messages, Preset, Role, Sidebar, Status, Thinking, Width};
 use crate::theme::{bold, regular, t};
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
 use chrono::{Local, TimeZone};
@@ -14,12 +15,18 @@ use eframe::egui::{
 use std::collections::HashMap;
 
 pub struct ViewState {
-    mode: Mode,
+    pub mode: Mode,
     search: String,
     rename: Option<(String, String)>,
     /// The chat whose delete button was pressed once.
     confirm: Option<String>,
-    settings: Option<Config>,
+    pub settings: Option<Config>,
+    /// The marked line of the command list, and the text it belongs to.
+    marked: (usize, String),
+    mark_moved: bool,
+    /// The text for which the command list was closed with Esc.
+    pub dismissed: Option<String>,
+    pub cursor_to_end: bool,
     /// Put the cursor back into the message box on the next frame.
     pub focus_input: bool,
     /// Scroll to the end on the next frame.
@@ -39,6 +46,10 @@ impl Default for ViewState {
             rename: None,
             confirm: None,
             settings: None,
+            marked: Default::default(),
+            mark_moved: false,
+            dismissed: None,
+            cursor_to_end: false,
             focus_input: true,
             follow: false,
             heights: Vec::new(),
@@ -110,7 +121,10 @@ impl App {
         if side {
             self.toggle_sidebar();
         }
-        if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() {
+        if escape && !self.commands().is_empty() && self.view.settings.is_none() {
+            self.view.dismissed = self.drafts.get(&self.current).cloned();
+            self.view.focus_input = true;
+        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() {
             self.stop();
         }
 
@@ -429,7 +443,7 @@ impl App {
             Frame::new().inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
                 text(ui, facts.join(" · "), t.small, t.muted);
             });
-            let idle = s.state == State::Idle && self.active.is_none() && !self.unloading;
+            let idle = self.can_unload();
             let label = match s.state {
                 State::Unloaded => "unloaded",
                 _ if self.unloading => "unloading…",
@@ -583,9 +597,12 @@ impl App {
         let mut send = false;
         let key = Id::unique("message");
         let focused = ui.memory(|m| m.has_focus(key));
+        let commands = self.commands();
+        let mut run = self.command_keys(ui, commands.len(), focused);
         centered(ui, self.column(), |ui| {
             let line = if focused { t.line.lerp_to_gamma(t.muted, 0.5) } else { t.line };
-            panel(t.raised, line, Margin { left: 5, right: 9, top: 11, bottom: 8 }).show(ui, |ui| {
+            let frame = panel(t.raised, line, Margin { left: 5, right: 9, top: 11, bottom: 8 });
+            let area = frame.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
@@ -597,9 +614,17 @@ impl App {
                         if focused && ui.input(|i| i.modifiers.is_none()) {
                             send = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
                         }
+                        if std::mem::take(&mut self.view.cursor_to_end) {
+                            let end = egui::text::CCursor::new(draft.chars().count());
+                            let mut state = egui::text_edit::TextEditState::load(ui.ctx(), key).unwrap_or_default();
+                            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                            state.store(ui.ctx(), key);
+                        }
                         let r = egui::TextEdit::multiline(draft)
                             .id(key)
-                            .hint_text(RichText::new("message").color(t.muted))
+                            .hint_text(RichText::new("message, or / for commands").color(t.muted))
+                            // Tab moves through the commands while the list is open.
+                            .lock_focus(!commands.is_empty())
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
                             .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
@@ -615,15 +640,7 @@ impl App {
                 });
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_height(28.0);
-                    let (label, kind) = if self.config.think { ("think on", Kind::On) } else { ("think off", Kind::Quiet) };
-                    let tip = "Let the model reason before it answers. Slower, better for hard questions.";
-                    let think = button(label).kind(kind).show(ui).on_hover_text(tip);
-                    if think.clicked() {
-                        let mut config = self.config.clone();
-                        config.think = !config.think;
-                        self.set_config(config);
-                        self.view.focus_input = true;
-                    }
+                    self.thinking_menu(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if busy {
                             if icon_button(Icon::Stop, "stop").kind(Kind::Normal).show(ui).clicked() {
@@ -643,9 +660,65 @@ impl App {
                     });
                 });
             });
+            if !commands.is_empty() {
+                run = run.or(command_list(&area.response, &commands, self.view.marked.0, std::mem::take(&mut self.view.mark_moved)));
+            }
         });
-        if send {
+        if let Some(c) = run.and_then(|i| commands.get(i)) {
+            let ctx = ui.ctx().clone();
+            self.run(&ctx, c);
+        } else if send {
             self.send();
+        }
+    }
+
+    /// Moves the mark in the command list. Returns the line picked with Enter.
+    fn command_keys(&mut self, ui: &mut Ui, count: usize, focused: bool) -> Option<usize> {
+        let draft = self.drafts.get(&self.current).map_or("", |d| d.as_str());
+        if self.view.marked.1 != draft {
+            if draft == "/" {
+                self.disk.load_skills();
+            }
+            self.view.marked = (0, draft.to_owned());
+            self.view.mark_moved = true;
+        }
+        if self.view.dismissed.as_deref().is_some_and(|d| d != draft) {
+            self.view.dismissed = None;
+        }
+        if count == 0 || !focused {
+            return None;
+        }
+        let mark = &mut self.view.marked.0;
+        let before = *mark;
+        let picked = ui.input_mut(|i| {
+            // Shift+Tab first, because a plain Tab also matches it.
+            let up = i.consume_key(Modifiers::SHIFT, Key::Tab) | i.consume_key(Modifiers::NONE, Key::ArrowUp);
+            let down = i.consume_key(Modifiers::NONE, Key::Tab) | i.consume_key(Modifiers::NONE, Key::ArrowDown);
+            *mark = (*mark + usize::from(down) + if up { count - 1 } else { 0 }) % count;
+            i.consume_key(Modifiers::NONE, Key::Enter).then_some(*mark)
+        });
+        self.view.mark_moved |= *mark != before;
+        picked
+    }
+
+    fn thinking_menu(&mut self, ui: &mut Ui) {
+        let t = t();
+        let now = self.config.thinking;
+        let label = format!("think {}", now.name());
+        let kind = if now == Thinking::Off { Kind::Quiet } else { Kind::On };
+        let r = button(&label).trailing(Icon::Down).kind(kind).show(ui);
+        let mut picked = None;
+        egui::Popup::menu(&r).gap(4.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for level in Thinking::ALL {
+                if line(ui, [&level.name(), about(*level), ""], 60.0, 330.0, *level == now, true).clicked() {
+                    picked = Some(*level);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(level) = picked {
+            self.set_thinking(level);
         }
     }
 
@@ -705,11 +778,74 @@ impl App {
     }
 }
 
+/// A line of a menu: a name, what it does, and a note at the right end.
+fn line(ui: &mut Ui, [name, about, note]: [&str; 3], names: f32, width: f32, marked: bool, ready: bool) -> egui::Response {
+    let t = t();
+    let sense = if ready { Sense::click() } else { Sense::hover() };
+    let (r, response) = ui.allocate_exact_size(vec2(width, 27.0), sense);
+    response.widget_info(|| WidgetInfo::selected(egui::Role::MenuItem, ready, marked, name));
+    if marked || ready && response.hovered() {
+        ui.painter().rect_filled(r, 0.0, t.line);
+    }
+    let note = if ready { note } else { "not possible now" };
+    let put = |text: &str, size, color, x: f32, room: f32| {
+        let galley = elided(ui, text, regular(size), color, room);
+        ui.painter().galley(pos2(r.left() + x, r.center().y - galley.size().y / 2.0).round(), galley, color);
+    };
+    put(name, t.text, if ready { t.ink } else { t.muted }, 10.0, names);
+    let start = names + 26.0;
+    let end = note.chars().count() as f32 * t.small * 0.6 + 10.0;
+    put(about, t.small, t.muted, start, width - start - end - 16.0);
+    put(note, t.small, t.muted, width - end, end);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The commands above the message box. Returns the clicked line.
+fn command_list(area: &egui::Response, commands: &[super::commands::Command], marked: usize, moved: bool) -> Option<usize> {
+    let t = t();
+    let width = area.rect.width() - 10.0;
+    let mut picked = None;
+    egui::Popup::from_response(area)
+        .id(Id::unique("commands"))
+        .open(true)
+        .align(egui::RectAlign::TOP_START)
+        .align_alternatives(&[])
+        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+        .gap(4.0)
+        .frame(panel(t.surface, t.line, Margin::same(4)))
+        .show(|ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.spacing_mut().scroll.fade.strength = 0.0; // it would dim the marked line
+            ScrollArea::vertical().id_salt("commands").max_height(27.0 * 9.0).show(ui, |ui| {
+                let longest = commands.iter().map(|c| c.name.chars().count()).max().unwrap_or(0);
+                let names = (longest as f32 * t.text * 0.6).min(width * 0.4);
+                for (i, c) in commands.iter().enumerate() {
+                    let r = line(ui, [&c.name, &c.about, &c.note], names, width, i == marked, c.ready);
+                    if i == marked && moved {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                let keys = RichText::new("tab to move, enter to pick, esc to close").size(t.label).color(t.muted);
+                ui.add(Label::new(keys).selectable(false));
+            });
+        });
+    picked
+}
+
 impl App {
     /// These apply at once.
     fn layout_settings(&mut self, ui: &mut Ui) {
         let t = t();
         let mut l = self.config.layout.clone();
+        let presets: Vec<_> = Preset::ALL.iter().map(|p| (Some(*p), p.name())).collect();
         fn names<T: Copy + std::fmt::Debug>(all: &[T]) -> Vec<(T, String)> {
             all.iter().map(|v| (*v, format!("{v:?}").to_lowercase())).collect()
         }
@@ -720,6 +856,11 @@ impl App {
                 add(ui);
             });
         };
+        row(ui, "preset", &mut |ui| {
+            if let Some(Some(p)) = choices(ui, l.preset(), &presets) {
+                l = l.with(p);
+            }
+        });
         row(ui, "sidebar", &mut |ui| l.sidebar = choices(ui, l.sidebar, &names(Sidebar::ALL)).unwrap_or(l.sidebar));
         row(ui, "messages", &mut |ui| l.messages = choices(ui, l.messages, &names(Messages::ALL)).unwrap_or(l.messages));
         row(ui, "text width", &mut |ui| l.width = choices(ui, l.width, &names(Width::ALL)).unwrap_or(l.width));

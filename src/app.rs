@@ -1,9 +1,11 @@
 //! The window's state and what happens on each event. Drawing is in `view`.
 
+mod commands;
 mod view;
 
 use crate::process;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
+use crate::skills::Skill;
 use crate::store::{Chat, Config, Disk, Message, Paths, Role, expand, title};
 use eframe::egui;
 use std::collections::{HashMap, VecDeque};
@@ -17,6 +19,7 @@ pub enum Event {
     Unloaded(Option<String>),
     Chat(u64, Update),
     ChatsLoaded(Vec<Chat>),
+    Skills(Vec<Skill>),
     Problem(String),
 }
 
@@ -79,6 +82,7 @@ pub struct App {
     chats: Vec<Chat>,
     current: Option<String>,
     drafts: HashMap<Option<String>, String>,
+    skills: Vec<Skill>,
     problem: Option<String>,
     view: view::ViewState,
 }
@@ -105,6 +109,7 @@ impl App {
             chats: Vec::new(),
             current: None,
             drafts: HashMap::new(),
+            skills: Vec::new(),
             problem,
             view: view::ViewState::default(),
         }
@@ -134,6 +139,7 @@ impl App {
                     let known: Vec<_> = self.chats.iter().map(|c| c.id.clone()).collect();
                     self.chats.extend(saved.into_iter().filter(|c| !known.contains(&c.id)));
                 }
+                Event::Skills(s) => self.skills = s,
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
                 Event::Chat(..) => {}
@@ -202,8 +208,10 @@ impl App {
                 id
             }
         };
+        let mut message = Message::new(Role::User, text);
+        message.prompt = self.with_skill(&message.text).unwrap_or_default();
         let Some(chat) = self.chat_mut(&id) else { return };
-        chat.messages.push(Message::new(Role::User, text));
+        chat.messages.push(message);
         self.touch(&id);
         self.ask(id);
     }
@@ -238,7 +246,7 @@ impl App {
                 model: self.snapshot.model.clone(),
                 system: self.config.system_prompt.clone(),
                 temperature: self.config.temperature,
-                think: self.config.think,
+                thinking: self.config.thinking,
                 thinking_budget: self.config.thinking_budget,
             };
             let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { continue };
