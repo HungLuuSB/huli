@@ -30,6 +30,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
   for the model. When nothing happens, it draws nothing.
 - **You stay in control.** In Code mode you see the exact change or command before it happens. Allow it once,
   allow it for the session, or deny it.
+- **Undo.** One click puts the files back as they were before the model changed them.
 - **Works alone, within limits.** In "auto" the model edits the project without asking, and its commands run in a
   sandbox: no internet, and write access only to the project.
 - **Careful with context.** Short instructions, helpers for side tasks and automatic summaries leave more
@@ -53,6 +54,10 @@ project folder: it reads files, edits them and runs commands, and you decide how
 |---|---|
 | ![The changes of a file since the last commit, in red and green](screenshots/files.png) | ![The output of two commands, run with an exclamation mark](screenshots/terminal.png) |
 | Read the files of the project and see what has changed | Run your own commands with `!`, and let the model use the result |
+
+**Undo, search and context**: take back what the model changed, find a word in any chat, and see what fills the context
+
+![A finished task with an undo button, search results in the list, and the parts of the context](screenshots/context.png)
 
 **A helper** looks through the project and gives back only its answer. Here it also noticed a bug:
 
@@ -113,9 +118,9 @@ Measured with Huli 0.2.0 at 1920×1080, on a 16-thread computer with a GTX 1660 
 | Memory | **60 MB**, or 100 MB with a chat of 2,000 messages open |
 | Video memory | **24 MB** |
 | CPU when idle | **0%**: too little to measure |
-| CPU while a reply is written at 40 tokens/s | **1.2%** of one core |
-| CPU while a reply is written at 200 tokens/s | **2.2%** of one core |
-| CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **16%** of one core |
+| CPU while a reply is written at 40 tokens/s | **1.4%** of one core |
+| CPU while a reply is written at 200 tokens/s | **2.6%** of one core |
+| CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **17%** of one core |
 
 Code mode uses the [pi](https://pi.dev) coding agent. Compared with running pi 1.12.0 directly:
 
