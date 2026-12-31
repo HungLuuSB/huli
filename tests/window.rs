@@ -1548,6 +1548,39 @@ fn skills_are_commands_that_add_their_instructions() {
     assert_eq!(w.saved()[0]["messages"][0]["prompt"], sent);
 }
 
+
+#[test]
+fn the_message_box_stays_the_same_while_typing() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("steady", port, "none");
+    w.click("chat");
+    let backspace = Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::NONE };
+    // Where the text is drawn, and the soft edges that a scroll area paints over it.
+    let look = |h: &Harness<'static>| {
+        let (mut top, mut fades) = (None, 0);
+        for s in &h.output().shapes {
+            match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("fox") => top = Some(t.pos.y),
+                egui::Shape::Mesh(m) if m.vertices.iter().any(|v| v.color != m.vertices[0].color) => fades += 1,
+                _ => {}
+            }
+        }
+        (top, fades)
+    };
+    for more in [0, 40, 400] {
+        w.write(&if more == 0 { "fox den".into() } else { " and a den".repeat(more) });
+        w.h.run_steps(30);
+        let still = look(&w.h);
+        assert!(still.0.is_some());
+        for i in 0..60 {
+            if i % 6 == 0 {
+                w.h.event(if i % 12 == 0 { Event::Text("x".into()) } else { backspace.clone() });
+            }
+            w.h.step();
+            assert_eq!(look(&w.h), still, "frame {i}, {more} more");
+        }
+    }
+}
 fn picture() -> Event {
     Event::PasteImage(Arc::new(ColorImage::filled([80, 40], Color32::RED)))
 }

@@ -1090,6 +1090,8 @@ impl App {
                     ui.add_space(9.0);
                     ui.add(Label::new(RichText::new(">").font(bold(t.text)).color(t.accent)).selectable(false));
                     let draft = self.drafts.entry(self.current.clone()).or_default();
+                    // The caret is taller than its line, so every change scrolls a little and the soft edge would dim the text.
+                    ui.spacing_mut().scroll.fade.strength = 0.0;
                     ScrollArea::vertical().id_salt("draft").max_height(limit).show(ui, |ui| {
                         // Enter sends. Shift+Enter makes a new line.
                         if focused && ui.input(|i| i.modifiers.is_none()) {
@@ -1277,6 +1279,7 @@ impl App {
             text(ui, title, t.small, if busy { t.muted } else { t.ink });
             // A question of the model needs the room.
             if !asks && all > 0 {
+                ui.spacing_mut().scroll.fade.strength = 0.0; // as in the message box
                 ScrollArea::vertical().id_salt(("plan", &id)).max_height(height).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     let mut gone = None;
