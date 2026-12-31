@@ -44,6 +44,8 @@ fn look(chat: &Chat, words: &[char]) -> Option<Hit> {
     let messages = chat.messages.iter().enumerate().rev();
     messages.filter_map(|(i, m)| Some((i, &m.text, find(&m.text, words)?))).next().map(|(message, text, at)| {
         let line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        // Without the signs of Markdown.
+        let plain = |s: &str| s.replace(['`', '*'], "");
         let start = text[..at.start].char_indices().rev().nth(BEFORE - 1).map_or(0, |(i, _)| i);
         // Begins with a whole word, if there is one.
         let start = match text[start..at.start].find(char::is_whitespace) {
@@ -52,8 +54,8 @@ fn look(chat: &Chat, words: &[char]) -> Option<Hit> {
         };
         let rest = &text[at.end..];
         let end = rest.char_indices().nth(AFTER).map_or(rest.len(), |(i, _)| i);
-        let (before, after) = (&text[start..at.start], &rest[..end]);
-        let mut shown = [line(before), line(&text[at.clone()]), line(after)];
+        let (before, after) = (plain(&text[start..at.start]), plain(&rest[..end]));
+        let mut shown = [line(&before), line(&text[at.clone()]), line(&after)];
         if before.ends_with(char::is_whitespace) && !shown[0].is_empty() {
             shown[0].push(' ');
         }
@@ -110,10 +112,10 @@ mod tests {
         let long = Duration::from_secs(9);
         assert!(s.look("SLEEP", [&chat].into_iter(), long));
         let hit = s.hit(&chat.id).unwrap();
-        assert_eq!((hit.message, hit.text.concat()), (1, "A fox sleeps in its **Hang ổ**, a den.".into()));
+        assert_eq!((hit.message, hit.text.concat()), (1, "A fox sleeps in its Hang ổ, a den.".into()));
         assert_eq!(hit.text[1], "sleep");
         s.look("hang Ổ", [&chat].into_iter(), long);
-        assert_eq!(s.hit(&chat.id).unwrap().text, ["in its **", "Hang ổ", "**, a den."].map(str::to_owned));
+        assert_eq!(s.hit(&chat.id).unwrap().text, ["in its ", "Hang ổ", ", a den."].map(str::to_owned));
         s.look("ổ*x", [&chat].into_iter(), long);
         assert_eq!(s.hit(&chat.id), None);
         // It looks again when something was added.

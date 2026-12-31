@@ -351,9 +351,9 @@ impl App {
         if escape && !self.commands().is_empty() && self.view.settings.is_none() {
             self.view.dismissed = self.drafts.get(&self.current).cloned();
             self.view.focus_input = true;
-        } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some()) {
+        } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some() || self.closes_usage()) {
             self.view.focus_input = true;
-        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && self.view.page_of.take().is_none() && !std::mem::take(&mut self.view.usage) && !self.cancel_edit() {
+        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && self.view.page_of.take().is_none() && !self.cancel_edit() {
             self.stop();
         }
 
@@ -1506,6 +1506,11 @@ impl App {
             None if edit => self.edit(),
             None => {}
         }
+    }
+
+    /// Closes the parts of the context, unless a file or another box is in front of them.
+    fn closes_usage(&mut self) -> bool {
+        self.view.page_of.is_none() && self.view.rename.is_none() && std::mem::take(&mut self.view.usage)
     }
 
     /// What fills the context of the open chat, and how much of it the server still knew.

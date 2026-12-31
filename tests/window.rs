@@ -2302,6 +2302,8 @@ fn the_parts_of_the_context_are_shown() {
     w.see("■ summary");
     w.h.key_press(Key::Escape);
     w.until("it to close", |h| h.query_by_label_contains("■ summary").is_none());
+    w.write("go on");
+    assert_eq!(draft(&w), "go on", "the cursor is back in the message box");
     w.click("info");
     w.see("from cache: 92%");
 }
