@@ -65,6 +65,8 @@ The memory of the computer and the graphics card belongs to the model. Measured 
 ## Install
 
 ```sh
+git clone https://github.com/HungLuuSB/huli
+cd huli
 ./install.sh
 ```
 
