@@ -1049,7 +1049,7 @@ fn own_commands_run_and_the_model_gets_what_is_shared() {
     assert_eq!(log(&w), "", "that is not for the agent");
     w.click("copy output");
     w.see("copied");
-    assert_eq!(session_title(&w), "!cat src/den.rs; echo a red fox; exit 3");
+    title_is(&mut w, "!cat src/den.rs; echo a red fox; exit 3");
     w.write("!!echo a secret");
     w.see("context off");
     w.h.key_press(Key::Enter);
@@ -1057,7 +1057,7 @@ fn own_commands_run_and_the_model_gets_what_is_shared() {
     w.say("where is it?");
     w.see("it is in the den");
     w.see("in context");
-    assert_eq!(session_title(&w), "where is it?");
+    title_is(&mut w, "where is it?");
     let sent = log(&w);
     assert!(sent.contains("where is it?") && sent.contains("a red fox\\n[exit code 3]") && !sent.contains("secret"), "{sent}");
     // Each result is sent once, and the other one only when it is switched on.
@@ -1110,8 +1110,11 @@ fn the_settings_show_what_the_server_was_started_with() {
     assert!(!w.shows("started with"));
 }
 
-fn session_title(w: &Window) -> String {
-    w.saved()[0]["title"].as_str().unwrap().to_owned()
+/// The session is written by another thread, a moment later.
+#[track_caller]
+fn title_is(w: &mut Window, title: &str) {
+    let dir = w.dir.clone();
+    w.until(title, |_| Window::saved_in(&dir).first().is_some_and(|c| c["title"] == title));
 }
 
 /// What is in the message box.
