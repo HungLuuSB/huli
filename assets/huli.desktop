@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Huli
+GenericName=Local AI Chat
+Comment=Chat with a language model on this computer
+Exec=huli
+Icon=huli
+Terminal=false
+Categories=Utility;
+Keywords=ai;chat;llm;model;fox;
+StartupNotify=true
+StartupWMClass=huli

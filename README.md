@@ -22,12 +22,24 @@ when you click them.
 - A recent stable Rust toolchain to build
 - `fontconfig`, and optionally the JetBrainsMono Nerd Font
 
-## Build and run
+## Install
 
 ```sh
-cargo build --release
-./target/release/huli
+./install.sh
 ```
+
+This builds Huli and installs it for your user: the `huli` command in
+`~/.local/bin`, a launcher entry and an icon. Run it again to update. To try
+Huli without installing, use `cargo run --release`.
+
+To uninstall:
+
+```sh
+rm ~/.local/bin/huli ~/.local/share/applications/huli.desktop \
+   ~/.local/share/icons/hicolor/scalable/apps/huli.svg
+```
+
+## The model server
 
 Huli looks for a server on port 8080. If none runs, "start server" runs the
 program set in the settings, `~/.local/bin/qwenrs` by default. That program has
