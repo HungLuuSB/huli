@@ -75,8 +75,8 @@ function numbered(text: string, first: number): string {
 
 const denied = "The user denied this, and nothing was done. Do not try it again or reach the same in another way. Say what you wanted to do, and wait.";
 
-/** A tool for the web. Huli asks the user, does the work and hands back the text. */
-function online(pi: ExtensionAPI, name: string, description: string, parameters: ReturnType<typeof Type.Object>) {
+/** A tool that Huli does: it asks the user if it has to, and hands back the text. */
+function huli(pi: ExtensionAPI, name: string, description: string, parameters: ReturnType<typeof Type.Object>) {
   pi.registerTool({
     name, label: name, description, parameters,
     async execute(call, input, signal, _onUpdate, ctx) {
@@ -93,10 +93,16 @@ const block = (reason: string) => ({ block: true, reason });
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => ctx.ui.setStatus("huli", "ready"));
-  online(pi, "web_search", "Search the web. Gives the best pages with their address and the parts that fit.", Type.Object({
+  huli(pi, "helper", "Give one task to a helper: another agent that starts fresh, can only read the project, and gives back "
+    + "a short answer. Use it to search many files, or to review work, so that this conversation stays small. Do not use it "
+    + "for what one or two reads can answer.", Type.Object({
+    task: Type.String({ description: "all it needs to know, because it knows nothing of this conversation: what to find or review, where, and what to give back" }),
+    changes: Type.Optional(Type.Boolean({ description: "true hands it the changes that are not committed (git diff), for a review of them. You do not need to look at them first" })),
+  }));
+  huli(pi, "web_search", "Search the web. Gives the best pages with their address and the parts that fit.", Type.Object({
     query: Type.String({ description: "what to look for, in a few words or a sentence" }),
   }));
-  online(pi, "web_read", "Read a page of the web as text.", Type.Object({
+  huli(pi, "web_read", "Read a page of the web as text.", Type.Object({
     url: Type.String({ description: "the full address, usually from a search" }),
     offset: Type.Optional(Type.Integer({ description: "the character to go on from, for a long page" })),
   }));
@@ -131,7 +137,7 @@ export default function (pi: ExtensionAPI) {
           return place < 0 ? 0 : now!.slice(0, place).split("\n").length;
         });
       }
-    } else if (tool === "web_search" || tool === "web_read") {
+    } else if (["web_search", "web_read", "helper"].includes(tool)) {
       return undefined;
     } else if (tool !== "bash") {
       return block("Huli does not know this tool.");

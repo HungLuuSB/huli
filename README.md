@@ -20,6 +20,7 @@ without any web engine.
 - Long chats are summarized before the context is full, by itself or with `/compact`
 - Chats are saved locally, and can be renamed, deleted and found by title
 - Plans: the model reads and writes the steps, you change and start them
+- Helpers: a second agent searches or reviews with a fresh view, and gives back only its answer
 - Web search, when you switch it on
 - One request at a time: a second chat waits for the first
 - Starts and stops the model server, and frees the video memory on request
@@ -106,7 +107,12 @@ a list of steps. Change, remove or add steps, or write what should be different.
 gets one step after the other, with the same questions as always, and checks the result at the end. The plan
 pauses when you stop or deny something, or when the model is stuck.
 
-Stop ends the model's work, and every command it started.
+The model can give a side task to a helper, such as "use a helper to find where prices are calculated"
+or "let a helper review my changes". A helper starts without the conversation, only reads, and gives back
+a short answer, so the context stays small. It knows the changes that are not committed when it reviews.
+Helpers work one after the other, because the server answers one request at a time: they save context, not time.
+
+Stop ends the model's work, its helper, and every command it started.
 
 Huli warns when the folder has no git repository, or changes that are not committed. The output
 of a command shows while it runs, and a click on an edit shows what changed. The top bar shows how

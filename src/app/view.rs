@@ -2,7 +2,7 @@
 
 use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
 use super::{App, Choice, Mode};
-use crate::agent::installed;
+use crate::agent::{HELPER, installed};
 use crate::diff;
 use crate::files::{File, Kind as FileKind, Source};
 use crate::git::Git;
@@ -1179,6 +1179,9 @@ impl App {
             tool => (format!("{tool} {place}"), "only this tool in this place"),
         };
         let mut notes = Vec::new();
+        if q.helper {
+            notes.push("for the helper".into());
+        }
         if q.outside {
             notes.push("outside of the project".to_owned());
         }
@@ -2446,9 +2449,24 @@ fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
             (path.to_owned(), language.unwrap_or_default())
         }
         "bash" => (get("command").to_owned(), String::new()),
+        HELPER => (get("task").to_owned(), String::new()),
         web::SEARCH => (get("query").to_owned(), String::new()),
         web::READ => (get("url").to_owned(), String::new()),
         _ => (tool.args.to_string(), String::new()),
+    }
+}
+
+/// A tool and what it is asked to do, in one line.
+pub fn summary_of(tool: &Tool, folder: Option<&Path>) -> String {
+    let what = describe(tool, folder).0;
+    format!("{} {}", name_of(tool), what.lines().next().unwrap_or_default())
+}
+
+fn name_of(tool: &Tool) -> &str {
+    match tool.name.as_str() {
+        web::SEARCH => "search",
+        web::READ => "open",
+        name => name,
     }
 }
 
@@ -2459,11 +2477,7 @@ const LIVE: usize = 8;
 fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Instant>, shown: &mut HashSet<String>) {
     let t = t();
     let (what, language) = describe(tool, folder);
-    let name = match tool.name.as_str() {
-        web::SEARCH => "search",
-        web::READ => "open",
-        name => name,
-    };
+    let name = name_of(tool);
     let open = shown.contains(&tool.id);
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, format!("{name} {what}")));
@@ -2473,7 +2487,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     }
     let icon = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), vec2(11.0, 11.0));
     (if open { Icon::Down } else { Icon::Right }).paint(p, icon, t.muted);
-    let ran = since.filter(|_| !tool.done && tool.name == "bash").map_or(0, |s| s.elapsed().as_secs());
+    let ran = since.filter(|_| !tool.done && (tool.name == "bash" || tool.name == HELPER)).map_or(0, |s| s.elapsed().as_secs());
     if ran > 0 {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -2509,7 +2523,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     let output = if tool.output.is_empty() { "nothing" } else { tool.output.trim_end() };
     match () {
         _ if open && !changes.is_empty() => markdown::diff_box(ui, &changes, 320.0),
-        _ if open && tool.done && web::is_web(&tool.name) => {
+        _ if open && tool.done && (tool.name == HELPER || web::is_web(&tool.name)) => {
             // Text, not code: its lines are broken.
             let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();
             markdown::diff_box(ui, &lines, 320.0);

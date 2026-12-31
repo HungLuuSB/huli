@@ -104,6 +104,24 @@ struct Active {
     sandboxed: HashSet<String>,
     /// Searches that run. Dropping them ends them.
     web: Vec<web::Running>,
+    helper: Option<Helper>,
+    /// Tasks for the helpers after it. The server answers one request at a time.
+    tasks: VecDeque<Question>,
+}
+
+/// A second agent, which works on one task of the first one.
+struct Helper {
+    id: u64,
+    agent: Agent,
+    /// The task, as the question it answers.
+    task: Question,
+    /// Its last message.
+    text: String,
+    error: Option<String>,
+    /// What it does, to show it.
+    steps: Vec<String>,
+    /// What it found in the web.
+    found: String,
 }
 
 /// What the user can answer to a question of the agent.
@@ -305,6 +323,12 @@ impl App {
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
                 Event::Agent(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.work(u),
+                Event::Agent(id, u) if self.is_helper(id) => self.helped(u),
+                Event::Web(id, question, result) if self.is_helper(id) => {
+                    if let Some(h) = self.active.as_ref().and_then(|a| a.helper.as_ref()) {
+                        h.agent.result(question, result);
+                    }
+                }
                 Event::Agent(id, agent::Update::Done(_)) => {
                     // It may have written the record of its deleted session again.
                     if let Some(chat) = self.deleted.remove(&id) {
@@ -696,6 +720,8 @@ impl App {
                 questions: VecDeque::new(),
                 sandboxed: HashSet::new(),
                 web: Vec::new(),
+                helper: None,
+                tasks: VecDeque::new(),
             });
             if full && self.is_compacting(&w.chat) {
                 self.waiting.push_front(w);
@@ -715,26 +741,7 @@ impl App {
                 Task::Ask { text: if m.prompt.is_empty() { m.text } else { m.prompt }, files: m.files }
             }
         };
-        let c = &self.config;
-        let job = agent::Job {
-            command: expand(&c.agent_command),
-            folder,
-            session: self.paths.session(&w.chat),
-            home: self.paths.agent(),
-            skills: self.paths.skills(),
-            files: self.paths.files(),
-            port: c.port,
-            model: self.snapshot.model.clone(),
-            images: self.snapshot.images,
-            ctx: self.snapshot.ctx,
-            auto_compact: c.auto_compact,
-            thinking: c.thinking,
-            thinking_budget: c.thinking_budget,
-            temperature: c.temperature,
-            sampling: c.sampling.clone(),
-            web: c.web,
-            task,
-        };
+        let job = self.job(folder, self.paths.session(&w.chat), task);
         self.next_id += 1;
         self.active = Some(Active {
             id: self.next_id,
@@ -750,7 +757,102 @@ impl App {
             questions: VecDeque::new(),
             sandboxed: HashSet::new(),
             web: Vec::new(),
+            helper: None,
+            tasks: VecDeque::new(),
         });
+    }
+
+    fn job(&self, folder: PathBuf, session: PathBuf, task: Task) -> agent::Job {
+        let c = &self.config;
+        agent::Job {
+            command: expand(&c.agent_command),
+            folder,
+            session,
+            home: self.paths.agent(),
+            skills: self.paths.skills(),
+            files: self.paths.files(),
+            port: c.port,
+            model: self.snapshot.model.clone(),
+            images: self.snapshot.images,
+            ctx: self.snapshot.ctx,
+            auto_compact: c.auto_compact,
+            thinking: c.thinking,
+            thinking_budget: c.thinking_budget,
+            temperature: c.temperature,
+            sampling: c.sampling.clone(),
+            web: c.web,
+            helper: false,
+            changes: false,
+            task,
+        }
+    }
+
+    fn is_helper(&self, id: u64) -> bool {
+        self.active.as_ref().and_then(|a| a.helper.as_ref()).is_some_and(|h| h.id == id)
+    }
+
+    /// Starts a helper for the next task, if none works.
+    fn help(&mut self) {
+        let Some(a) = self.active.as_mut().filter(|a| a.helper.is_none()) else { return };
+        let Some(q) = a.tasks.pop_front() else { return };
+        let Some(folder) = self.chats.iter().find(|c| c.id == a.chat).and_then(|c| c.folder.clone()) else { return };
+        a.sent = Instant::now();
+        let text = q.input["task"].as_str().unwrap_or_default().to_owned();
+        let changes = q.input["changes"] == true;
+        let job = self.job(folder, PathBuf::new(), Task::Ask { text, files: Vec::new() });
+        self.next_id += 1;
+        let id = self.next_id;
+        let agent = Agent::start(id, agent::Job { helper: true, changes, ..job }, self.events.clone());
+        if let Some(a) = &mut self.active {
+            a.helper = Some(Helper { id, agent, task: q, text: String::new(), error: None, steps: Vec::new(), found: String::new() });
+        }
+    }
+
+    /// What the helper reports.
+    fn helped(&mut self, u: agent::Update) {
+        use agent::Update as U;
+        let Some(a) = &mut self.active else { return };
+        let Some(h) = &mut a.helper else { return };
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == a.chat) else { return };
+        match u {
+            U::Message => h.text.clear(),
+            U::Paragraph if !h.text.is_empty() => h.text += "\n\n",
+            U::Text(s) => h.text += &s,
+            U::Written { error, .. } => h.error = error,
+            U::Tool(t) if t.done => {
+                if web::is_web(&t.name) {
+                    h.found += &t.output;
+                }
+            }
+            U::Tool(t) => {
+                h.steps.push(view::summary_of(&t, chat.folder.as_deref()));
+                let shown = chat.messages.last_mut().and_then(|m| m.tools.iter_mut().find(|t| t.id == h.task.call && !t.done));
+                if let Some(t) = shown {
+                    (t.output, t.lines) = (h.steps.join("\n"), h.steps.len());
+                }
+            }
+            U::Ask(mut q) => {
+                q.helper = true;
+                q.known = named(chat, &q) || address(&q).is_some_and(|url| h.found.contains(url));
+                a.questions.push_back(*q);
+                self.decide();
+            }
+            U::Done(problem) => {
+                let result = match problem.or(h.error.take()) {
+                    Some(e) => Err(format!("the helper failed: {e}")),
+                    None if h.text.trim().is_empty() => Err("the helper gave no answer".into()),
+                    None => Ok(agent::answer_of_helper(&h.text)),
+                };
+                let question = h.task.id.clone();
+                a.helper = None;
+                a.questions.retain(|q| !q.helper);
+                if let Work::Agent(agent) = &a.work {
+                    agent.result(question, result);
+                }
+                self.help();
+            }
+            _ => {}
+        }
     }
 
     /// What the agent reports. It writes several messages, with tools in between.
@@ -969,6 +1071,10 @@ impl App {
             let again = q.input["command"].as_str().is_some_and(|c| failed.is_some_and(|all| all.contains(c)));
             let changes = matches!(q.tool.as_str(), "bash" | "edit" | "write");
             let answer = match &a.work {
+                // A helper has no such tools, so this cannot be meant well.
+                _ if q.helper && (changes || q.tool == agent::HELPER) => Some(Answer::Deny),
+                // It can only read, and asks by itself for everything else.
+                _ if q.tool == agent::HELPER => Some(Answer::Allow),
                 _ if a.part == Part::Planning && changes => Some(Answer::Plan),
                 _ if known => Some(Answer::Allow),
                 Work::Agent(_) => rules::answer(q, &self.config, self.view.sandbox, again),
@@ -989,19 +1095,31 @@ impl App {
     /// Passes an answer on. A search or a page is fetched here, and nowhere else.
     fn give(&mut self, q: Question, answer: Answer) {
         let Some(a) = &mut self.active else { return };
+        if q.tool == agent::HELPER && answer != Answer::Deny {
+            a.tasks.push_back(q);
+            return self.help();
+        }
+        let helper = a.helper.as_ref().filter(|_| q.helper);
+        if q.helper && helper.is_none() {
+            return;
+        }
         if web::is_web(&q.tool) && answer != Answer::Deny {
             if !self.config.web {
-                return self.brought(&q.id, Err("the user has switched the web off".into()));
+                let off = Err("the user has switched the web off".into());
+                return match helper {
+                    Some(h) => h.agent.result(q.id, off),
+                    None => self.brought(&q.id, off),
+                };
             }
             a.sent = Instant::now();
-            a.web.push(web::start(a.id, q.id, &q.tool, &q.input, &self.config.search_address, self.events.clone()));
+            a.web.push(web::start(helper.map_or(a.id, |h| h.id), q.id, &q.tool, &q.input, &self.config.search_address, self.events.clone()));
             return;
         }
         if answer == Answer::Sandbox {
             a.sandboxed.insert(q.call.clone());
         }
         match &a.work {
-            Work::Agent(agent) => agent.answer(q.id, answer),
+            Work::Agent(agent) => helper.map_or(agent, |h| &h.agent).answer(q.id, answer),
             Work::Chat { .. } => self.brought(&q.id, Err("The user denied this. Go on without it.".into())),
         }
     }
@@ -1088,6 +1206,7 @@ impl App {
         }
         a.sent = Instant::now();
         if choice == Choice::Deny
+            && !q.helper
             && let Some(m) = self.chats.iter_mut().find(|c| c.id == a.chat).and_then(|c| c.messages.last_mut())
         {
             m.tools.iter_mut().filter(|t| t.id == q.call).for_each(|t| t.denied = true);
@@ -1240,6 +1359,8 @@ impl App {
             a.stopping = true;
             a.questions.clear();
             a.web.clear();
+            a.tasks.clear();
+            a.helper = None;
             return;
         }
         if self.is_compacting(&id) {
@@ -1390,9 +1511,14 @@ fn end_tools(m: &mut Message) {
     }
 }
 
+/// The page that a question is about.
+fn address(q: &Question) -> Option<&str> {
+    q.input["url"].as_str().map(|u| u.trim().trim_end_matches('/')).filter(|u| web::host(u).is_some())
+}
+
 /// Whether the user or an earlier result wrote the address of this page.
 fn named(chat: &Chat, q: &Question) -> bool {
-    let Some(url) = q.input["url"].as_str().map(|u| u.trim().trim_end_matches('/')).filter(|u| web::host(u).is_some()) else { return false };
+    let Some(url) = address(q) else { return false };
     chat.messages.iter().any(|m| {
         m.role == Role::User && m.text.contains(url) || m.tools.iter().any(|t| web::is_web(&t.name) && t.output.contains(url))
     })

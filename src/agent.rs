@@ -7,6 +7,7 @@
 use crate::app::{Event, Events};
 use crate::diff;
 use crate::files::{self, File};
+use crate::git;
 use crate::server;
 use crate::store::{Sampling, Thinking, Tool, write};
 use crate::web;
@@ -31,7 +32,25 @@ const PROMPT: &str = "You are Huli, a coding assistant in the user's project fol
     write only for new files. Use bash only for what the other tools cannot do, such as tests: they need no \
     permission. Commands start in the project folder, so they need no cd. The user may be asked before a change or a command, so make few and small ones \
     that fit the task, and do not change anything when only a question was asked. When something is denied, do not \
-    look for another way: say what you wanted to do, and stop. Answer briefly, and name files as path:line.";
+    look for another way: say what you wanted to do, and stop. When the user asks for a helper, call helper first, \
+    without looking yourself: it sees the project, and with changes: true also what is not committed. Answer briefly, and name files as path:line.";
+/// The tool that hands a task to a helper: an agent that starts fresh, can only read, and gives
+/// back its answer.
+pub const HELPER: &str = "helper";
+const HELPER_TOOLS: &str = "read,grep,find,ls";
+const HELPER_PROMPT: &str = "You are a helper in the user's project folder. Another agent gave you one task. Do it \
+    with read, ls, find and grep: you cannot change or run anything. Search first, then read only the parts you need, \
+    and do not guess. A read file shows the number of each line and a tab before it, which are not part of the file. \
+    Your last message is all that the other agent gets. Give only what was asked for, in at most 15 lines, name files \
+    as path:line, and say what you could not find.";
+/// More of a helper's answer is not worth the room.
+const LONGEST_ANSWER: usize = 8_000;
+
+/// The answer of a helper, cut when it is far too long.
+pub fn answer_of_helper(text: &str) -> String {
+    cut_to(text.trim().to_owned(), LONGEST_ANSWER, false)
+}
+
 /// How long the agent may take to start, and to end after it was asked to.
 const START: Duration = Duration::from_secs(30);
 const END: Duration = Duration::from_secs(5);
@@ -69,6 +88,10 @@ pub struct Job {
     pub sampling: Sampling,
     /// Offer the tools for the web, which ask Huli to do the work.
     pub web: bool,
+    /// This is a helper, which can only read and leaves no record.
+    pub helper: bool,
+    /// Add the changes that are not committed to the task.
+    pub changes: bool,
     pub task: Task,
 }
 
@@ -130,6 +153,9 @@ pub struct Question {
     pub before: Option<String>,
     /// The line where each part of an "edit" starts, or 0.
     pub at: Vec<usize>,
+    /// A helper wants this, not the agent itself.
+    #[serde(skip)]
+    pub helper: bool,
     /// Whether the user or a search has named this page before.
     #[serde(skip)]
     pub known: bool,
@@ -160,6 +186,7 @@ impl Question {
         let get = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         match q.tool.as_str() {
             "bash" => q.lines = get(&q.input["command"]).split('\n').map(|l| (' ', l.to_owned())).collect(),
+            HELPER => q.lines = vec![(' ', get(&q.input["task"]))],
             web::SEARCH => q.lines = vec![(' ', get(&q.input["query"]))],
             web::READ => q.lines = vec![(' ', get(&q.input["url"]))],
             "write" => q.lines = diff::lines(q.before.as_deref().unwrap_or(""), &get(&q.input["content"])),
@@ -246,7 +273,7 @@ impl Drop for Agent {
 
 fn run(job: &Job, lines: Sender<In>, rx: &Receiver<In>, send: &dyn Fn(Update)) -> Result<(), String> {
     prepare(job).map_err(|e| format!("cannot write the settings of the agent: {e}"))?;
-    let log = job.home.join("agent.log");
+    let log = job.home.join(if job.helper { "helper.log" } else { "agent.log" });
     // A command could leave the process group of the agent, but not this scope.
     static NEXT: AtomicU64 = AtomicU64::new(1);
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -375,7 +402,10 @@ fn spawn(job: &Job, log: &std::path::Path, scope: Option<&str>) -> Result<Child,
         }
         None => Command::new(&job.command),
     };
-    let (mut tools, mut prompt) = (TOOLS.to_owned(), PROMPT.to_owned());
+    let (mut tools, mut prompt) = match job.helper {
+        true => (HELPER_TOOLS.to_owned(), HELPER_PROMPT.to_owned()),
+        false => (format!("{TOOLS},{HELPER}"), PROMPT.to_owned()),
+    };
     if job.web {
         tools += &format!(",{},{}", web::SEARCH, web::READ);
         prompt += &format!("\n\n{}", web::instructions());
@@ -387,9 +417,11 @@ fn spawn(job: &Job, log: &std::path::Path, scope: Option<&str>) -> Result<Child,
         .arg("--agent-dir")
         .arg(&job.home)
         .arg("--extension")
-        .arg(job.home.join("guard.ts"))
-        .arg("--session")
-        .arg(&job.session);
+        .arg(job.home.join("guard.ts"));
+    match job.helper {
+        true => c.arg("--no-session"),
+        false => c.arg("--session").arg(&job.session),
+    };
     if job.skills.is_dir() {
         c.arg("--skill").arg(&job.skills);
     }
@@ -475,7 +507,10 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
 fn ask(job: &Job) -> Value {
     match &job.task {
         Task::Ask { text, files } => {
-            let (text, media) = files::read_all(text, files, &job.files);
+            let (mut text, media) = files::read_all(text, files, &job.files);
+            if job.changes {
+                text += &format!("\n\n{}", git::changes(&job.folder));
+            }
             let images: Vec<Value> =
                 media.into_iter().map(|(mime, data)| json!({"type": "image", "data": data, "mimeType": mime})).collect();
             json!({"type": "prompt", "message": text, "images": images})
@@ -605,12 +640,16 @@ fn output(result: &Value, end: bool) -> (String, usize) {
 }
 
 /// Keeps the start of a long text, or its end.
-fn cut(mut s: String, end: bool) -> String {
-    if s.len() > LONGEST_OUTPUT {
+fn cut(s: String, end: bool) -> String {
+    cut_to(s, LONGEST_OUTPUT, end)
+}
+
+fn cut_to(mut s: String, longest: usize, end: bool) -> String {
+    if s.len() > longest {
         if end {
-            s = "…\n".to_owned() + &s[s.ceil_char_boundary(s.len() - LONGEST_OUTPUT)..];
+            s = "…\n".to_owned() + &s[s.ceil_char_boundary(s.len() - longest)..];
         } else {
-            s.truncate(s.floor_char_boundary(LONGEST_OUTPUT));
+            s.truncate(s.floor_char_boundary(longest));
             s += "\n…";
         }
     }

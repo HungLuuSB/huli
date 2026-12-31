@@ -81,7 +81,8 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
         }
         "/v1/chat/completions" => {
             let body: Value = serde_json::from_slice(&body).unwrap();
-            // The agent asks with its tools: "use <tool> <json>" uses one, and its result is echoed.
+            // The agent asks with its tools: "use <tool> <json>" uses one, and its result is
+            // echoed. Every line uses another one.
             let message = body["messages"].as_array().unwrap().last().unwrap().clone();
             let last = message["content"].clone();
             let last = last.as_str().or(last[0]["text"].as_str()).unwrap_or("a picture").to_owned();
@@ -92,9 +93,9 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             }
             let now = seen.running.fetch_add(1, SeqCst) + 1;
             seen.most_at_once.fetch_max(now, SeqCst);
-            let call = last.split("\n\n[Only make a plan").next().unwrap().strip_prefix("use ").filter(|_| message["role"] == "user").and_then(|l| l.split_once(' '));
-            let r = match call {
-                Some((tool, args)) => use_tool(&mut c, tool, args),
+            let calls = last.split("\n\n[Only make a plan").next().unwrap().strip_prefix("use ").filter(|_| message["role"] == "user");
+            let r = match calls {
+                Some(calls) => use_tools(&mut c, calls.split("\nuse ").filter_map(|l| l.split_once(' '))),
                 None => stream(&mut c, &last),
             };
             seen.running.fetch_sub(1, SeqCst);
@@ -107,10 +108,13 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
     }
 }
 
-fn use_tool(c: &mut TcpStream, tool: &str, args: &str) -> std::io::Result<()> {
-    let call = json!({"index": 0, "id": "call_1", "type": "function", "function": {"name": tool, "arguments": args}});
+fn use_tools<'a>(c: &mut TcpStream, calls: impl Iterator<Item = (&'a str, &'a str)>) -> std::io::Result<()> {
+    let calls: Vec<_> = calls
+        .enumerate()
+        .map(|(i, (tool, args))| json!({"index": i, "id": format!("call_{}", i + 1), "type": "function", "function": {"name": tool, "arguments": args}}))
+        .collect();
     write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")?;
-    write!(c, "data: {}\n\n", json!({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]}, "finish_reason": null}]}))?;
+    write!(c, "data: {}\n\n", json!({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": calls}, "finish_reason": null}]}))?;
     write!(c, "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
         "usage": {"prompt_tokens": 90, "completion_tokens": 9, "total_tokens": 99}}))
 }
@@ -279,7 +283,9 @@ impl Window {
 
     fn saved_in(dir: &Path) -> Vec<Value> {
         let read = |e: std::io::Result<std::fs::DirEntry>| serde_json::from_slice(&std::fs::read(e.ok()?.path()).ok()?).ok();
-        std::fs::read_dir(dir.join("data/chats")).into_iter().flatten().filter_map(read).collect()
+        // A file next to it with another ending is still being written.
+        let done = |e: &std::io::Result<std::fs::DirEntry>| e.as_ref().is_ok_and(|e| e.path().extension().is_some_and(|x| x == "json"));
+        std::fs::read_dir(dir.join("data/chats")).into_iter().flatten().filter(done).filter_map(read).collect()
     }
 }
 
@@ -531,7 +537,7 @@ fn a_session_shows_what_the_agent_does() {
     let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
     let start = log.lines().next().unwrap();
     assert!(start.starts_with(w.dir.join("den").to_str().unwrap()), "{start}");
-    for part in ["--mode rpc", "--offline", "--provider huli", "--tools read,grep,find,ls,edit,write,bash ", "--no-extensions", "--no-mcp", "--no-approve"] {
+    for part in ["--mode rpc", "--offline", "--provider huli", "--tools read,grep,find,ls,edit,write,bash,helper ", "--no-extensions", "--no-mcp", "--no-approve"] {
         assert!(start.contains(part), "{part} in {start}");
     }
     let models = std::fs::read_to_string(w.dir.join("data/agent/models.json")).unwrap();
@@ -911,6 +917,92 @@ fn planning_changes_nothing_even_with_full_access() {
     w.click("discard");
     w.say(&format!("use bash {}", json!({"command": "touch made.txt"})));
     w.until("the file", |_| den.join("made.txt").exists());
+}
+
+/// Programs that got this folder as an argument.
+fn programs(dir: &Path) -> usize {
+    let own = std::process::id().to_string();
+    let all = std::fs::read_dir("/proc").unwrap().flatten().filter(|p| p.file_name() != own.as_str());
+    all.filter(|p| std::fs::read(p.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(dir.to_str().unwrap()))).count()
+}
+
+#[test]
+#[ignore = "needs the pi coding agent"]
+fn a_helper_only_reads_and_gives_back_its_answer() {
+    let (port, seen) = fake_server();
+    let mut w = Window::project("helper", port, Some("pi"));
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
+    std::fs::write(dir.join("secret.txt"), "the secret").unwrap();
+    let help = |task: &str| json!({"task": task});
+    let output = |t: &Value| t["output"].as_str().unwrap().to_owned();
+
+    let t = attempt(&mut w, "helper", help(r#"use read {"path": "src/den.rs"}"#), None);
+    assert!(t["failed"] == false && output(&t) == "echo: 1\tfn den() {}\n2\tfn paw() {}", "{t}");
+    let tools = |i: usize| {
+        let all = seen.chats.lock().unwrap()[i]["tools"].as_array().unwrap().clone();
+        let mut names: Vec<_> = all.iter().map(|t| t["function"]["name"].as_str().unwrap().to_owned()).collect();
+        names.sort();
+        names.join(" ")
+    };
+    assert_eq!(tools(0), "bash edit find grep helper ls read write");
+    assert_eq!(tools(1), "find grep ls read");
+    let first = seen.chats.lock().unwrap()[1]["messages"].to_string();
+    assert!(!first.contains("use helper"), "it knows nothing of the conversation: {first}");
+
+    // It asks like the agent does, and a no is only a no for the helper.
+    let outside = help(r#"use read {"path": "../secret.txt"}"#);
+    w.say(&format!("use helper {outside}"));
+    w.see("the model wants to");
+    w.see("for the helper");
+    w.click("deny");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    let t = attempt(&mut w, "helper", outside.clone(), Some("deny"));
+    assert!(t["denied"] != true && output(&t).contains("denied") && !output(&t).contains("the secret"), "{t}");
+    let t = attempt(&mut w, "helper", outside, Some("allow once"));
+    assert!(output(&t).contains("the secret"), "{t}");
+
+    // A review gets the changes, but only where git keeps the folder.
+    let review = json!({"task": "review it", "changes": true});
+    assert!(output(&attempt(&mut w, "helper", review.clone(), None)).contains("has no git repository"));
+    for args in [&["init", "-q"][..], &["add", "-A"], &["-c", "user.name=fox", "-c", "user.email=fox@den", "-c", "commit.gpgsign=false", "commit", "-qm", "den"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(&den).status().unwrap().success());
+    }
+    assert!(output(&attempt(&mut w, "helper", review.clone(), None)).contains("There are no changes"));
+    std::fs::write(den.join("src/den.rs"), DEN.replace("paw", "tail")).unwrap();
+    std::fs::write(den.join("new.txt"), "x").unwrap();
+    let t = output(&attempt(&mut w, "helper", review, None));
+    assert!(t.contains("review it") && t.contains("-fn paw() {}\n+fn tail() {}") && t.contains("new.txt"), "{t}");
+
+    // Two at once work one after the other, and each answer goes to its own question.
+    let n = session(&w).len();
+    w.say("use helper {\"task\": \"slow one\"}\nuse helper {\"task\": \"slow two\"}");
+    w.until("both", |_| Window::saved_in(&dir).iter().any(|c| c["messages"].as_array().unwrap().len() == n + 3));
+    let both = session(&w)[n + 1]["tools"].clone();
+    assert!(output(&both[0]).ends_with("echo: slow one") && output(&both[1]).ends_with("echo: slow two"), "{both}");
+    assert_eq!(seen.most_at_once.load(SeqCst), 1);
+
+    // Stop ends both agents, and the helpers leave no record.
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    let before = seen.chats.lock().unwrap().len();
+    w.say(r#"use helper {"task": "slow endless"}"#);
+    w.until("the helper", |_| seen.chats.lock().unwrap().len() == before + 2);
+    assert!(programs(&dir) >= 2);
+    w.click("stop");
+    w.until("both to end", |h| h.query_by_label("stop").is_none() && programs(&dir) == 0);
+    w.until("the server", |_| seen.running.load(SeqCst) == 0);
+
+    // Even with full access it can only read.
+    drop(w);
+    let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Full, ..Default::default() };
+    let mut w = Window::with_config(dir, config);
+    for task in [r#"use bash {"command": "touch made.txt"}"#, r#"use write {"path": "made.txt", "content": "x"}"#, r#"use helper {"task": "more"}"#] {
+        w.say(&format!("use helper {}", help(task)));
+        w.see("not found");
+        w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+        assert!(!den.join("made.txt").exists());
+        w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+        w.h.run_steps(3);
+    }
 }
 
 #[test]
