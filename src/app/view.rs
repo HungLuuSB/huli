@@ -19,6 +19,7 @@ use crate::store::{
 use crate::theme::{self, bold, regular, t};
 use crate::tree;
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
+use crate::usage::{self, Part};
 use crate::web;
 use chrono::{Local, TimeZone};
 use eframe::egui::{
@@ -138,6 +139,8 @@ pub struct ViewState {
     /// The uses of tools whose result is shown.
     tools_open: HashSet<String>,
     summary_open: bool,
+    /// Whether the message box shows what fills the context.
+    pub usage: bool,
     /// The turn whose files were changed since then, and their names, while the user is asked
     /// whether undo or redo may replace them.
     pub replaces: Option<(usize, Vec<String>)>,
@@ -197,6 +200,7 @@ impl Default for ViewState {
             tools_open: HashSet::new(),
             summary_open: false,
             replaces: None,
+            usage: false,
             thumbs: HashMap::new(),
             loaded: Vec::new(),
             wanted: Vec::new(),
@@ -349,7 +353,7 @@ impl App {
             self.view.focus_input = true;
         } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some()) {
             self.view.focus_input = true;
-        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && self.view.page_of.take().is_none() && !self.cancel_edit() {
+        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && self.view.page_of.take().is_none() && !std::mem::take(&mut self.view.usage) && !self.cancel_edit() {
             self.stop();
         }
 
@@ -852,10 +856,11 @@ impl App {
         // Each value, with how full it is if it has an end.
         type Line = (&'static str, String, Option<f32>);
         let line = |name, value: String| -> Line { (name, value, None) };
-        let context = vec![
+        let mut context = vec![
             ("used", format!("{} of {}", count(used), count(s.ctx)), Some(used as f32 / s.ctx.max(1) as f32)),
             line("auto compact", percent(self.config.auto_compact)),
         ];
+        context.extend(s.cached.map(|(known, all)| line("from cache", format!("{}%", known * 100 / all))));
         let mut now = vec![line("questions", questions.to_string()), line("tokens written", count(written))];
         now.extend(last.map(|m| line("speed", format!("{:.1} tok/s", m.per_second))));
         let (mut model, mut memory) = (Vec::new(), Vec::new());
@@ -1152,7 +1157,10 @@ impl App {
         let share = (used * 100).div_ceil(ctx).min(100);
         let color = if share >= 70 { t().warning } else { t().muted };
         let label = format!("context {}{share}%", if about { "~" } else { "" });
-        ui.add(Label::new(RichText::new(label).size(t().small).color(color)).selectable(false));
+        let r = ui.add(Label::new(RichText::new(label).size(t().small).color(color)).selectable(false).sense(Sense::click()));
+        if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("see what fills it").clicked() {
+            self.view.usage = !self.view.usage;
+        }
     }
 
     fn stop_button(&mut self, ui: &mut Ui, kind: Kind) {
@@ -1298,7 +1306,10 @@ impl App {
             for (s, color) in parts {
                 job.append(&s, 0.0, egui::TextFormat::simple(regular(t.small), color));
             }
-            ui.add(Label::new(job).selectable(false).extend());
+            let r = ui.add(Label::new(job).selectable(false).extend().sense(Sense::click()));
+            if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("see what fills the context").clicked() {
+                self.view.usage = !self.view.usage;
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
                 let info = self.config.layout.info;
@@ -1497,6 +1508,85 @@ impl App {
         }
     }
 
+    /// What fills the context of the open chat, and how much of it the server still knew.
+    fn usage(&mut self, ui: &mut Ui) {
+        let asks = self.active.as_ref().is_some_and(|a| Some(&a.chat) == self.current.as_ref() && !a.questions.is_empty());
+        if !self.view.usage || asks {
+            return;
+        }
+        let t = t();
+        let ctx = self.snapshot.ctx;
+        let system = (self.config.system_prompt.chars().count() + self.config.remembered().chars().count()) as u64 / 4;
+        let (used, parts) = self.current_chat().map_or((0, [0; 7]), |c| (c.context().0, usage::parts(c, system)));
+        let ready = self.can_send() && self.can_compact();
+        let color = |part: Part| match part {
+            Part::Instructions => t.muted,
+            Part::Summary => t.fox,
+            Part::Questions => t.ink,
+            Part::Files => t.warning,
+            Part::Thinking => t.accent.lerp_to_gamma(t.bg, 0.5),
+            Part::Replies => t.accent,
+            Part::Results => t.added,
+        };
+        let (mut compact, mut close) = (false, false);
+        panel(t.raised, t.line, Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.horizontal(|ui| {
+                let title = match (used, ctx) {
+                    (0, _) => "context: known after the first reply".to_owned(),
+                    (_, 0) => format!("context: {}", count(used)),
+                    _ => format!("context: {} of {}, {}%", count(used), count(ctx), (used * 100).div_ceil(ctx).min(100)),
+                };
+                ui.add(Label::new(RichText::new(title).size(t.small).color(t.ink)).selectable(false));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = icon_button(Icon::Close, "close the context").show(ui).clicked();
+                    compact = button("compact now").kind(Kind::Small).enabled(ready).show(ui).clicked();
+                });
+            });
+            if used > 0 {
+                let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 8.0), Sense::hover());
+                ui.painter().rect_filled(bar, 2.0, t.line);
+                let mut x = bar.left();
+                for (part, n) in Part::ALL.into_iter().zip(parts) {
+                    let width = bar.width() * n as f32 / ctx.max(used) as f32;
+                    // A gap keeps parts next to each other apart.
+                    let r = Rect::from_min_max(pos2(x, bar.top()), pos2(x + (width - 1.0).max(width.min(1.0)), bar.bottom()));
+                    ui.painter().rect_filled(r, 0.0, color(part));
+                    x += width;
+                }
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(18.0, 4.0);
+                    let rows = Part::ALL.into_iter().zip(parts).filter(|(_, n)| *n > 0);
+                    let rows = rows.map(|(part, n)| (part.name(), n, color(part)));
+                    for (name, n, color) in rows.chain((ctx > used).then_some(("free", ctx - used, t.line))) {
+                        let mut job = egui::text::LayoutJob::default();
+                        for (text, color) in [("■ ", color), (name, t.muted), (&format!(" {}", count(n)), t.ink)] {
+                            job.append(text, 0.0, egui::TextFormat::simple(regular(t.small), color));
+                        }
+                        ui.add(Label::new(job).selectable(false).extend());
+                    }
+                });
+            }
+            if let Some((known, all)) = self.snapshot.cached {
+                let line = format!("last prompt: {}% from the cache, {} of {} tokens were new", known * 100 / all, count(all - known), count(all));
+                ui.add(Label::new(RichText::new(line).size(t.small).color(t.muted)).selectable(false))
+                    .on_hover_text("the server keeps what it has read. only new text takes time before a reply starts");
+            }
+            if used > 0 {
+                ui.add(Label::new(RichText::new("the server counts the sum. the parts are estimates").size(t.small).color(t.muted)).selectable(false));
+            }
+        });
+        ui.add_space(4.0);
+        if close || compact {
+            self.view.usage = false;
+            self.view.focus_input = true;
+        }
+        if compact {
+            self.compact(String::new());
+        }
+    }
+
     /// The message box. Its menus open above it, or below when it is not at the bottom.
     fn composer(&mut self, ui: &mut Ui, above: bool) {
         let t = t();
@@ -1531,6 +1621,7 @@ impl App {
         centered(ui, self.column(), |ui| {
             self.approval(ui);
             self.plan(ui);
+            self.usage(ui);
             if let Some(p) = &progress {
                 progress_line(ui, p);
             }

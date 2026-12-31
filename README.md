@@ -98,6 +98,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 - The levels of thinking that your model has, temperature and other sampling settings, and MTP
 - Shows the speed and how full the context is, and summarizes long chats by itself
+- A click on the context shows what fills it: instructions, questions, thinking, replies, files and the results of tools. It also says how much of the
+  last prompt the server still had in its cache
 - Starts and stops the server, switches the model, and frees the video memory
 - Skills in the [Agent Skills](https://agentskills.io) format
 
@@ -247,7 +249,7 @@ Stop ends the model's work, its helper, and every command it started.
 
 Huli warns when the folder has no git repository, or changes that are not committed. The output
 of a command shows while it runs, and a click on an edit shows what changed. The top bar shows how
-full the context is, with a button to compact it.
+full the context is, with a button to compact it. A click on the number shows what fills it.
 
 Huli runs `pi` only while it works on a question, with its own settings and without your
 extensions, so your own setup of `pi` stays as it is. An `AGENTS.md` or `CLAUDE.md` in the
@@ -299,6 +301,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/thinking low` | set the thinking to one of the levels of your model |
 | `/theme nord` | change the colors, with a list of all themes |
 | `/layout tiles` | change the layout, with a list of all presets |
+| `/context` | see what fills the context, and how much of the last prompt came from the cache |
 | `/compact` | summarize the older messages to make room. `/compact the code` says what matters most |
 | `/autocompact 80` | do that by itself at 50 to 90% of the context, or `off` |
 | `/add` | add files or pictures |

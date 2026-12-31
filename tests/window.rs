@@ -72,7 +72,8 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
         "/api/stats" if seen.reading.load(SeqCst) > 0 => json("200 OK", json!({"state": "reading", "ctx": 65536, "loading": false, "unloaded": false,
             "live_prompt_read": 30_000, "live_prompt": 40_000, "live_prefill_tok_s": 500.2, "live_tokens": 0})),
         "/api/stats" => json("200 OK", json!({"state": "idle", "model": seen.model.lock().unwrap().0, "ctx": 65536, "vram": [5e9, 6e9], "experts": [18, 82],
-            "loading": false, "unloaded": seen.unloads.load(SeqCst) > 0, "backend": "cuda", "device": "Test GPU"})),
+            "loading": false, "unloaded": seen.unloads.load(SeqCst) > 0, "backend": "cuda", "device": "Test GPU",
+            "recent": [{"cached_tokens": 0, "prompt_tokens": 7}, {"cached_tokens": 920, "prompt_tokens": 1000}]})),
         "/api/models" => json("200 OK", json!({"models": [{"id": "/m/Fox-1B-00001-of-00002.gguf", "bytes": 1u64 << 30, "loaded": true, "image": true}],
             "options": {"mtp": seen.mtp.load(SeqCst)}, "reasoning_effort": seen.model.lock().unwrap().1})),
         "/api/load" => {
@@ -2272,6 +2273,37 @@ fn notes_of_the_user_go_into_every_chat() {
     w.until("the notes on the disk", |_| std::fs::read_to_string(&config).unwrap().contains("a dog"));
     let saved = std::fs::read_to_string(&config).unwrap();
     assert!(saved.contains("Hanoi") && saved.contains("memory = false"), "{saved}");
+}
+
+#[test]
+fn the_parts_of_the_context_are_shown() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("usage", port, None);
+    w.see("start a session");
+    w.write("/context");
+    w.h.key_press(Key::Enter);
+    w.see("context: known after the first reply");
+    w.say("where is the den?");
+    w.see("it is in the den");
+    w.see("context: 1.5k of 65.5k, 3%");
+    w.see("last prompt: 92% from the cache, 80 of 1.0k tokens were new");
+    // The fake agent says 100 tokens for the first reply, and 5 of them were written.
+    w.see("instructions 91");
+    for part in ["questions", "thinking", "replies", "tool results", "free 64.0k"] {
+        w.see(&format!("■ {part}"));
+    }
+    assert!(!w.shows("■ files") && !w.shows("■ summary"));
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    w.click("compact now");
+    w.see("the messages above are summarized");
+    assert!(!w.shows("from the cache"), "it closes");
+    w.see("ctx ~321/65.5k");
+    w.h.get_by_label_contains("ctx ~321/65.5k").click();
+    w.see("■ summary");
+    w.h.key_press(Key::Escape);
+    w.until("it to close", |h| h.query_by_label_contains("■ summary").is_none());
+    w.click("info");
+    w.see("from cache: 92%");
 }
 
 #[test]

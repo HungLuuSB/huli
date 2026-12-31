@@ -24,6 +24,7 @@ enum Action {
     Retry,
     Undo(bool),
     Remember,
+    Context,
     Copy,
     Unload,
     Settings,
@@ -34,7 +35,7 @@ enum Action {
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 19] = [
+const ALL: [(&str, &str, Action); 20] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/thinking", "choose how long the model thinks", Action::Think),
@@ -43,6 +44,7 @@ const ALL: [(&str, &str, Action); 19] = [
     ("/theme", "choose the colors", Action::Themes),
     ("/layout", "choose where things are", Action::Layouts),
     ("/add", "add files or pictures", Action::Add),
+    ("/context", "see what fills the context, and how much came from the cache", Action::Context),
     ("/compact", "summarize the older messages, to make room", Action::Compact),
     ("/autocompact", "do that by itself when the context is this full", Action::AutoCompacts),
     ("/retry", "ask for the last reply again", Action::Retry),
@@ -306,6 +308,7 @@ impl App {
             Action::Layout(p) => self.set_layout(ctx, self.config.layout.with(p)),
             Action::Web => self.set_web(!self.config.web),
             Action::Compact => self.compact(String::new()),
+            Action::Context => self.view.usage = true,
             Action::AutoCompact(p) => {
                 let mut config = self.config.clone();
                 config.auto_compact = p;

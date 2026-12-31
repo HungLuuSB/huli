@@ -21,4 +21,5 @@ pub mod theme;
 pub mod tree;
 pub mod ui;
 pub mod undo;
+pub mod usage;
 pub mod web;

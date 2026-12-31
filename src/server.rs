@@ -53,6 +53,8 @@ pub struct Snapshot {
     pub reading_speed: u64,
     /// Tokens written so far, while writing.
     pub written: u64,
+    /// The tokens of the last prompt that the server still knew, and all of them.
+    pub cached: Option<(u64, u64)>,
 }
 
 impl Snapshot {
@@ -127,6 +129,10 @@ fn snapshot(port: u16, models: &mut Option<Model>) -> Snapshot {
             State::Generating => s["live_tokens"].as_u64().unwrap_or(0),
             _ => 0,
         },
+        cached: s["recent"].as_array().and_then(|r| r.last()).and_then(|r| {
+            let all = r["prompt_tokens"].as_u64().filter(|n| *n > 0)?;
+            Some((r["cached_tokens"].as_u64()?.min(all), all))
+        }),
     }
 }
 
