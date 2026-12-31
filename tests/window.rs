@@ -869,6 +869,80 @@ fn problems_of_the_agent_are_shown() {
 }
 
 #[test]
+fn own_commands_run_and_the_model_gets_what_is_shared() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("own-commands", port, None);
+    let log = |w: &Window| std::fs::read_to_string(w.dir.join("pi.log")).unwrap_or_default();
+    w.see("ready");
+    w.write("!cat src/den.rs; echo a red fox; exit 3");
+    w.see("runs in the project folder");
+    w.h.key_press(Key::Enter);
+    w.see("[exit code 3]");
+    w.see("fn den()");
+    w.see("context on");
+    assert_eq!(log(&w), "", "that is not for the agent");
+    w.write("!!echo a secret");
+    w.see("the model does not get the result");
+    w.h.key_press(Key::Enter);
+    w.see("context off");
+    w.say("where is it?");
+    w.see("it is in the den");
+    w.see("in context");
+    let sent = log(&w);
+    assert!(sent.contains("where is it?") && sent.contains("a red fox\\n[exit code 3]") && !sent.contains("secret"), "{sent}");
+    // Each result is sent once, and the other one only when it is switched on.
+    w.click("context off");
+    w.see("context on");
+    w.say("and now?");
+    let agent = w.dir.join("pi.log");
+    w.until("the question", |h| h.query_by_label("stop").is_none() && std::fs::read_to_string(&agent).unwrap().contains("and now?"));
+    let sent = log(&w);
+    assert!(sent.matches("[exit code 3]").count() == 1 && sent.matches("$ echo a secret\\na secret").count() == 1, "{sent}");
+    w.see("ready");
+    assert!(!w.shows("context on") && !w.shows("context off"));
+
+    // Stop ends it, and so does closing the window.
+    w.write("!echo started; sleep 62.1");
+    w.h.key_press(Key::Enter);
+    w.see("running");
+    w.see("started");
+    w.click("stop");
+    w.see("stopped");
+    w.see("ready");
+    w.write("!sleep 62.2");
+    w.h.key_press(Key::Enter);
+    w.see("running");
+    let dir = w.dir.clone();
+    drop(w);
+    let left = std::process::Command::new("pgrep").args(["-f", "sleep 62[.]"]).output().unwrap();
+    assert!(left.stdout.is_empty(), "{left:?}");
+    let saved = Window::saved_in(&dir);
+    let runs: Vec<_> = saved[0]["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user" && m["tools"].is_array()).collect();
+    assert_eq!(runs.len(), 4);
+    assert!(runs.iter().all(|m| m["tools"][0]["done"] == true) && runs[3]["tools"][0]["output"] == "stopped", "{runs:#?}");
+}
+
+#[test]
+fn own_commands_need_no_server_and_only_work_in_code_mode() {
+    let mut w = Window::project("own-offline", 1, None);
+    w.see("server off");
+    w.write("!echo a fox");
+    w.click("send");
+    w.see("context on");
+    w.click("context on");
+    w.see("context off");
+    let dir = w.dir.clone();
+    w.until("the choice on the disk", |_| Window::saved_in(&dir).first().is_some_and(|c| c["messages"][0]["tools"][0]["share"].is_null()));
+
+    let (port, seen) = fake_server();
+    let mut w = Window::open("own-chat", port, "none");
+    w.click("chat");
+    w.say("!echo a fox");
+    w.see("echo: !echo a fox");
+    assert_eq!(seen.chats.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn files_of_the_project_can_be_mentioned() {
     let (port, _) = fake_server();
     let mut w = Window::project("session-files", port, None);

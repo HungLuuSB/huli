@@ -103,6 +103,12 @@ pub struct Tool {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub denied: bool,
     pub done: bool,
+    /// For a command of the user: the model gets the result with the next message.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub share: bool,
+    /// The model has got it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub given: bool,
 }
 
 /// A conversation: a chat, or a session of the agent when it has a folder.

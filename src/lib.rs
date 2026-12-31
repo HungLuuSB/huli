@@ -12,6 +12,7 @@ pub mod plan;
 pub mod process;
 pub mod rules;
 pub mod server;
+pub mod shell;
 pub mod skills;
 pub mod store;
 pub mod theme;

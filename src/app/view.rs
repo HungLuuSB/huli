@@ -9,6 +9,7 @@ use crate::git::Git;
 use crate::markdown::{self, Block};
 use crate::process;
 use crate::server::State;
+use crate::shell::RUN;
 use crate::store::{
     self, Access, Chat, Chats, Config, Corners, Info, Input, Message, Messages, Panels, Preset, Role, SERVER, Sampling, Status, Thinking, Tool, Width,
 };
@@ -441,7 +442,7 @@ impl App {
             let (r, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
             response.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, &title));
             let color = if on || response.hovered() { t.ink } else { t.muted };
-            let title = if self.is_active(&id) { format!("… {title}") } else { title };
+            let title = if self.is_active(&id) || self.is_running(&id) { format!("… {title}") } else { title };
             let galley = elided(ui, &title, regular(t.small), color, width - 20.0);
             if on {
                 ui.painter().rect_filled(r, t.radius * 0.6, t.surface);
@@ -491,7 +492,7 @@ impl App {
         let used = chat.map_or(0, |c| c.context().0);
         let last = messages.iter().rev().find(|m| m.role == Role::Assistant && m.tokens > 0).cloned();
         let written: u64 = messages.iter().map(|m| m.tokens).sum();
-        let questions = messages.iter().filter(|m| m.role == Role::User).count();
+        let questions = messages.iter().filter(|m| m.role == Role::User && m.tools.is_empty()).count();
         let files: Vec<String> = messages.iter().flat_map(|m| &m.files).map(|f| f.name.clone()).collect();
         let width = INFO - 32.0;
         let section = |ui: &mut Ui, name: &str| {
@@ -665,7 +666,7 @@ impl App {
             ui.painter().rect_filled(row, t.radius * 0.6, t.surface);
         }
         let confirm = self.view.confirm.as_deref() == Some(id);
-        let state = match (self.is_active(id), self.is_waiting(id)) {
+        let state = match (self.is_active(id) || self.is_running(id), self.is_waiting(id)) {
             _ if self.is_asking(id) => "asks",
             (true, _) => "…",
             (_, true) => "waiting",
@@ -881,6 +882,7 @@ impl App {
         }
         let state = match s.state {
             _ if self.active.as_ref().is_some_and(|a| !a.questions.is_empty()) => "waits for your answer",
+            _ if self.current.as_deref().is_some_and(|id| self.is_running(id)) => "running",
             State::Unknown => "connecting",
             State::Offline if self.server.is_some() => "server starting",
             State::Offline => "server off",
@@ -961,10 +963,12 @@ impl App {
             .and_then(|a| self.chats.iter().find(|c| c.id == a.chat))
             .map(|c| c.title.clone());
         let since = self.active.as_ref().filter(|a| active && a.questions.is_empty() && !a.stopping).map(|a| a.sent);
+        let running = self.shells.get(&id).map(|s| s.started);
         let can_retry = self.can_retry();
         let can_edit = self.can_edit();
         let mut edit = false;
         let mut retry = false;
+        let mut share = None;
         let follow = std::mem::take(&mut self.view.follow);
         let shape = self.config.layout.messages;
         let column = self.column();
@@ -997,6 +1001,16 @@ impl App {
                     }
                     let live = active && last;
                     let r = ui.push_id(i, |ui| match m.role {
+                        // A command that the user ran.
+                        Role::User if !m.tools.is_empty() => {
+                            ui.spacing_mut().item_spacing.y = 6.0;
+                            for tool in &m.tools {
+                                tool_card(ui, tool, folder, running, &mut view.tools_open);
+                                if !tool.given && !view.tools_open.contains(&tool.id) && share_switch(ui, tool).clicked() {
+                                    share = Some(i);
+                                }
+                            }
+                        }
                         Role::User => {
                             let can_edit = can_edit && question == Some(i);
                             edit |= user_message(ui, m, shape, can_edit, &mut view.thumbs, &mut view.wanted);
@@ -1030,6 +1044,9 @@ impl App {
                 }
             });
         });
+        if let Some(i) = share {
+            self.share(i);
+        }
         if retry {
             self.retry();
         } else if edit {
@@ -1042,6 +1059,7 @@ impl App {
         let t = t();
         let busy = self.is_busy();
         let online = self.snapshot.online();
+        let own = self.own_command().map(|(_, share)| share);
         let limit = ui.ctx().content_rect().height() * 0.4;
         let mut send = false;
         let key = Id::unique("message");
@@ -1058,7 +1076,7 @@ impl App {
         let hint = match self.view.mode {
             Mode::Chat => "message, or / for commands",
             Mode::Code if self.plan_open() => "write to change the plan",
-            Mode::Code => "ask about the project, @ for a file, / for commands",
+            Mode::Code => "ask about the project, @ file, / command, ! terminal",
         };
         let mut run = self.command_keys(ui, commands.len(), focused);
         centered(ui, self.column(), |ui| {
@@ -1138,13 +1156,16 @@ impl App {
                         } else {
                             let empty = self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty())
                                 && self.attached.get(&self.current).is_none_or(Vec::is_empty);
-                            let b = icon_button(Icon::Send, "send").kind(Kind::Primary).enabled(self.can_send() && !empty);
+                            let b = icon_button(Icon::Send, "send").kind(Kind::Primary).enabled(if own.is_some() { self.project().is_some() } else { self.can_send() && !empty });
                             send |= b.show(ui).clicked();
                         }
                         ui.add_space(6.0);
                         let hint = match (online, self.active.is_some() && !busy) {
                             _ if self.adding > 0 => "reading the file…",
                             _ if self.editing.is_some() => "editing: send replaces the last reply, esc cancels",
+                            _ if own.is_some() && self.project().is_none() => "choose a folder first",
+                            _ if own == Some(true) => "runs in the project folder",
+                            _ if own.is_some() => "runs in the project folder, and the model does not get the result",
                             (false, _) => "start the server to send",
                             _ if self.view.mode == Mode::Code && self.project().is_none() => "choose a folder first",
                             (_, true) => "another reply is being written, this one will wait",
@@ -2492,7 +2513,7 @@ fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
             let language = Path::new(path).extension().map(|e| e.to_string_lossy().into_owned());
             (path.to_owned(), language.unwrap_or_default())
         }
-        "bash" => (get("command").to_owned(), String::new()),
+        "bash" | RUN => (get("command").to_owned(), String::new()),
         HELPER => (get("task").to_owned(), String::new()),
         web::SEARCH => (get("query").to_owned(), String::new()),
         web::READ => (get("url").to_owned(), String::new()),
@@ -2522,16 +2543,17 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     let t = t();
     let (what, language) = describe(tool, folder);
     let name = name_of(tool);
-    let open = shown.contains(&tool.id);
+    // What the user ran shows by itself, and closes with a click.
+    let open = shown.contains(&tool.id) != (tool.name == RUN);
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, format!("{name} {what}")));
+    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, format!("{name} {what}{}", if tool.given { ", in context" } else { "" })));
     let p = ui.painter();
     if response.hovered() || open {
         p.rect_filled(r, t.radius * 0.6, t.surface);
     }
     let icon = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), vec2(11.0, 11.0));
     (if open { Icon::Down } else { Icon::Right }).paint(p, icon, t.muted);
-    let ran = since.filter(|_| !tool.done && (tool.name == "bash" || tool.name == HELPER)).map_or(0, |s| s.elapsed().as_secs());
+    let ran = since.filter(|_| !tool.done && matches!(tool.name.as_str(), "bash" | RUN | HELPER)).map_or(0, |s| s.elapsed().as_secs());
     if ran > 0 {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -2550,6 +2572,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
             n => (format!("{n} lines"), t.muted),
         },
     };
+    let note = if tool.given { format!("in context · {note}") } else { note };
     let put = |text: &str, font, color, x: f32, room: f32| {
         let galley = elided(ui, text, font, color, room);
         let width = galley.size().x;
@@ -2583,6 +2606,15 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
         }
         _ => {}
     }
+}
+
+/// Whether the model gets the result of the user's own command.
+fn share_switch(ui: &mut Ui, tool: &Tool) -> egui::Response {
+    let (label, kind, about) = match tool.share {
+        true => ("context on", Kind::On, "The model gets this result with your next message."),
+        false => ("context off", Kind::Quiet, "The model does not get this result. Click to add it to your next message."),
+    };
+    button(label).kind(kind).show(ui).on_hover_text(about)
 }
 
 /// The line between the messages that are summarized and those that are still sent.

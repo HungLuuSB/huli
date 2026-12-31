@@ -180,6 +180,11 @@ Huli only stops a server it started itself, and does so when it closes.
 Choose a folder, or start with `huli <folder>`. Each session belongs to one folder.
 Type `@` to name one of its files.
 
+Type `!` and a command to run it yourself, such as `!cargo test`. It runs in the project folder with all of your
+rights and without asking, also when the model server is off. The output shows while it runs, and stop ends it. The model gets the result with
+your next message, so you can go on with "fix this". Switch "context on" below a result to off to keep it from the model, or start with
+`!!`. A program that needs a terminal does not work there, such as `vim`, or `sudo` when it asks for the password.
+
 The model reads the project freely. The access menu next to the message box sets the rest:
 
 | Access | What the model may do |
@@ -267,6 +272,8 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/copy` | copy the last reply |
 | `/unload` | free the video memory |
 | `/settings` | open the settings |
+| `!cargo test` | in Code mode: run a command in the project, and give the result to the model with your next message |
+| `!!cargo test` | the same, but keep the result from the model |
 | `/<skill> question` | ask with the instructions of a skill |
 
 Tab and Shift+Tab move through the list, Enter picks, Esc closes it.

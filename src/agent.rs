@@ -646,11 +646,11 @@ fn output(result: &Value, end: bool) -> (String, usize) {
 }
 
 /// Keeps the start of a long text, or its end.
-fn cut(s: String, end: bool) -> String {
+pub fn cut(s: String, end: bool) -> String {
     cut_to(s, LONGEST_OUTPUT, end)
 }
 
-fn cut_to(mut s: String, longest: usize, end: bool) -> String {
+pub fn cut_to(mut s: String, longest: usize, end: bool) -> String {
     if s.len() > longest {
         if end {
             s = "…\n".to_owned() + &s[s.ceil_char_boundary(s.len() - longest)..];

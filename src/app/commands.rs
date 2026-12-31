@@ -113,6 +113,9 @@ impl App {
         if self.view.dismissed.as_ref() == Some(draft) {
             return Vec::new();
         }
+        if self.own_command().is_some() {
+            return Vec::new();
+        }
         if !draft.starts_with('/') {
             return self.mentions(draft);
         }

@@ -10,6 +10,7 @@ use crate::plan::{self, Plan};
 use crate::process;
 use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
+use crate::shell::{self, Shell};
 use crate::skills::Skill;
 use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Paths, Role, Sampling, Thinking, Tool, expand, title};
 use crate::theme;
@@ -49,6 +50,8 @@ pub enum Event {
     ChatsLoaded(Vec<Chat>),
     Skills(Vec<Skill>),
     Problem(String),
+    /// What a command of the user puts out: its chat, its number there, and the output.
+    Shell(String, String, shell::Output),
 }
 
 /// The chat a draft belongs to. `None` is the new chat, and an empty id the new session.
@@ -67,6 +70,7 @@ impl Events {
         let soon = matches!(
             e,
             Event::Chat(_, Update::Text(_) | Update::Thinking(_))
+                | Event::Shell(_, _, shell::Output { failed: None, .. })
                 | Event::Agent(_, agent::Update::Text(_) | agent::Update::Thinking(_) | agent::Update::Output(..))
         );
         if self.tx.send(e).is_ok() {
@@ -186,6 +190,8 @@ pub struct App {
 
     // Dropped in this order: end the reply, then the server, then finish writing.
     active: Option<Active>,
+    /// Commands of the user that run, by session.
+    shells: HashMap<String, Shell>,
     server: Option<process::Server>,
     disk: Disk,
 
@@ -243,6 +249,7 @@ impl App {
             config,
             snapshot: Snapshot::default(),
             active: None,
+            shells: HashMap::new(),
             server: None,
             stopping: false,
             unloading: false,
@@ -334,6 +341,7 @@ impl App {
                         self.folder = self.chats.iter().find_map(|c| c.folder.clone());
                     }
                 }
+                Event::Shell(chat, tool, output) => self.ran(&chat, &tool, output),
                 Event::Skills(s) => self.skills = s,
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
@@ -413,9 +421,14 @@ impl App {
         self.active.as_ref().is_some_and(|a| a.chat == id && a.summary.is_some())
     }
 
-    /// Whether the open chat is being answered or waits for that.
+    /// Whether a command of the user runs in this session.
+    fn is_running(&self, id: &str) -> bool {
+        self.shells.contains_key(id)
+    }
+
+    /// Whether the open chat is being answered or waits for that, or runs a command.
     fn is_busy(&self) -> bool {
-        self.current.as_deref().is_some_and(|id| self.is_active(id) || self.is_waiting(id))
+        self.current.as_deref().is_some_and(|id| self.is_active(id) || self.is_waiting(id) || self.is_running(id))
     }
 
     fn mode(&self) -> Mode {
@@ -509,8 +522,79 @@ impl App {
         ready && self.snapshot.online() && !self.is_busy() && !self.reloading && self.adding == 0
     }
 
+    /// The command that the draft is, when it starts with "!", and whether the model gets its
+    /// result. With "!!" it does not.
+    fn own_command(&self) -> Option<(&str, bool)> {
+        let text = self.drafts.get(&self.current).filter(|_| self.mode() == Mode::Code)?.trim().strip_prefix('!')?;
+        let command = text.strip_prefix('!').unwrap_or(text).trim();
+        (!command.is_empty()).then_some((command, !text.starts_with('!')))
+    }
+
+    /// Runs the user's own command in the project. That needs neither the model nor its server.
+    fn run_command(&mut self) {
+        let Some((command, share)) = self.own_command().map(|(c, share)| (c.to_owned(), share)) else { return };
+        let Some(folder) = self.project().cloned().filter(|_| !self.is_busy()) else { return };
+        self.drafts.remove(&self.current);
+        let id = match self.current_chat() {
+            Some(c) => c.id.clone(),
+            None => {
+                let mut c = Chat::new(&format!("!{command}"));
+                c.folder = Some(folder.clone());
+                let id = c.id.clone();
+                self.chats.insert(0, c);
+                if let Some(files) = self.attached.remove(&self.current) {
+                    self.attached.insert(Some(id.clone()), files);
+                }
+                self.current = Some(id.clone());
+                id
+            }
+        };
+        let Some(chat) = self.chat_mut(&id) else { return };
+        let tool = format!("{}-{}", shell::RUN, chat.messages.len());
+        let mut message = Message::new(Role::User, format!("!{command}"));
+        let args = serde_json::json!({"command": command});
+        message.tools.push(Tool { id: tool.clone(), name: shell::RUN.into(), args, share, ..Default::default() });
+        chat.messages.push(message);
+        let (events, chat) = (self.events.clone(), id.clone());
+        let shell = Shell::start(command, &folder, move |o| events.send(Event::Shell(chat.clone(), tool.clone(), o)));
+        self.shells.insert(id, shell);
+        self.view.follow = true;
+        self.view.focus_input = true;
+    }
+
+    /// Lets the model have the result of this command of the open session, or not.
+    fn share(&mut self, message: usize) {
+        let Some(id) = self.current.clone() else { return };
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
+        let Some(m) = chat.messages.get_mut(message) else { return };
+        m.tools.iter_mut().filter(|t| !t.given).for_each(|t| t.share = !t.share);
+        self.view.focus_input = true;
+        if !self.shells.contains_key(&id) {
+            self.disk.save(chat);
+        }
+    }
+
+    /// What a command of the user has put out so far. It is saved when it has ended.
+    fn ran(&mut self, id: &str, tool: &str, o: shell::Output) {
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
+        let title = chat.title.clone();
+        let Some(t) = chat.messages.iter_mut().rev().flat_map(|m| &mut m.tools).find(|t| t.id == tool) else { return };
+        (t.output, t.lines) = (o.text, o.lines);
+        let Some(failed) = o.failed else { return };
+        (t.done, t.failed) = (true, failed);
+        let shell = self.shells.remove(id);
+        self.touch(id);
+        self.check_git();
+        if !self.focused && self.config.notify && shell.is_some_and(|s| !s.stopping && s.started.elapsed() >= LONG) {
+            announce(if failed { "the command failed" } else { "the command is done" }, title);
+        }
+    }
+
     /// Sends the draft of the open chat, or queues it behind the current reply.
     fn send(&mut self) {
+        if self.own_command().is_some() {
+            return self.run_command();
+        }
         let text = self.drafts.get(&self.current).map(|d| d.trim().to_owned()).unwrap_or_default();
         let attached = self.attached.get(&self.current).cloned().unwrap_or_default();
         if text.is_empty() && attached.is_empty() || !self.can_send() {
@@ -767,8 +851,9 @@ impl App {
             Some(wish) => Task::Compact(wish),
             None => {
                 let m = chat.messages.last().cloned().unwrap_or_default();
+                let ran = shell::results(&mut chat.messages);
                 chat.messages.push(Message::new(Role::Assistant, String::new()));
-                Task::Ask { text: if m.prompt.is_empty() { m.text } else { m.prompt }, files: m.files }
+                Task::Ask { text: if m.prompt.is_empty() { m.text } else { m.prompt } + &ran, files: m.files }
             }
         };
         let job = self.job(folder, self.paths.session(&w.chat), task);
@@ -1381,6 +1466,9 @@ impl App {
     fn stop(&mut self) {
         let Some(id) = self.current.clone() else { return };
         self.view.focus_input = true;
+        if let Some(shell) = self.shells.get_mut(&id) {
+            return shell.stop();
+        }
         if let Some(a) = &mut self.active
             && a.chat == id
             && let Work::Agent(agent) = &a.work
@@ -1446,6 +1534,7 @@ impl App {
         self.waiting.retain(|w| w.chat != id);
         self.allowed.remove(id);
         self.failed.remove(id);
+        self.shells.remove(id);
         let draft = Some(id.to_owned());
         let mut files = self.attached.remove(&draft).unwrap_or_default();
         if let Some(i) = self.chats.iter().position(|c| c.id == id) {
@@ -1629,6 +1718,14 @@ impl Drop for App {
     /// Keeps what was written so far when the window closes.
     fn drop(&mut self) {
         self.waiting.clear();
+        let shells = std::mem::take(&mut self.shells);
+        for (id, shell) in shells {
+            shell.end();
+            if let Some(m) = self.chat_mut(&id).and_then(|c| c.messages.last_mut()) {
+                end_tools(m);
+            }
+            self.touch(&id);
+        }
         if let Some(a) = self.active.take_if(|a| a.summary.is_some()) {
             drop(a);
         }
