@@ -67,7 +67,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 - Replies appear as they are written, and you can stop, retry, copy, or edit your last question
 - Markdown, tables, and code blocks with highlighting and a copy button
-- Add pictures, videos, text files and PDFs, or paste a picture
+- Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
 - Web search, off until you switch it on, with [Exa](https://exa.ai) or your own [SearXNG](https://docs.searxng.org)
 
 **Code**

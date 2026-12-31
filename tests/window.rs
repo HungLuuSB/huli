@@ -1611,7 +1611,8 @@ fn parameters_theme_and_mtp_can_be_set() {
     w.see("ready");
     w.click("settings");
     w.click("server settings");
-    w.see("text, pictures, video");
+    w.see("text, pictures");
+    w.see("some models also video");
     w.h.get_by_label("mtp").scroll_to_me();
     w.h.run_steps(4);
     w.click("2");

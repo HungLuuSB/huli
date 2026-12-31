@@ -1733,9 +1733,10 @@ fn option(ui: &mut Ui, name: &str, about: &str, color: Color32, on: bool) -> boo
     response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
-/// What the model reads. The server ignores sound without saying so, so it is not offered.
+/// What the model reads. The server only says whether it reads pictures: some of these models
+/// read videos too, others refuse them. It ignores sound without saying so.
 fn inputs(images: bool) -> &'static str {
-    if images { "text, pictures, video" } else { "text" }
+    if images { "text, pictures" } else { "text" }
 }
 
 /// A row of the settings: a name and its control.
@@ -2072,6 +2073,9 @@ impl App {
         }
         setting(ui, "reads", &mut |ui| {
             text(ui, inputs(s.images), t.small, t.ink);
+            if s.images {
+                text(ui, "some models also video", t.small, t.muted);
+            }
         });
         let Some(now) = s.mtp.filter(|_| !s.model_id.is_empty()) else { return };
         setting(ui, "mtp", &mut |ui| {
