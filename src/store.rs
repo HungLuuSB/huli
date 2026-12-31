@@ -1,0 +1,359 @@
+//! Saved chats and settings. One thread does all disk work.
+
+use crate::app::{Event, Events};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    User,
+    Assistant,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Message {
+    pub role: Role,
+    pub text: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub thinking: String,
+    pub think_ms: u64,
+    /// Unix time in seconds.
+    pub at: i64,
+    pub tokens: u64,
+    pub per_second: f32,
+    /// Time from sending to the first token.
+    pub ttft_ms: u64,
+    /// Context taken by the conversation up to and including this reply.
+    pub context: u64,
+    pub stopped: bool,
+    pub cut: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Default for Message {
+    fn default() -> Self {
+        Self::new(Role::User, String::new())
+    }
+}
+
+impl Message {
+    pub fn new(role: Role, text: String) -> Self {
+        Self {
+            role,
+            text,
+            thinking: String::new(),
+            think_ms: 0,
+            at: chrono::Local::now().timestamp(),
+            tokens: 0,
+            per_second: 0.0,
+            ttft_ms: 0,
+            context: 0,
+            stopped: false,
+            cut: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Chat {
+    pub id: String,
+    pub title: String,
+    pub updated: i64,
+    pub messages: Vec<Message>,
+}
+
+impl Chat {
+    pub fn new(first: &str) -> Self {
+        let now = chrono::Local::now();
+        Self {
+            id: format!("{}-{:09}", now.format("%Y%m%d-%H%M%S"), now.timestamp_subsec_nanos()),
+            title: title(first),
+            updated: now.timestamp(),
+            messages: Vec::new(),
+        }
+    }
+}
+
+/// A chat's first title: the start of its first message.
+pub fn title(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("new chat");
+    let mut t: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 {
+        t.push('…');
+    }
+    t
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Port of the model server on this computer.
+    pub port: u16,
+    /// Program that starts the model server.
+    pub server_command: String,
+    pub system_prompt: String,
+    pub temperature: f32,
+    pub think: bool,
+    /// Thinking tokens at most. 0 leaves the server's own limit.
+    pub thinking_budget: u32,
+    pub layout: Layout,
+}
+
+/// How the window is arranged.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub sidebar: Sidebar,
+    pub messages: Messages,
+    pub width: Width,
+    pub status: Status,
+    /// Size of everything, in percent.
+    pub size: u32,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            sidebar: Sidebar::Left,
+            messages: Messages::Plain,
+            width: Width::Normal,
+            status: Status::Short,
+            size: 100,
+        }
+    }
+}
+
+macro_rules! choice {
+    ($name:ident: $($option:ident),+) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum $name { $($option),+ }
+
+        impl $name {
+            pub const ALL: &[Self] = &[$(Self::$option),+];
+        }
+    };
+}
+
+choice!(Sidebar: Left, Right, Hidden);
+choice!(Messages: Plain, Boxes);
+choice!(Width: Narrow, Normal, Wide);
+choice!(Status: Short, Full, Hidden);
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            port: 8080,
+            server_command: "~/.local/bin/qwenrs".into(),
+            system_prompt: "You are Huli, a helpful assistant. Answer clearly and to the point.".into(),
+            temperature: 0.7,
+            think: false,
+            thinking_budget: 0,
+            layout: Layout::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Paths {
+    pub config: PathBuf,
+    pub data: PathBuf,
+}
+
+impl Paths {
+    /// `~/.config/huli` and `~/.local/share/huli`, or where the XDG variables point.
+    pub fn from_env() -> Self {
+        let dir = |var: &str, fallback: &str| {
+            std::env::var_os(var)
+                .map(PathBuf::from)
+                .filter(|p| p.is_absolute())
+                .unwrap_or_else(|| expand(fallback))
+                .join("huli")
+        };
+        Self { config: dir("XDG_CONFIG_HOME", "~/.config"), data: dir("XDG_DATA_HOME", "~/.local/share") }
+    }
+
+    pub fn theme(&self) -> PathBuf {
+        self.config.join("theme.toml")
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.config.join("config.toml")
+    }
+
+    fn chats(&self) -> PathBuf {
+        self.data.join("chats")
+    }
+}
+
+/// Replaces a leading `~/` with the home folder.
+pub fn expand(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// Reads the settings. A broken file gives the defaults and a message.
+pub fn load_config(paths: &Paths) -> (Config, Option<String>) {
+    match fs::read_to_string(paths.settings()) {
+        Ok(text) => match toml::from_str(&text) {
+            Ok(c) => (c, None),
+            Err(e) => (Config::default(), Some(format!("config.toml: {}", e.message()))),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (Config::default(), None),
+        Err(e) => (Config::default(), Some(format!("config.toml: {e}"))),
+    }
+}
+
+enum Job {
+    Save(Box<Chat>),
+    Delete(String),
+    Config(Box<Config>),
+}
+
+pub struct Disk {
+    jobs: Option<Sender<Job>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Disk {
+    /// Starts the thread, which first sends all saved chats.
+    pub fn start(paths: Paths, events: Events) -> Self {
+        let (tx, rx) = channel::<Job>();
+        let thread = std::thread::spawn(move || {
+            let (chats, problems) = load_chats(&paths.chats());
+            events.send(Event::ChatsLoaded(chats));
+            if let Some(p) = problems {
+                events.send(Event::Problem(p));
+            }
+            for job in rx {
+                let result = match &job {
+                    Job::Save(c) => serde_json::to_vec_pretty(c)
+                        .map_err(io::Error::other)
+                        .and_then(|b| write(&paths.chats().join(format!("{}.json", c.id)), &b)),
+                    Job::Delete(id) => match fs::remove_file(paths.chats().join(format!("{id}.json"))) {
+                        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                        _ => Ok(()),
+                    },
+                    Job::Config(c) => toml::to_string_pretty(c)
+                        .map_err(io::Error::other)
+                        .and_then(|s| write(&paths.settings(), s.as_bytes())),
+                };
+                if let Err(e) = result {
+                    let what = match job {
+                        Job::Save(_) => "save the chat",
+                        Job::Delete(_) => "delete the chat",
+                        Job::Config(_) => "save the settings",
+                    };
+                    events.send(Event::Problem(format!("cannot {what}: {e}")));
+                }
+            }
+        });
+        Self { jobs: Some(tx), thread: Some(thread) }
+    }
+
+    fn send(&self, job: Job) {
+        if let Some(tx) = &self.jobs {
+            let _ = tx.send(job);
+        }
+    }
+
+    pub fn save(&self, chat: &Chat) {
+        self.send(Job::Save(Box::new(chat.clone())));
+    }
+
+    pub fn delete(&self, id: &str) {
+        self.send(Job::Delete(id.to_owned()));
+    }
+
+    pub fn save_config(&self, config: &Config) {
+        self.send(Job::Config(Box::new(config.clone())));
+    }
+}
+
+impl Drop for Disk {
+    /// Waits until everything is written.
+    fn drop(&mut self) {
+        self.jobs.take();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Writes a private file, replacing the old one only once the new one is complete.
+fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let dir = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let tmp = path.with_extension("tmp");
+    let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(tmp, path)
+}
+
+fn load_chats(dir: &Path) -> (Vec<Chat>, Option<String>) {
+    let mut chats: Vec<Chat> = Vec::new();
+    let mut broken = Vec::new();
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let chat = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Chat>(&b).ok());
+        match chat {
+            // The id names the file, so it has to match it.
+            Some(c) if path.file_stem().is_some_and(|s| s == c.id.as_str()) => chats.push(c),
+            _ => broken.push(entry.file_name().to_string_lossy().into_owned()),
+        }
+    }
+    chats.sort_by_key(|c| std::cmp::Reverse(c.updated));
+    let problem = (!broken.is_empty())
+        .then(|| format!("{} saved chat(s) cannot be read and were left alone: {}", broken.len(), broken.join(", ")));
+    (chats, problem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_a_round_trip_and_missing_keys() {
+        let mut c = Config::default();
+        c.layout.sidebar = Sidebar::Right;
+        assert_eq!(toml::from_str::<Config>(&toml::to_string_pretty(&c).unwrap()).unwrap(), c);
+        let c: Config = toml::from_str("port = 9\n[layout]\nwidth = \"wide\"").unwrap();
+        assert_eq!((c.port, c.layout.width, c.layout.status), (9, Width::Wide, Status::Short));
+    }
+
+    #[test]
+    fn titles_come_from_the_first_line() {
+        assert_eq!(title("\n  hello fox \nmore"), "hello fox");
+        assert_eq!(title(&"x".repeat(70)).chars().count(), 61);
+        assert_eq!(title("  "), "new chat");
+    }
+
+    #[test]
+    fn chats_survive_a_round_trip_and_broken_files_stay() {
+        let dir = std::env::temp_dir().join(format!("huli-store-{}", std::process::id()));
+        let mut c = Chat::new("hi");
+        c.messages.push(Message::new(Role::User, "hi".into()));
+        write(&dir.join(format!("{}.json", c.id)), &serde_json::to_vec(&c).unwrap()).unwrap();
+        write(&dir.join("bad.json"), b"{").unwrap();
+        let (chats, problem) = load_chats(&dir);
+        assert_eq!(chats, [c]);
+        assert!(problem.unwrap().contains("bad.json"));
+        assert!(dir.join("bad.json").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

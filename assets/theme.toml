@@ -1,0 +1,35 @@
+# Every color, size and font of Huli's window.
+# To change something, put the same keys in ~/.config/huli/theme.toml and restart.
+# Only the keys you list there are replaced. Example: accent = "#7fd18b"
+
+# Values from RustingStrata's page, dark mode, purple tint.
+bg = "#0b0d0c"
+surface = "#121514"
+raised = "#101312"
+ink = "#d6dbd4"
+muted = "#808b83"
+line = "#232b27"
+
+# The accent: send button, ">" prompts, headings and key numbers.
+accent = "#b79cf5"
+accent_ink = "#120a24"
+
+error = "#f08a80"
+added = "#7fd18b"
+fox = "#7fd18b"
+
+# Code blocks. Comments use the muted color.
+code_keyword = "#8fb4e3"
+code_string = "#9ccf9a"
+code_number = "#d9b36c"
+code_function = "#7fc8c2"
+
+font = "JetBrainsMono Nerd Font"
+text = 13.0
+small = 12.0
+label = 11.0
+line_height = 1.55
+
+sidebar = 220.0
+column = 780.0
+empty = 620.0

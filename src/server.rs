@@ -1,0 +1,400 @@
+//! Talks to the model server: status polling and streaming chat requests.
+//! Each runs on its own thread and reports through [`Events`].
+
+use crate::app::{Event, Events};
+use crate::http::{Closer, Conn};
+use crate::store::{Message, Role};
+use serde_json::{Value, json};
+use std::io::BufRead;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Unknown,
+    Offline,
+    Unloaded,
+    Loading,
+    Reading,
+    Generating,
+    Idle,
+}
+
+/// What the window shows about the server. Values are rounded, so that equal
+/// snapshots mean there is nothing to redraw.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub state: State,
+    pub ctx: u64,
+    /// Used and total, in tenths of a GB.
+    pub vram: Option<(u64, u64)>,
+    pub experts_pct: Option<u64>,
+    pub device: String,
+    pub model: String,
+    pub model_size: u64,
+    pub last_error: Option<String>,
+    /// Prompt tokens read so far and in total, while reading.
+    pub reading: (u64, u64),
+}
+
+impl Snapshot {
+    pub fn online(&self) -> bool {
+        !matches!(self.state, State::Offline | State::Unknown)
+    }
+}
+
+fn get(port: u16, path: &str) -> Option<Value> {
+    let conn = Conn::open(port, Some(Duration::from_secs(5))).ok()?;
+    let r = conn.send("GET", path, None).ok()?;
+    if r.status != 200 {
+        return None;
+    }
+    serde_json::from_str(&r.text().ok()?).ok()
+}
+
+fn tenths(bytes: &Value) -> u64 {
+    (bytes.as_f64().unwrap_or(0.0) / 1024f64.powi(3) * 10.0).round() as u64
+}
+
+fn snapshot(port: u16, models: &mut Option<(String, u64)>) -> Snapshot {
+    let Some(s) = get(port, "/api/stats") else {
+        *models = None;
+        return Snapshot { state: State::Offline, ..Default::default() };
+    };
+    if models.is_none() {
+        *models = get(port, "/api/models").and_then(|m| model_name(&m));
+    }
+    let state = match s["state"].as_str() {
+        _ if s["loading"] == true => State::Loading,
+        _ if s["unloaded"] == true => State::Unloaded,
+        Some("loading") => State::Loading,
+        Some("reading") => State::Reading,
+        Some("generating") => State::Generating,
+        _ => State::Idle,
+    };
+    let experts = (s["experts"][0].as_u64(), s["experts"][1].as_u64());
+    let device = [s["backend"].as_str(), s["device"].as_str()];
+    let (model, model_size) =
+        models.clone().unwrap_or_else(|| (s["model"].as_str().unwrap_or("").to_owned(), 0));
+    Snapshot {
+        state,
+        ctx: s["ctx"].as_u64().unwrap_or(0),
+        vram: s["vram"].is_array().then(|| (tenths(&s["vram"][0]), tenths(&s["vram"][1]))),
+        experts_pct: match experts {
+            (Some(hit), Some(miss)) if hit + miss > 0 => Some((100 * hit + (hit + miss) / 2) / (hit + miss)),
+            _ => None,
+        },
+        device: device.into_iter().flatten().collect::<Vec<_>>().join(" · ").to_lowercase(),
+        model,
+        model_size,
+        last_error: s["last_error"].as_str().map(str::to_owned),
+        reading: match state {
+            State::Reading => (
+                s["live_prompt_read"].as_u64().unwrap_or(0),
+                s["live_prompt"].as_u64().unwrap_or(0),
+            ),
+            _ => (0, 0),
+        },
+    }
+}
+
+/// The loaded model's file name without the split suffix, and its size.
+fn model_name(models: &Value) -> Option<(String, u64)> {
+    let list = models["models"].as_array()?;
+    let m = list
+        .iter()
+        .find(|m| m["loaded"] == true || m["unloaded"] == true)
+        .or(if list.len() == 1 { list.first() } else { None })?;
+    let id = m["id"].as_str()?;
+    let name = id.rsplit('/').next()?.trim_end_matches(".gguf");
+    let name = match name.rsplit_once("-of-") {
+        Some((head, tail)) if tail.bytes().all(|b| b.is_ascii_digit()) => {
+            head.rsplit_once('-').map_or(head, |(h, _)| h)
+        }
+        _ => name,
+    };
+    Some((name.to_owned(), m["bytes"].as_u64().unwrap_or(0)))
+}
+
+/// Polls the server's status, and sends a snapshot only when it changed.
+pub struct Poller(Sender<Duration>);
+
+impl Poller {
+    pub fn start(port: u16, events: Events) -> Self {
+        let (tx, rx): (Sender<Duration>, Receiver<Duration>) = channel();
+        std::thread::spawn(move || {
+            let mut every = Duration::from_secs(2);
+            let mut last = Snapshot::default();
+            let mut models = None;
+            loop {
+                let now = snapshot(port, &mut models);
+                if now != last {
+                    last = now.clone();
+                    events.send(Event::Server(now));
+                }
+                match rx.recv_timeout(every) {
+                    Ok(d) => every = d,
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        });
+        Self(tx)
+    }
+
+    /// Polls now, and then at this interval.
+    pub fn every(&self, interval: Duration) {
+        let _ = self.0.send(interval);
+    }
+}
+
+pub fn unload(port: u16, events: Events) {
+    std::thread::spawn(move || {
+        let result = Conn::open(port, Some(Duration::from_secs(120)))
+            .and_then(|c| c.send("POST", "/api/unload", Some("{}")))
+            .map_err(|e| e.to_string())
+            .and_then(|r| if r.status == 200 { Ok(()) } else { Err(error_text(r.status, &r.text().unwrap_or_default())) });
+        events.send(Event::Unloaded(result.err()));
+    });
+}
+
+#[derive(Clone, Debug)]
+pub struct Options {
+    pub port: u16,
+    pub model: String,
+    pub system: String,
+    pub temperature: f32,
+    pub think: bool,
+    /// Thinking tokens at most. 0 leaves the server's own limit.
+    pub thinking_budget: u32,
+}
+
+/// The request body for a conversation.
+pub fn body(o: &Options, history: &[Message]) -> Value {
+    let mut messages = Vec::new();
+    if !o.system.trim().is_empty() {
+        messages.push(json!({"role": "system", "content": o.system.trim()}));
+    }
+    for m in history {
+        match m.role {
+            Role::User => messages.push(json!({"role": "user", "content": m.text})),
+            Role::Assistant if m.text.is_empty() => {}
+            // The thinking goes back too: the server then finds the same text in its
+            // cache and reads only the new message.
+            Role::Assistant if !m.thinking.is_empty() => messages.push(
+                json!({"role": "assistant", "content": m.text, "reasoning_content": m.thinking}),
+            ),
+            Role::Assistant => messages.push(json!({"role": "assistant", "content": m.text})),
+        }
+    }
+    let mut kwargs = json!({"enable_thinking": o.think});
+    if o.think && o.thinking_budget > 0 {
+        kwargs["thinking_budget"] = o.thinking_budget.into();
+    }
+    json!({
+        "model": o.model,
+        "stream": true,
+        "stream_options": {"include_usage": true},
+        "temperature": (o.temperature as f64 * 100.0).round() / 100.0,
+        "chat_template_kwargs": kwargs,
+        "messages": messages,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    Thinking(String),
+    Text(String),
+    Done(Stats),
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stats {
+    pub tokens: u64,
+    /// Prompt and reply together: what the conversation takes of the context.
+    pub context: u64,
+    pub per_second: f32,
+    /// The reply was cut because the context or the token limit was full.
+    pub cut: bool,
+}
+
+/// A running chat request. Dropping it stops the server from generating.
+pub struct Request {
+    stopped: Arc<AtomicBool>,
+    closer: Arc<Mutex<Option<Closer>>>,
+}
+
+impl Request {
+    pub fn start(id: u64, port: u16, body: String, events: Events) -> Self {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let closer = Arc::new(Mutex::new(None));
+        let (s, c) = (stopped.clone(), closer.clone());
+        std::thread::spawn(move || {
+            let send = |u| {
+                if !s.load(Ordering::SeqCst) {
+                    events.send(Event::Chat(id, u));
+                }
+            };
+            let end = match stream(port, &body, &s, &c, &send) {
+                Ok(stats) => Update::Done(stats),
+                Err(e) => Update::Failed(e),
+            };
+            send(end);
+        });
+        Self { stopped, closer }
+    }
+}
+
+impl Drop for Request {
+    fn drop(&mut self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Some(c) = self.closer.lock().unwrap().take() {
+            c.close();
+        }
+    }
+}
+
+fn stream(
+    port: u16,
+    body: &str,
+    stopped: &AtomicBool,
+    closer: &Mutex<Option<Closer>>,
+    send: &dyn Fn(Update),
+) -> Result<Stats, String> {
+    // No read timeout: the answer can wait for the model to load.
+    let conn = Conn::open(port, None).map_err(|_| "the server is off".to_owned())?;
+    {
+        let mut slot = closer.lock().unwrap();
+        if stopped.load(Ordering::SeqCst) {
+            return Err("stopped".into());
+        }
+        *slot = conn.closer().ok();
+    }
+    let r = conn.send("POST", "/v1/chat/completions", Some(body)).map_err(|e| format!("request failed: {e}"))?;
+    if r.status != 200 {
+        let status = r.status;
+        return Err(error_text(status, &r.text().unwrap_or_default()));
+    }
+    read_stream(r.body, send)
+}
+
+fn read_stream(mut body: impl BufRead, send: &dyn Fn(Update)) -> Result<Stats, String> {
+    let mut stats = Stats::default();
+    let mut finished = false;
+    let mut first: Option<Instant> = None;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if body.read_line(&mut line).map_err(|e| format!("the connection broke: {e}"))? == 0 {
+            break;
+        }
+        let Some(data) = line.trim_end().strip_prefix("data:").map(str::trim) else { continue };
+        if data == "[DONE]" {
+            finished = true;
+            break;
+        }
+        let v: Value = serde_json::from_str(data).map_err(|e| format!("unreadable reply: {e}"))?;
+        if !v["error"].is_null() {
+            return Err(message(&v).unwrap_or_else(|| data.to_owned()));
+        }
+        let choice = &v["choices"][0];
+        for (field, kind) in [("reasoning_content", Update::Thinking as fn(String) -> Update), ("content", Update::Text)] {
+            if let Some(s) = choice["delta"][field].as_str().filter(|s| !s.is_empty()) {
+                first.get_or_insert_with(Instant::now);
+                stats.tokens += 1;
+                send(kind(s.to_owned()));
+            }
+        }
+        if let Some(reason) = choice["finish_reason"].as_str() {
+            finished = true;
+            stats.cut = reason == "length";
+        }
+        if let Some(n) = v["usage"]["completion_tokens"].as_u64() {
+            stats.tokens = n;
+            stats.context = v["usage"]["total_tokens"].as_u64().unwrap_or(0);
+        }
+        if let Some(n) = v["timings"]["predicted_per_second"].as_f64() {
+            stats.per_second = n as f32;
+        }
+    }
+    if !finished {
+        return Err("the server ended the connection before the reply was complete".into());
+    }
+    if stats.per_second == 0.0
+        && let Some(t) = first
+    {
+        stats.per_second = stats.tokens as f32 / t.elapsed().as_secs_f32().max(0.001);
+    }
+    Ok(stats)
+}
+
+fn message(v: &Value) -> Option<String> {
+    let e = &v["error"];
+    e["message"].as_str().or(e.as_str()).map(str::to_owned)
+}
+
+fn error_text(status: u16, body: &str) -> String {
+    let detail = serde_json::from_str(body).ok().and_then(|v| message(&v));
+    match detail {
+        Some(d) => format!("the server refused the request ({status}): {d}"),
+        None => format!("the server answered with error {status}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    fn read(raw: &str) -> (Vec<Update>, Result<Stats, String>) {
+        let seen = RefCell::new(Vec::new());
+        let r = read_stream(raw.as_bytes(), &|u| seen.borrow_mut().push(u));
+        (seen.into_inner(), r)
+    }
+
+    #[test]
+    fn separates_thinking_from_the_answer() {
+        let (seen, end) = read(concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"hm\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"391\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"predicted_per_second\":40.3},",
+            "\"usage\":{\"completion_tokens\":25,\"total_tokens\":59}}\n\ndata: [DONE]\n\n"
+        ));
+        assert_eq!(seen, [Update::Thinking("hm".into()), Update::Text("391".into())]);
+        assert_eq!(end.unwrap(), Stats { tokens: 25, context: 59, per_second: 40.3, cut: false });
+    }
+
+    #[test]
+    fn a_broken_stream_is_an_error() {
+        assert!(read("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n").1.unwrap_err().contains("before the reply"));
+        assert_eq!(read("data: {\"error\":{\"message\":\"out of memory\"}}\n\n").1.unwrap_err(), "out of memory");
+    }
+
+    #[test]
+    fn model_names_lose_folder_and_split_suffix() {
+        let m = json!({"models": [{"id": "/m/Fox-35B-IQ3-00001-of-00002.gguf", "bytes": 5, "loaded": true}]});
+        assert_eq!(model_name(&m), Some(("Fox-35B-IQ3".into(), 5)));
+        let m = json!({"models": [{"id": "/m/tiny.gguf", "bytes": 1, "loaded": false}]});
+        assert_eq!(model_name(&m), Some(("tiny".into(), 1)));
+    }
+
+    #[test]
+    fn history_keeps_thinking_and_skips_empty_replies() {
+        let o = Options { port: 1, model: "m".into(), system: " ".into(), temperature: 0.7, think: true, thinking_budget: 0 };
+        let mut reply = Message::new(Role::Assistant, "hi".into());
+        reply.thinking = "greet".into();
+        let h = [Message::new(Role::User, "hey".into()), reply, Message::new(Role::Assistant, String::new())];
+        let b = body(&o, &h);
+        assert_eq!(b["messages"], json!([
+            {"role": "user", "content": "hey"},
+            {"role": "assistant", "content": "hi", "reasoning_content": "greet"},
+        ]));
+        assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking": true}));
+        assert_eq!(b["temperature"], json!(0.7));
+    }
+}

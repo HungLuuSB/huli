@@ -1,0 +1,11 @@
+//! Huli: a native window for a local RustingStrata model server.
+
+pub mod app;
+pub mod highlight;
+pub mod http;
+pub mod markdown;
+pub mod process;
+pub mod server;
+pub mod store;
+pub mod theme;
+pub mod ui;

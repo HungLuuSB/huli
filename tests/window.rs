@@ -1,0 +1,394 @@
+//! Drives the real window code against a fake model server.
+//! Every test has its own port and folders, so nothing outside is touched.
+
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use eframe::egui::{Event, Key, Modifiers};
+use huli::app::App;
+use huli::store::{Config, Paths};
+use huli::theme;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct Seen {
+    chats: Mutex<Vec<Value>>,
+    running: AtomicUsize,
+    most_at_once: AtomicUsize,
+    disconnects: AtomicUsize,
+    unloads: AtomicUsize,
+}
+
+/// Answers "slow" messages slowly, refuses "refuse" once, and echoes the rest.
+fn fake_server() -> (u16, Arc<Seen>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(Seen::default());
+    let s = seen.clone();
+    std::thread::spawn(move || {
+        for c in listener.incoming().flatten() {
+            let s = s.clone();
+            std::thread::spawn(move || drop(answer(c, &s)));
+        }
+    });
+    (port, seen)
+}
+
+fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
+    let mut r = BufReader::new(c.try_clone()?);
+    let (mut first, mut line, mut length) = (String::new(), String::new(), 0);
+    r.read_line(&mut first)?;
+    while line != "\r\n" {
+        line.clear();
+        r.read_line(&mut line)?;
+        if let Some(n) = line.strip_prefix("Content-Length: ") {
+            length = n.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    r.read_exact(&mut body)?;
+    let mut json = |status: &str, v: Value| {
+        let v = v.to_string();
+        write!(c, "HTTP/1.1 {status}\r\nContent-Length: {}\r\n\r\n{v}", v.len())
+    };
+    match first.split(' ').nth(1).unwrap_or("") {
+        "/api/stats" => json("200 OK", json!({"state": "idle", "ctx": 65536, "vram": [5e9, 6e9], "experts": [18, 82],
+            "loading": false, "unloaded": seen.unloads.load(SeqCst) > 0, "backend": "cuda", "device": "Test GPU"})),
+        "/api/models" => json("200 OK", json!({"models": [{"id": "/m/Fox-1B-00001-of-00002.gguf", "bytes": 1u64 << 30, "loaded": true}]})),
+        "/api/unload" => {
+            seen.unloads.fetch_add(1, SeqCst);
+            json("200 OK", json!({"success": true}))
+        }
+        "/v1/chat/completions" => {
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            let last = body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
+            let again = seen.chats.lock().unwrap().contains(&body);
+            seen.chats.lock().unwrap().push(body);
+            if last.contains("refuse") && !again {
+                return json("400 Bad Request", json!({"error": {"message": "no foxes today"}}));
+            }
+            let now = seen.running.fetch_add(1, SeqCst) + 1;
+            seen.most_at_once.fetch_max(now, SeqCst);
+            let r = stream(&mut c, &last);
+            seen.running.fetch_sub(1, SeqCst);
+            if r.is_err() {
+                seen.disconnects.fetch_add(1, SeqCst);
+            }
+            r
+        }
+        _ => json("404 Not Found", json!({})),
+    }
+}
+
+fn stream(c: &mut TcpStream, last: &str) -> std::io::Result<()> {
+    write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")?;
+    let mut delta = |field: &str, s: &str| write!(c, "data: {}\n\n", json!({"choices": [{"delta": {field: s}, "finish_reason": null}]}));
+    delta("reasoning_content", "let me see")?;
+    std::thread::sleep(Duration::from_millis(30));
+    if last.contains("slow") {
+        let turns = if last.contains("endless") { 600 } else { 15 };
+        for i in 0..turns {
+            std::thread::sleep(Duration::from_millis(50));
+            delta("content", &format!("part{i} "))?;
+        }
+    }
+    delta("content", &format!("echo: {last}"))?;
+    write!(c, "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": {}, "finish_reason": "stop"}],
+        "usage": {"completion_tokens": 7, "total_tokens": 1234}, "timings": {"predicted_per_second": 42.5}}))
+}
+
+struct Window {
+    h: Harness<'static>,
+    dir: PathBuf,
+    patience: Duration,
+}
+
+impl Window {
+    fn open(name: &str, port: u16, command: &str) -> Self {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        Self::reopen(dir, port, command)
+    }
+
+    fn reopen(dir: PathBuf, port: u16, command: &str) -> Self {
+        let paths = Paths { config: dir.join("config"), data: dir.join("data") };
+        let config = Config { port, server_command: command.into(), ..Default::default() };
+        let mut app = None;
+        let h = Harness::builder().with_size([1200.0, 800.0]).with_context_setup(theme::apply).build_ui(move |ui| {
+            let app = app.get_or_insert_with(|| App::new(ui.ctx(), paths.clone(), config.clone(), None));
+            app.update();
+            app.draw(ui);
+        });
+        Self { h, dir, patience: Duration::from_secs(8) }
+    }
+
+    #[track_caller]
+    fn until(&mut self, what: &str, mut ok: impl FnMut(&Harness<'static>) -> bool) {
+        let start = Instant::now();
+        while !ok(&self.h) {
+            assert!(start.elapsed() < self.patience, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(15));
+            self.h.step();
+        }
+    }
+
+    #[track_caller]
+    fn see(&mut self, text: &str) {
+        let t = text.to_owned();
+        self.until(&format!("“{text}”"), |h| h.query_all_by_label_contains(&t).next().is_some());
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        self.h.query_all_by_label_contains(text).next().is_some()
+    }
+
+    #[track_caller]
+    fn click(&mut self, label: &str) {
+        self.see(label);
+        self.h.get_by_label(label).click();
+        self.h.run_steps(3);
+    }
+
+    fn write(&mut self, text: &str) {
+        self.h.run_steps(2);
+        self.h.event(Event::Text(text.into()));
+        self.h.run_steps(2);
+    }
+
+    #[track_caller]
+    fn say(&mut self, text: &str) {
+        self.see("ready");
+        self.write(text);
+        self.h.key_press(Key::Enter);
+        self.h.run_steps(3);
+    }
+
+    fn saved(&self) -> Vec<Value> {
+        let read = |e: std::io::Result<std::fs::DirEntry>| serde_json::from_slice(&std::fs::read(e.ok()?.path()).ok()?).ok();
+        std::fs::read_dir(self.dir.join("data/chats")).into_iter().flatten().filter_map(read).collect()
+    }
+}
+
+#[test]
+fn a_reply_streams_and_is_saved() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("reply", port, "none");
+    w.say("hello fox");
+    w.see("echo: hello fox");
+    w.see("thought for");
+    w.see("7 tok · 42.5 tok/s");
+    w.see("ctx 1.2k/65.5k");
+    assert!(!w.shows("let me see"), "thinking starts closed");
+    w.h.get_by_label_contains("thought for").click();
+    w.see("let me see");
+    w.click("think off");
+    w.say("and again");
+    w.see("echo: and again");
+
+    let chats = seen.chats.lock().unwrap().clone();
+    assert_eq!(chats[0]["chat_template_kwargs"]["enable_thinking"], false);
+    assert_eq!(chats[1]["chat_template_kwargs"]["enable_thinking"], true);
+    assert_eq!(chats[0]["messages"][0]["role"], "system");
+    assert_eq!(chats[1]["messages"][2]["reasoning_content"], "let me see");
+    let dir = w.dir.clone();
+    drop(w); // writes everything
+    let mut w = Window::reopen(dir, port, "none");
+    assert_eq!(w.saved()[0]["messages"].as_array().unwrap().len(), 4);
+    w.click("hello fox");
+    w.see("echo: and again");
+}
+
+#[test]
+fn stop_ends_the_request_and_keeps_the_text() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("stop", port, "none");
+    w.say("slow endless");
+    w.see("part3");
+    w.click("stop");
+    w.see("stopped");
+    w.until("the server to notice", |_| seen.disconnects.load(SeqCst) == 1);
+    w.say("typed right after stop");
+    w.see("echo: typed right after stop");
+    let dir = w.dir.clone();
+    drop(w);
+    let w = Window::reopen(dir, port, "none");
+    let m = &w.saved()[0]["messages"][1];
+    assert!(m["text"].as_str().unwrap().contains("part3") && m["stopped"] == true);
+}
+
+#[test]
+fn a_second_chat_waits_for_the_first() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("queue", port, "none");
+    w.say("slow one");
+    w.see("part1");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.say("second");
+    w.see("waiting for “slow one” to finish");
+    w.see("1 waiting");
+    assert_eq!(seen.chats.lock().unwrap().len(), 1);
+    w.see("echo: second");
+    assert_eq!(seen.most_at_once.load(SeqCst), 1);
+}
+
+#[test]
+fn a_refused_request_can_be_retried() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("retry", port, "none");
+    w.say("refuse me");
+    w.see("no foxes today");
+    w.click("retry");
+    w.see("echo: refuse me");
+    assert!(!w.shows("no foxes today"));
+}
+
+#[test]
+fn chats_can_be_found_renamed_and_deleted() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("list", port, "none");
+    w.say("alpha");
+    w.see("echo: alpha");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.say("beta");
+    w.see("echo: beta");
+    let at = w.h.get_all_by_label("alpha").next().unwrap().rect().center();
+    w.h.hover_at(at);
+    w.h.run_steps(3);
+    w.click("rename chat");
+    w.write(" fox");
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+    w.see("alpha fox");
+    w.h.hover_at(at);
+    w.h.run_steps(3);
+    w.click("delete chat");
+    assert!(w.shows("alpha fox"), "deleting asks first");
+    w.click("delete");
+    w.until("the row to go", |h| h.query_by_label("alpha fox").is_none());
+    let dir = w.dir.clone();
+    drop(w);
+    let w = Window::reopen(dir, port, "none");
+    let titles: Vec<_> = w.saved().iter().map(|c| c["title"].clone()).collect();
+    assert_eq!(titles, ["beta"]);
+}
+
+fn alive(pid: &str) -> bool {
+    Path::new("/proc").join(pid.trim()).exists()
+}
+
+#[test]
+fn only_its_own_server_is_stopped() {
+    // Another program with the same name as the one Huli starts.
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut other = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("server");
+    let _ = std::fs::remove_dir_all(&dir); // from an earlier run
+    std::fs::create_dir_all(&dir).unwrap();
+    let (script, pid) = (dir.join("serve"), dir.join("pid"));
+    std::fs::write(&script, format!("#!/bin/sh\necho $$ > {}\nexec sleep 60\n", pid.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut w = Window::open("own", port, script.to_str().unwrap());
+    w.see("the server is off");
+
+    w.click("start server");
+    w.until("the process", |_| std::fs::read_to_string(&pid).is_ok_and(|p| !p.is_empty()));
+    let first = std::fs::read_to_string(&pid).unwrap();
+    assert!(alive(&first));
+    w.see("starting the server");
+    w.click("stop server");
+    w.see("start server");
+    assert!(!alive(&first));
+
+    std::fs::remove_file(&pid).unwrap();
+    w.click("start server");
+    w.until("the process", |_| std::fs::read_to_string(&pid).is_ok_and(|p| !p.is_empty()));
+    let second = std::fs::read_to_string(&pid).unwrap();
+    drop(w); // closing the window ends the server it started
+    assert!(!alive(&second));
+    assert!(other.try_wait().unwrap().is_none(), "the other program still runs");
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+#[test]
+fn a_foreign_server_cannot_be_stopped_but_can_unload() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("foreign", port, "none");
+    w.see("ready");
+    w.click("Fox-1B");
+    assert!(w.h.get_by_label("stop server").accesskit_node().is_disabled());
+    w.click("unload");
+    w.see("model unloaded");
+    assert_eq!(seen.unloads.load(SeqCst), 1);
+}
+
+#[test]
+fn problems_are_shown() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut w = Window::open("off", port, "/no/such/program");
+    w.see("the server is off");
+    w.write("kept");
+    assert!(w.h.get_by_label("send").accesskit_node().is_disabled());
+    w.click("start server");
+    w.see("cannot start /no/such/program");
+}
+
+#[test]
+fn layout_choices_apply_at_once_and_are_kept() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("layout", port, "none");
+    w.see("ready");
+    assert!(!w.shows("vram"));
+    w.click("settings");
+    w.click("full");
+    w.see("vram 4.7 GB");
+    let x = |w: &Window| w.h.get_by_label("huli").rect().left();
+    assert!(x(&w) < 100.0);
+    w.click("right");
+    w.h.run_steps(2);
+    assert!(x(&w) > 900.0);
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::B);
+    w.h.run_steps(3);
+    assert!(w.h.query_by_label("huli").is_none());
+    w.click("show sidebar");
+    w.see("no chats yet");
+    let file = w.dir.join("config/config.toml");
+    drop(w);
+    assert!(std::fs::read_to_string(file).unwrap().contains("status = \"full\""));
+}
+
+/// Needs a real server: `cargo test -- --ignored`
+#[test]
+#[ignore = "needs a running model server on port 8080"]
+fn talks_to_a_real_server() {
+    let mut w = Window::open("live", 8080, "none");
+    w.patience = Duration::from_secs(40);
+    w.until("the server", |h| h.query_by_label("send").is_some() && h.query_all_by_label_contains("ctx 0/").next().is_some());
+    w.click("think off");
+    w.write("What is 17 * 23? Give the result, then a one-line Python code block that prints it.");
+    w.h.key_press(Key::Enter);
+    w.see("thought for");
+    w.see(" tok/s · ttft");
+    w.see("391");
+    assert!(w.shows("print("));
+    w.click("think on");
+    w.write("Write a very long story about a fox.");
+    w.h.key_press(Key::Enter);
+    w.see("writing");
+    let start = Instant::now();
+    w.until("some text", |_| start.elapsed() > Duration::from_secs(2));
+    w.click("stop");
+    w.see("stopped");
+    w.see("ready");
+    w.write("Reply with only the word: done");
+    w.h.key_press(Key::Enter);
+    w.until("the third reply", |h| h.query_all_by_label_contains("one").count() >= 2 && h.query_by_label("send").is_some());
+}
