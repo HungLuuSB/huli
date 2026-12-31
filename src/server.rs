@@ -5,7 +5,7 @@ use crate::app::{Event, Events};
 use crate::http::{Closer, Conn};
 use crate::files;
 use crate::store::{Message, Role, Sampling, Thinking};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::io::BufRead;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -245,21 +245,32 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
             Role::Assistant => messages.push(json!({"role": "assistant", "content": m.text})),
         }
     }
-    let think = o.thinking != Thinking::Off;
-    let mut kwargs = json!({"enable_thinking": think});
-    if think && o.thinking_budget > 0 {
-        kwargs["thinking_budget"] = o.thinking_budget.into();
-    }
     let mut body = json!({
         "model": o.model,
         "stream": true,
         "stream_options": {"include_usage": true},
-        "temperature": exact(o.temperature),
         "reasoning_effort": o.thinking.name(),
-        "chat_template_kwargs": kwargs,
         "messages": messages,
     });
-    let s = &o.sampling;
+    if o.sampling.max_tokens > 0 {
+        body["max_tokens"] = o.sampling.max_tokens.into();
+    }
+    if let Some(body) = body.as_object_mut() {
+        body.extend(parameters(o.temperature, o.thinking, o.thinking_budget, &o.sampling));
+    }
+    body
+}
+
+/// The settings for how the model writes, as fields of a request.
+pub fn parameters(temperature: f32, thinking: Thinking, budget: u32, s: &Sampling) -> Map<String, Value> {
+    let think = thinking != Thinking::Off;
+    let mut kwargs = json!({"enable_thinking": think});
+    if think && budget > 0 {
+        kwargs["thinking_budget"] = budget.into();
+    }
+    let mut out = Map::new();
+    out.insert("temperature".into(), exact(temperature).into());
+    out.insert("chat_template_kwargs".into(), kwargs);
     let numbers = [
         ("top_p", s.top_p),
         ("min_p", s.min_p),
@@ -269,15 +280,15 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
         ("dry_multiplier", s.dry_multiplier),
     ];
     for (name, v) in numbers.into_iter().filter(|(_, v)| *v != 0.0) {
-        body[name] = exact(v).into();
+        out.insert(name.into(), exact(v).into());
     }
-    for (name, v) in [("top_k", s.top_k), ("max_tokens", s.max_tokens)].into_iter().filter(|(_, v)| *v != 0) {
-        body[name] = v.into();
+    if s.top_k != 0 {
+        out.insert("top_k".into(), s.top_k.into());
     }
     if !s.stop.is_empty() {
-        body["stop"] = json!([s.stop]);
+        out.insert("stop".into(), json!([s.stop]));
     }
-    body
+    out
 }
 
 #[derive(Clone, Debug, PartialEq)]

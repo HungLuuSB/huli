@@ -183,8 +183,9 @@ pub fn thumbnail(path: &Path, side: u32) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], &small))
 }
 
-/// The content of a message with files, in the server's format.
-pub fn content(text: &str, files: &[File], folder: &Path) -> Value {
+/// The text of a message with its text files, and its pictures and videos with their type
+/// and bytes.
+pub fn read_all(text: &str, files: &[File], folder: &Path) -> (String, Vec<(&'static str, String)>) {
     let mut all = String::new();
     let mut media = Vec::new();
     for f in files {
@@ -192,14 +193,10 @@ pub fn content(text: &str, files: &[File], folder: &Path) -> Value {
             all += &format!("[the file {} is no longer there]\n\n", f.name);
             continue;
         };
-        let part = match f.kind {
-            Kind::Text => {
-                all += &format!("<file name=\"{}\">\n{}\n</file>\n\n", f.name, String::from_utf8_lossy(&bytes).trim_end());
-                continue;
-            }
-            Kind::Image => "image_url",
-            Kind::Video => "video_url",
-        };
+        if f.kind == Kind::Text {
+            all += &format!("<file name=\"{}\">\n{}\n</file>\n\n", f.name, String::from_utf8_lossy(&bytes).trim_end());
+            continue;
+        }
         let mime = match f.copy.rsplit('.').next() {
             Some("jpg") => "image/jpeg",
             Some("webp") => "image/webp",
@@ -209,13 +206,22 @@ pub fn content(text: &str, files: &[File], folder: &Path) -> Value {
             Some("mkv") => "video/x-matroska",
             _ => "image/png",
         };
-        let url = format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes));
-        media.push(json!({"type": part, part: {"url": url}}));
+        media.push((mime, base64::engine::general_purpose::STANDARD.encode(bytes)));
     }
-    all += text;
+    (all + text, media)
+}
+
+/// The content of a message with files, in the server's format.
+pub fn content(text: &str, files: &[File], folder: &Path) -> Value {
+    let (all, media) = read_all(text, files, folder);
     if media.is_empty() {
         return all.into();
     }
+    let part = |(mime, data): (&str, String)| {
+        let part = if mime.starts_with("video/") { "video_url" } else { "image_url" };
+        json!({"type": part, part: {"url": format!("data:{mime};base64,{data}")}})
+    };
+    let mut media: Vec<Value> = media.into_iter().map(part).collect();
     if !all.is_empty() {
         media.insert(0, json!({"type": "text", "text": all}));
     }

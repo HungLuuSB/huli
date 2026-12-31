@@ -3,11 +3,12 @@
 mod commands;
 mod view;
 
+use crate::agent::{self, Agent, Task};
 use crate::files::{self, File, Source};
 use crate::process;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::skills::Skill;
-use crate::store::{Chat, Compact, Config, Corners, Disk, Message, Paths, Role, Sampling, Thinking, expand, title};
+use crate::store::{Chat, Compact, Config, Corners, Disk, Message, Paths, Role, Sampling, Thinking, Tool, expand, title};
 use crate::theme;
 use eframe::egui;
 use std::collections::{HashMap, VecDeque};
@@ -30,12 +31,17 @@ pub enum Event {
     /// A small version of a kept picture.
     Thumbnail(String, Option<egui::ColorImage>),
     Chat(u64, Update),
+    Agent(u64, agent::Update),
+    /// The files of a project.
+    Listed(PathBuf, Vec<String>),
+    /// The dialog for a project folder closed.
+    Folder(Option<PathBuf>),
     ChatsLoaded(Vec<Chat>),
     Skills(Vec<Skill>),
     Problem(String),
 }
 
-/// The chat a draft belongs to. `None` is the new chat.
+/// The chat a draft belongs to. `None` is the new chat, and an empty id the new session.
 type Draft = Option<String>;
 
 /// How the background threads reach the window.
@@ -48,7 +54,11 @@ pub struct Events {
 impl Events {
     pub fn send(&self, e: Event) {
         // Tokens come faster than anyone reads: 20 redraws a second are enough.
-        let soon = matches!(e, Event::Chat(_, Update::Text(_) | Update::Thinking(_)));
+        let soon = matches!(
+            e,
+            Event::Chat(_, Update::Text(_) | Update::Thinking(_))
+                | Event::Agent(_, agent::Update::Text(_) | agent::Update::Thinking(_))
+        );
         if self.tx.send(e).is_ok() {
             match soon {
                 true => self.ctx.request_repaint_after(Duration::from_millis(50)),
@@ -58,7 +68,7 @@ impl Events {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Chat,
     Code,
@@ -68,13 +78,34 @@ pub enum Mode {
 struct Active {
     id: u64,
     chat: String,
-    _request: Request,
+    work: Work,
+    started: Instant,
+    /// When the model got something to answer: the question, or what a tool returned.
     sent: Instant,
     first: Option<Instant>,
     /// Pieces received so far, for the live speed.
     tokens: u64,
     /// Set while a summary is written instead of a reply.
     summary: Option<Summary>,
+    /// The agent was told to stop and has not ended yet.
+    stopping: bool,
+}
+
+impl Active {
+    /// Another piece of the reply came.
+    fn count(&mut self, m: &mut Message) {
+        self.tokens += 1;
+        if self.first.is_none() {
+            self.first = Some(Instant::now());
+            m.ttft_ms = self.sent.elapsed().as_millis() as u64;
+        }
+    }
+}
+
+enum Work {
+    /// Dropping it ends the reply.
+    Chat { _request: Request },
+    Agent(Agent),
 }
 
 struct Summary {
@@ -112,7 +143,14 @@ pub struct App {
     /// Chats whose last message waits for the current reply to end.
     waiting: VecDeque<Waiting>,
     chats: Vec<Chat>,
-    current: Option<String>,
+    current: Draft,
+    /// What is open in the other mode.
+    other: Draft,
+    /// The project for a new session.
+    folder: Option<PathBuf>,
+    /// The files of a project, to mention them.
+    listed: Option<(PathBuf, Vec<String>)>,
+    focused: bool,
     drafts: HashMap<Draft, String>,
     /// Files to send with the drafts.
     attached: HashMap<Draft, Vec<File>>,
@@ -121,6 +159,8 @@ pub struct App {
     choosing: bool,
     /// The message of the open chat that the draft will replace.
     editing: Option<usize>,
+    /// Sessions that were deleted while their agent worked, by its number.
+    deleted: HashMap<u64, String>,
     skills: Vec<Skill>,
     problem: Option<String>,
     view: view::ViewState,
@@ -151,11 +191,16 @@ impl App {
             waiting: VecDeque::new(),
             chats: Vec::new(),
             current: None,
+            other: Some(String::new()),
+            folder: None,
+            listed: None,
+            focused: true,
             drafts: HashMap::new(),
             attached: HashMap::new(),
             adding: 0,
             choosing: false,
             editing: None,
+            deleted: HashMap::new(),
             skills: Vec::new(),
             problem,
             view: view::ViewState::default(),
@@ -198,7 +243,7 @@ impl App {
                 }
                 Event::Added(draft, file) => {
                     self.adding -= 1;
-                    let gone = draft.as_ref().is_some_and(|id| self.chats.iter().all(|c| c.id != *id));
+                    let gone = draft.as_ref().is_some_and(|id| !id.is_empty() && self.chats.iter().all(|c| c.id != *id));
                     match file {
                         Ok(f) if gone => self.disk.remove(&[f]),
                         Ok(f) => self.attached.entry(draft).or_default().push(f),
@@ -209,11 +254,29 @@ impl App {
                 Event::ChatsLoaded(saved) => {
                     let known: Vec<_> = self.chats.iter().map(|c| c.id.clone()).collect();
                     self.chats.extend(saved.into_iter().filter(|c| !known.contains(&c.id)));
+                    if self.folder.is_none() {
+                        self.folder = self.chats.iter().find_map(|c| c.folder.clone());
+                    }
                 }
                 Event::Skills(s) => self.skills = s,
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
-                Event::Chat(..) => {}
+                Event::Agent(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.work(u),
+                Event::Agent(id, agent::Update::Done(_)) => {
+                    // It may have written the record of its deleted session again.
+                    if let Some(chat) = self.deleted.remove(&id) {
+                        self.disk.delete(&chat);
+                    }
+                }
+                Event::Chat(..) | Event::Agent(..) => {}
+                Event::Listed(folder, files) => self.listed = Some((folder, files)),
+                Event::Folder(folder) => {
+                    self.choosing = false;
+                    if folder.is_some() {
+                        self.folder = folder;
+                    }
+                    self.view.focus_input = true;
+                }
             }
         }
     }
@@ -224,6 +287,7 @@ impl App {
 
     /// Asks for the status often while something happens, and rarely otherwise.
     fn set_polling(&mut self, focused: bool) {
+        self.focused = focused;
         let busy = self.active.is_some() || self.server.is_some() && !self.snapshot.online() || self.unloading || self.reloading;
         let interval = Duration::from_millis(match (busy, focused) {
             (true, _) => 500,
@@ -262,8 +326,75 @@ impl App {
         self.current.as_deref().is_some_and(|id| self.is_active(id) || self.is_waiting(id))
     }
 
+    fn mode(&self) -> Mode {
+        self.view.mode
+    }
+
+    /// The new chat or the new session.
+    fn blank(&self) -> Draft {
+        (self.mode() == Mode::Code).then(String::new)
+    }
+
+    /// Whether a chat belongs to the open mode.
+    fn fits(&self, chat: &Chat) -> bool {
+        chat.folder.is_some() == (self.mode() == Mode::Code)
+    }
+
+    fn set_mode(&mut self, mode: Mode) {
+        self.view.settings = None;
+        self.view.focus_input = true;
+        if self.mode() != mode {
+            self.cancel_edit();
+            self.view.mode = mode;
+            std::mem::swap(&mut self.current, &mut self.other);
+            self.view.opened();
+        }
+    }
+
+    /// Starts a session in this folder.
+    pub fn open_folder(&mut self, folder: PathBuf) {
+        self.set_mode(Mode::Code);
+        self.open(None);
+        self.folder = Some(folder);
+    }
+
+    /// The folder of the open or the new session.
+    fn project(&self) -> Option<&PathBuf> {
+        match self.current_chat() {
+            Some(c) => c.folder.as_ref(),
+            None => self.folder.as_ref().filter(|_| self.mode() == Mode::Code),
+        }
+    }
+
+    /// The folders of the last sessions.
+    fn projects(&self) -> Vec<PathBuf> {
+        let mut all: Vec<PathBuf> = Vec::new();
+        for f in self.folder.iter().chain(self.chats.iter().filter_map(|c| c.folder.as_ref())) {
+            if !all.contains(f) {
+                all.push(f.clone());
+            }
+        }
+        all.truncate(6);
+        all
+    }
+
+    fn choose_folder(&mut self) {
+        if std::mem::replace(&mut self.choosing, true) {
+            return;
+        }
+        let (start, events) = (self.folder.clone(), self.events.clone());
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("choose a project folder");
+            if let Some(f) = start {
+                dialog = dialog.set_directory(f);
+            }
+            events.send(Event::Folder(dialog.pick_folder()));
+        });
+    }
+
     fn can_send(&self) -> bool {
-        self.snapshot.online() && !self.is_busy() && !self.reloading && self.adding == 0
+        let ready = self.mode() == Mode::Chat || self.project().is_some();
+        ready && self.snapshot.online() && !self.is_busy() && !self.reloading && self.adding == 0
     }
 
     /// Sends the draft of the open chat, or queues it behind the current reply.
@@ -278,13 +409,19 @@ impl App {
             self.compact(wish.trim().to_owned());
             return;
         }
+        let code = self.mode() == Mode::Code;
+        if code && attached.iter().any(|f| f.kind == files::Kind::Video) {
+            self.problem = Some("videos work only in chats".into());
+            return;
+        }
         self.drafts.remove(&self.current);
         self.attached.remove(&self.current);
         let editing = self.editing.take();
         let id = match self.current_chat() {
             Some(c) => c.id.clone(),
             None => {
-                let c = Chat::new(if text.is_empty() { &attached[0].name } else { &text });
+                let mut c = Chat::new(if text.is_empty() { &attached[0].name } else { &text });
+                c.folder = self.project().cloned();
                 let id = c.id.clone();
                 self.chats.insert(0, c);
                 self.current = Some(id.clone());
@@ -292,7 +429,8 @@ impl App {
             }
         };
         let mut message = Message::new(Role::User, text);
-        message.prompt = self.with_skill(&message.text).unwrap_or_default();
+        let skill = if code { self.skill_call(&message.text) } else { self.with_skill(&message.text) };
+        message.prompt = skill.unwrap_or_default();
         message.files = attached;
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
         if let Some(from) = editing.filter(|i| *i < chat.messages.len()) {
@@ -335,7 +473,8 @@ impl App {
 
     fn can_edit(&self) -> bool {
         let blank = self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty());
-        blank && self.editing.is_none() && !self.is_busy() && self.attached.get(&self.current).is_none_or(Vec::is_empty)
+        // The agent keeps its own record of a session, which an edit here would not change.
+        self.mode() == Mode::Chat && blank && self.editing.is_none() && !self.is_busy() && self.attached.get(&self.current).is_none_or(Vec::is_empty)
     }
 
     /// Prepares a file for a draft.
@@ -402,9 +541,13 @@ impl App {
         }
     }
 
+    fn can_retry(&self) -> bool {
+        self.mode() == Mode::Chat && self.can_send()
+    }
+
     /// Asks again for the last message, after its reply failed or was stopped.
     fn retry(&mut self) {
-        let Some(id) = self.current.clone().filter(|_| self.can_send()) else { return };
+        let Some(id) = self.current.clone().filter(|_| self.can_retry()) else { return };
         let Some(chat) = self.chat_mut(&id) else { return };
         if chat.messages.last().is_some_and(|m| m.role == Role::Assistant) {
             chat.messages.pop();
@@ -429,6 +572,9 @@ impl App {
         }
         while let Some(w) = self.waiting.pop_front() {
             let Some(chat) = self.chats.iter_mut().find(|c| c.id == w.chat) else { continue };
+            if let Some(folder) = chat.folder.clone() {
+                return self.start_agent(w, folder);
+            }
             let mut options = Options {
                 port: self.config.port,
                 model: self.snapshot.model.clone(),
@@ -470,11 +616,13 @@ impl App {
             self.active = Some(Active {
                 id: self.next_id,
                 chat: w.chat.clone(),
-                _request: Request::start(self.next_id, options, history, self.events.clone()),
+                work: Work::Chat { _request: Request::start(self.next_id, options, history, self.events.clone()) },
+                started: Instant::now(),
                 sent: Instant::now(),
                 first: None,
                 tokens: 0,
                 summary,
+                stopping: false,
             });
             if full && self.is_compacting(&w.chat) {
                 self.waiting.push_front(w);
@@ -483,10 +631,158 @@ impl App {
         }
     }
 
+    fn start_agent(&mut self, w: Waiting, folder: PathBuf) {
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == w.chat) else { return };
+        let compact = w.compact.is_some();
+        let task = match w.compact {
+            Some(wish) => Task::Compact(wish),
+            None => {
+                let m = chat.messages.last().cloned().unwrap_or_default();
+                chat.messages.push(Message::new(Role::Assistant, String::new()));
+                Task::Ask { text: if m.prompt.is_empty() { m.text } else { m.prompt }, files: m.files }
+            }
+        };
+        let c = &self.config;
+        let job = agent::Job {
+            command: expand(&c.agent_command),
+            folder,
+            session: self.paths.session(&w.chat),
+            home: self.paths.agent(),
+            skills: self.paths.skills(),
+            files: self.paths.files(),
+            port: c.port,
+            model: self.snapshot.model.clone(),
+            images: self.snapshot.images,
+            ctx: self.snapshot.ctx,
+            auto_compact: c.auto_compact,
+            thinking: c.thinking,
+            thinking_budget: c.thinking_budget,
+            temperature: c.temperature,
+            sampling: c.sampling.clone(),
+            task,
+        };
+        self.next_id += 1;
+        self.active = Some(Active {
+            id: self.next_id,
+            chat: w.chat,
+            work: Work::Agent(Agent::start(self.next_id, job, self.events.clone())),
+            started: Instant::now(),
+            sent: Instant::now(),
+            first: None,
+            tokens: 0,
+            summary: compact.then(|| Summary { text: String::new(), from: 0 }),
+            stopping: false,
+        });
+    }
+
+    /// What the agent reports. It writes several messages, with tools in between.
+    fn work(&mut self, u: agent::Update) {
+        use agent::Update as U;
+        let Some(a) = &mut self.active else { return };
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == a.chat) else { return };
+        let last = chat.messages.last_mut().filter(|m| m.role == Role::Assistant);
+        match (u, last) {
+            (U::Message, last) => {
+                // The empty message at the start is already there.
+                if last.is_none_or(|m| !unwritten(m)) {
+                    chat.messages.push(Message::new(Role::Assistant, String::new()));
+                }
+                a.first = None;
+                a.tokens = 0;
+            }
+            (U::Paragraph, Some(m)) if !m.text.is_empty() => m.text += "\n\n",
+            (U::Thinking(s), Some(m)) => {
+                a.count(m);
+                m.thinking += &s;
+            }
+            (U::Text(s), Some(m)) => {
+                a.count(m);
+                if m.text.is_empty() && !m.thinking.is_empty() {
+                    m.think_ms = a.first.map_or(0, |t| t.elapsed().as_millis() as u64);
+                }
+                m.text += &s;
+            }
+            (U::Written { tokens, context, cut, error }, Some(m)) => {
+                let s = a.first.unwrap_or(a.sent).elapsed().as_secs_f32();
+                m.tokens = if tokens > 0 { tokens } else { a.tokens };
+                m.context = context;
+                m.per_second = if s > 0.0 { m.tokens as f32 / s } else { 0.0 };
+                if m.think_ms == 0 && !m.thinking.is_empty() {
+                    m.think_ms = (s * 1000.0) as u64;
+                }
+                m.cut = cut;
+                m.error = error;
+                a.sent = Instant::now();
+                self.disk.save(chat);
+            }
+            (U::Tool(new), Some(m)) => {
+                a.sent = Instant::now();
+                match m.tools.iter_mut().find(|t| t.id == new.id) {
+                    Some(t) => *t = Tool { args: std::mem::take(&mut t.args), ..new },
+                    None => m.tools.push(new),
+                }
+            }
+            (U::Compacting, _) => a.summary = Some(Summary { text: String::new(), from: 0 }),
+            (U::Compacted(result), last) => {
+                a.summary = None;
+                match result {
+                    Ok((summary, context)) => {
+                        let started = usize::from(last.is_some_and(|m| unwritten(m)));
+                        let from = chat.messages.len() - started;
+                        chat.compact = Some(Compact { summary, from, seen: from, context });
+                        self.disk.save(chat);
+                    }
+                    Err(_) if a.stopping => {}
+                    Err(e) => self.problem = Some(format!("compacting failed: {e}")),
+                }
+            }
+            (U::Done(problem), _) => self.settled(problem),
+            _ => {}
+        }
+    }
+
+    /// The agent has ended.
+    fn settled(&mut self, problem: Option<String>) {
+        let Some(a) = self.active.take() else { return };
+        let Some(chat) = self.chat_mut(&a.chat) else { return self.next() };
+        let mut lost = None;
+        if let Some(m) = chat.messages.last_mut().filter(|m| m.role == Role::Assistant) {
+            for t in m.tools.iter_mut().filter(|t| !t.done) {
+                (t.done, t.failed) = (true, true);
+                t.output = "stopped".into();
+            }
+            m.stopped |= a.stopping;
+            if a.stopping {
+                m.error = None;
+            } else {
+                m.error = problem.or(m.error.take());
+            }
+        } else {
+            // It only made a summary.
+            lost = problem;
+        }
+        self.touch(&a.chat);
+        if lost.is_some() {
+            self.problem = lost;
+        }
+        self.tell(&a);
+        self.next();
+    }
+
+    /// Tells the desktop that a long reply is ready, when the window is not in use.
+    fn tell(&self, a: &Active) {
+        if self.focused || !self.config.notify || a.stopping || a.started.elapsed() < LONG {
+            return;
+        }
+        let title = self.chats.iter().find(|c| c.id == a.chat).map(|c| c.title.clone()).unwrap_or_default();
+        std::thread::spawn(move || {
+            let _ = Command::new("notify-send").args(["-a", "huli", "-i", "huli", "--", "the reply is ready", &title]).status();
+        });
+    }
+
     /// Lets the model summarize the older messages of the open chat, to make room.
     fn compact(&mut self, wish: String) {
-        let ctx = self.snapshot.ctx;
-        if self.current_chat().is_none_or(|c| coverable(c, ctx).is_none()) {
+        if !self.can_compact() {
             self.problem = Some("there is nothing to compact yet".into());
             return;
         }
@@ -494,6 +790,13 @@ impl App {
         self.view.follow = true;
         self.waiting.push_back(Waiting { chat, compact: Some(wish) });
         self.next();
+    }
+
+    fn can_compact(&self) -> bool {
+        self.current_chat().is_some_and(|c| match c.folder {
+            Some(_) => c.messages.iter().any(|m| m.tokens > 0),
+            None => coverable(c, self.snapshot.ctx).is_some(),
+        })
     }
 
     fn compacting(&mut self, u: Update) {
@@ -543,11 +846,7 @@ impl App {
         let Some(a) = &mut self.active else { return };
         let Some(m) = self.chats.iter_mut().find(|c| c.id == a.chat).and_then(|c| c.messages.last_mut()) else { return };
         if matches!(u, Update::Text(_) | Update::Thinking(_)) {
-            a.tokens += 1;
-            if a.first.is_none() {
-                a.first = Some(Instant::now());
-                m.ttft_ms = a.sent.elapsed().as_millis() as u64;
-            }
+            a.count(m);
         }
         match u {
             Update::Thinking(s) => m.thinking += &s,
@@ -596,6 +895,7 @@ impl App {
             }
         }
         self.touch(&a.chat);
+        self.tell(&a);
         self.next();
     }
 
@@ -603,6 +903,14 @@ impl App {
     fn stop(&mut self) {
         let Some(id) = self.current.clone() else { return };
         self.view.focus_input = true;
+        if let Some(a) = &mut self.active
+            && a.chat == id
+            && let Work::Agent(agent) = &a.work
+        {
+            agent.stop();
+            a.stopping = true;
+            return;
+        }
         if self.is_compacting(&id) {
             // A question that waited for it goes back into the message box below.
             self.active = None;
@@ -665,15 +973,20 @@ impl App {
         if self.current.as_deref() == Some(id) {
             self.open(None);
         }
+        if self.other.as_deref() == Some(id) {
+            self.other = (self.mode() == Mode::Chat).then(String::new);
+        }
         if self.is_active(id) {
-            self.active = None;
+            if let Some(Active { id: number, work: Work::Agent(_), .. }) = self.active.take() {
+                self.deleted.insert(number, id.to_owned());
+            }
             self.next();
         }
     }
 
     fn open(&mut self, id: Option<String>) {
         self.cancel_edit();
-        self.current = id;
+        self.current = id.or(self.blank());
         self.view.opened();
     }
 
@@ -721,6 +1034,7 @@ impl App {
     fn progress(&self) -> String {
         let s = &self.snapshot;
         match s.state {
+            _ if self.active.as_ref().is_some_and(|a| a.stopping) => "stopping…".into(),
             _ if self.reloading => "loading the model…".into(),
             State::Loading | State::Unloaded => "loading the model…".into(),
             State::Reading if s.reading.1 > 0 => format!("reading the message, {} of {} tokens…", s.reading.0, s.reading.1),
@@ -730,6 +1044,14 @@ impl App {
             _ => "reading the message…".into(),
         }
     }
+}
+
+/// A reply that took longer than this is announced.
+const LONG: Duration = Duration::from_secs(20);
+
+/// Whether nothing was written into a reply yet.
+fn unwritten(m: &Message) -> bool {
+    m.text.is_empty() && m.thinking.is_empty() && m.tools.is_empty() && m.tokens == 0
 }
 
 /// Asks for a summary, as the last message of the conversation.
@@ -766,6 +1088,12 @@ impl Drop for App {
         self.waiting.clear();
         if let Some(a) = self.active.take_if(|a| a.summary.is_some()) {
             drop(a);
+        }
+        if self.active.as_ref().is_some_and(|a| matches!(a.work, Work::Agent(_))) {
+            if let Some(a) = &mut self.active {
+                a.stopping = true;
+            }
+            self.settled(None);
         }
         if let Some(a) = &self.active {
             let id = a.chat.clone();

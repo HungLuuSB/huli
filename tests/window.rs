@@ -75,7 +75,9 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
         }
         "/v1/chat/completions" => {
             let body: Value = serde_json::from_slice(&body).unwrap();
-            let last = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+            // The agent asks with its tools: "use <tool> <json>" uses one, and its result is echoed.
+            let message = body["messages"].as_array().unwrap().last().unwrap().clone();
+            let last = message["content"].clone();
             let last = last.as_str().or(last[0]["text"].as_str()).unwrap_or("a picture").to_owned();
             let again = seen.chats.lock().unwrap().contains(&body);
             seen.chats.lock().unwrap().push(body);
@@ -84,7 +86,11 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             }
             let now = seen.running.fetch_add(1, SeqCst) + 1;
             seen.most_at_once.fetch_max(now, SeqCst);
-            let r = stream(&mut c, &last);
+            let call = last.strip_prefix("use ").filter(|_| message["role"] == "user").and_then(|l| l.split_once(' '));
+            let r = match call {
+                Some((tool, args)) => use_tool(&mut c, tool, args),
+                None => stream(&mut c, &last),
+            };
             seen.running.fetch_sub(1, SeqCst);
             if r.is_err() {
                 seen.disconnects.fetch_add(1, SeqCst);
@@ -93,6 +99,14 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
         }
         _ => json("404 Not Found", json!({})),
     }
+}
+
+fn use_tool(c: &mut TcpStream, tool: &str, args: &str) -> std::io::Result<()> {
+    let call = json!({"index": 0, "id": "call_1", "type": "function", "function": {"name": tool, "arguments": args}});
+    write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")?;
+    write!(c, "data: {}\n\n", json!({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [call]}, "finish_reason": null}]}))?;
+    write!(c, "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+        "usage": {"prompt_tokens": 90, "completion_tokens": 9, "total_tokens": 99}}))
 }
 
 fn stream(c: &mut TcpStream, last: &str) -> std::io::Result<()> {
@@ -112,6 +126,35 @@ fn stream(c: &mut TcpStream, last: &str) -> std::io::Result<()> {
         "usage": {"completion_tokens": 7, "total_tokens": if last.contains("huge") { 60000 } else { 1234 }}, "timings": {"predicted_per_second": 42.5}}))
 }
 
+/// Stands in for the pi coding agent: reads a file, then answers. "slow" waits to be stopped.
+const FAKE_PI: &str = r#"#!/bin/sh
+echo "$PWD $*" >> "$0.log"
+say() { printf '%s\n' "$1"; }
+say '{"type":"extension_ui_request","id":"1","method":"setStatus","statusKey":"huli","statusText":"ready"}'
+while read -r line; do
+  case "$line" in
+    *'"type":"abort"'*) say '{"type":"message_end","message":{"role":"assistant","stopReason":"aborted","usage":{}}}'
+      say '{"type":"agent_settled","aborted":true}' ;;
+    *'"type":"compact"'*) say '{"type":"compaction_start","reason":"manual"}'
+      say '{"type":"compaction_end","reason":"manual","result":{"summary":"all about foxes","estimatedTokensAfter":321}}'
+      say '{"type":"response","command":"compact","success":true}' ;;
+    *crash*) echo 'Error: the fox tripped' >&2; exit 3 ;;
+    *)
+      printf '%s\n' "$line" >> "$0.log"
+      say '{"type":"message_start","message":{"role":"assistant"}}'
+      say '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"where is it"}}'
+      say '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","usage":{"output":5,"totalTokens":100}}}'
+      say '{"type":"tool_execution_start","toolCallId":"t1","toolName":"read","args":{"path":"src/den.rs","limit":2}}'
+      case "$line" in *slow*) continue ;; esac
+      say '{"type":"tool_execution_end","toolCallId":"t1","toolName":"read","result":{"content":[{"type":"text","text":"fn den() {}\nfn paw() {}"}]},"isError":false}'
+      say '{"type":"message_start","message":{"role":"assistant"}}'
+      say '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"it is in the den"}}'
+      say '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"output":7,"totalTokens":1500}}}'
+      say '{"type":"agent_settled","aborted":false}' ;;
+  esac
+done
+"#;
+
 struct Window {
     h: Harness<'static>,
     dir: PathBuf,
@@ -126,11 +169,32 @@ impl Window {
     }
 
     fn reopen(dir: PathBuf, port: u16, command: &str) -> Self {
+        Self::with(dir, port, command, "no-pi", None)
+    }
+
+    /// Opens Code mode with a project that holds `src/den.rs`.
+    fn project(name: &str, port: u16, agent: Option<&str>) -> Self {
+        let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("den/src")).unwrap();
+        std::fs::write(dir.join("den/src/den.rs"), "fn den() {}\nfn paw() {}\n").unwrap();
+        let pi = dir.join("pi");
+        std::fs::write(&pi, FAKE_PI).unwrap();
+        std::fs::set_permissions(&pi, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let folder = dir.join("den");
+        Self::with(dir, port, "none", agent.unwrap_or(pi.to_str().unwrap()), Some(folder))
+    }
+
+    fn with(dir: PathBuf, port: u16, command: &str, agent: &str, folder: Option<PathBuf>) -> Self {
         let paths = Paths { config: dir.join("config"), data: dir.join("data") };
-        let config = Config { port, server_command: command.into(), ..Default::default() };
+        let config = Config { port, server_command: command.into(), agent_command: agent.into(), notify: false, ..Default::default() };
         let mut app = None;
         let h = Harness::builder().with_size([1200.0, 800.0]).allow_missing_glyphs().with_context_setup(theme::apply).build_ui(move |ui| {
-            let app = app.get_or_insert_with(|| App::new(ui.ctx(), paths.clone(), config.clone(), None));
+            let app = app.get_or_insert_with(|| {
+                let mut app = App::new(ui.ctx(), paths.clone(), config.clone(), None);
+                folder.iter().for_each(|f| app.open_folder(f.clone()));
+                app
+            });
             app.update();
             app.draw(ui);
         });
@@ -413,6 +477,173 @@ fn a_chat_works_in_every_layout() {
     w.see("echo: question 2");
     w.click("all chats");
     w.until("the list", |h| h.query_all_by_label("question 2").count() >= 2);
+}
+
+#[test]
+fn a_session_shows_what_the_agent_does() {
+    let (port, seen) = fake_server();
+    let mut w = Window::project("session", port, None);
+    w.see("start a session");
+    w.say("where is the den?");
+    w.see("it is in the den");
+    w.see("read src/den.rs:1-2");
+    w.see("7 tok");
+    w.see("ctx 1.5k/65.5k");
+    assert!(!w.shows("fn paw"), "results start closed");
+    w.click("read src/den.rs:1-2");
+    w.see("fn paw");
+    w.see("read only");
+    assert!(seen.chats.lock().unwrap().is_empty(), "only the agent asks the model");
+    let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
+    let start = log.lines().next().unwrap();
+    assert!(start.starts_with(w.dir.join("den").to_str().unwrap()), "{start}");
+    for part in ["--mode rpc", "--offline", "--provider huli", "--tools read,grep,find,ls ", "--no-extensions", "--no-mcp", "--no-approve"] {
+        assert!(start.contains(part), "{part} in {start}");
+    }
+    let models = std::fs::read_to_string(w.dir.join("data/agent/models.json")).unwrap();
+    assert!(models.contains(&format!("\"http://127.0.0.1:{port}/v1\"")), "{models}");
+
+    // Chats and sessions are apart, and each mode keeps what was open.
+    w.click("chat");
+    w.see("no chats yet");
+    w.say("hello");
+    w.see("echo: hello");
+    w.click("code");
+    w.see("it is in the den");
+    assert!(!w.shows("echo: hello"));
+
+    w.write("/compact");
+    w.h.key_press(Key::Enter);
+    w.see("the messages above are summarized");
+    w.see("ctx ~321/65.5k");
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::reopen(dir, port, "none");
+    w.click("code");
+    w.click("where is the den?");
+    w.see("it is in the den");
+}
+
+#[test]
+fn stop_ends_the_agent() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("session-stop", port, None);
+    w.say("slow look");
+    w.see("read src/den.rs");
+    w.click("stop");
+    w.see("ready");
+    w.see("stopped");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    w.say("again");
+    w.see("it is in the den");
+}
+
+#[test]
+fn problems_of_the_agent_are_shown() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("session-crash", port, None);
+    w.say("crash");
+    w.see("the fox tripped");
+    drop(w);
+    let mut w = Window::project("session-none", port, Some("/no/such/pi"));
+    w.say("hello");
+    w.see("is not installed");
+    w.h.hover_at(w.h.get_all_by_label("hello").next().unwrap().rect().center());
+    w.h.run_steps(3);
+    w.click("delete chat");
+    w.click("delete");
+    w.see("no sessions yet");
+}
+
+#[test]
+fn files_of_the_project_can_be_mentioned() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("session-files", port, None);
+    w.see("ready");
+    w.write("look at @DEN");
+    w.see("src/den.rs");
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+    w.write("please");
+    w.h.key_press(Key::Enter);
+    w.see("look at @src/den.rs please");
+    w.see("it is in the den");
+}
+
+/// Asks the real agent for one use of a tool, through a fake model that only obeys.
+fn attempt(w: &mut Window, tool: &str, args: Value) -> Value {
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    let before = w.saved().len();
+    w.say(&format!("use {tool} {args}"));
+    let done = |c: &Value| c["messages"].as_array().is_some_and(|m| m.len() > 2 && m.last().unwrap()["tokens"] != 0);
+    let dir = w.dir.clone();
+    let saved = || -> Vec<Value> {
+        let read = |e: std::io::Result<std::fs::DirEntry>| serde_json::from_slice(&std::fs::read(e.ok()?.path()).ok()?).ok();
+        std::fs::read_dir(dir.join("data/chats")).into_iter().flatten().filter_map(read).collect()
+    };
+    w.until("the agent to finish", |_| saved().len() > before && saved().iter().all(done));
+    w.see("ready");
+    let all = saved();
+    let newest = all.iter().max_by_key(|c| c["id"].as_str().unwrap().to_owned()).unwrap();
+    newest["messages"][1]["tools"][0].clone()
+}
+
+#[test]
+#[ignore = "needs the pi coding agent"]
+fn the_real_agent_reads_only_the_project() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("guard", port, Some("pi"));
+    let den = w.dir.join("den");
+    std::fs::write(w.dir.join("secret.txt"), "the secret").unwrap();
+    std::fs::create_dir(w.dir.join("den-other")).unwrap();
+    std::fs::write(w.dir.join("den-other/secret.txt"), "the secret").unwrap();
+    let link = |to: &Path, name: &str| std::os::unix::fs::symlink(to, den.join(name)).unwrap();
+    link(&w.dir.join("secret.txt"), "link.txt");
+    link(&w.dir, "up");
+    link(&den.join("src/den.rs"), "own.rs");
+    link(Path::new("/no/such/place"), "broken");
+
+    let allowed = [
+        ("read", json!({"path": "src/den.rs"})),
+        ("read", json!({"path": den.join("src/den.rs")})),
+        ("read", json!({"path": "@src/den.rs"})),
+        ("read", json!({"path": "own.rs"})),
+        ("ls", json!({})),
+        ("grep", json!({"pattern": "den"})),
+        ("find", json!({"pattern": "*.rs"})),
+    ];
+    for (tool, args) in allowed {
+        let t = attempt(&mut w, tool, args.clone());
+        assert!(t["failed"] == false && t["output"].as_str().unwrap().contains(if tool == "ls" { "src" } else { "den" }), "{tool} {args}: {t}");
+    }
+    let refused = [
+        ("read", json!({"path": w.dir.join("secret.txt")})),
+        ("read", json!({"path": "../secret.txt"})),
+        ("read", json!({"path": "src/../../secret.txt"})),
+        ("read", json!({"path": "../den-other/secret.txt"})),
+        ("read", json!({"path": "link.txt"})),
+        ("read", json!({"path": "up/secret.txt"})),
+        ("read", json!({"path": "@../secret.txt"})),
+        ("read", json!({"path": "~/.bashrc"})),
+        ("read", json!({"path": "broken"})),
+        ("grep", json!({"pattern": "secret", "path": ".."})),
+        ("grep", json!({"pattern": "secret", "path": "up"})),
+        ("find", json!({"pattern": "*.txt", "path": ".."})),
+        ("ls", json!({"path": "/"})),
+        ("bash", json!({"command": "touch made.txt"})),
+        ("write", json!({"path": "made.txt", "content": "x"})),
+        ("edit", json!({"path": "src/den.rs", "edits": [{"oldText": "den", "newText": "fox"}]})),
+    ];
+    for (tool, args) in refused {
+        let t = attempt(&mut w, tool, args.clone());
+        assert!(t["failed"] == true && !t["output"].as_str().unwrap().contains("the secret"), "{tool} {args}: {t}");
+    }
+    // Searching the whole project does not follow the links out of it.
+    let t = attempt(&mut w, "grep", json!({"pattern": "the secret"}));
+    assert!(!t["output"].as_str().unwrap().contains("the secret"), "{t}");
+    assert!(!den.join("made.txt").exists());
+    assert_eq!(std::fs::read_to_string(den.join("src/den.rs")).unwrap(), "fn den() {}\nfn paw() {}\n");
 }
 
 #[test]
@@ -792,4 +1023,37 @@ fn talks_to_a_real_server() {
     w.h.key_press(Key::Enter);
     w.see("PANCAKE");
     w.see("OSLO");
+}
+
+#[test]
+#[ignore = "needs the pi coding agent and a model server on port 8080"]
+fn a_real_session() {
+    let mut w = Window::project("live-session", 8080, Some("pi"));
+    w.patience = Duration::from_secs(20);
+    std::fs::write(w.dir.join("den/notes.txt"), "A line about nothing much at all.\n".repeat(250) + "The fox is called Marzipan.\n").unwrap();
+    w.say("Use the read tool on notes.txt. What is the fox called? Answer with the name only.");
+    w.see("Marzipan");
+    w.see("read notes.txt");
+    w.see("copy");
+    w.say("Count from 1 to 500, one number per line. Use no tools.");
+    w.until("some numbers", |h| h.query_all_by_label_contains("ctx").next().is_some() && h.query_all_by_label_contains("12").next().is_some());
+    w.click("stop");
+    w.see("stopped");
+    w.write("/compact");
+    w.h.key_press(Key::Enter);
+    w.see("the messages above are summarized");
+    // A new window and a new agent go on with the same session.
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::with(dir.clone(), 8080, "none", "pi", None);
+    w.patience = Duration::from_secs(20);
+    w.click("code");
+    w.click(&huli::store::title("Use the read tool on notes.txt. What is the fox called? Answer with the name only."));
+    w.say("Which name did you find? One word, no tools.");
+    let answer = || {
+        let read = |e: std::io::Result<std::fs::DirEntry>| serde_json::from_slice::<Value>(&std::fs::read(e.ok()?.path()).ok()?).ok();
+        let chat = std::fs::read_dir(dir.join("data/chats")).unwrap().find_map(read).unwrap();
+        chat["messages"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap_or("").to_owned()
+    };
+    w.until("the name again", |_| answer().contains("Marzipan"));
 }

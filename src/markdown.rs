@@ -264,6 +264,19 @@ fn code(ui: &mut Ui, i: usize, lang: &str, text: &str) {
     });
 }
 
+/// Code or other text that keeps its lines, in a box of at most this height.
+pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32) {
+    let t = t();
+    panel(t.surface, t.line, Margin::same(1)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ScrollArea::both().id_salt("box").max_height(height).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.add(Label::new(code_job(lang, text)).extend());
+            });
+        });
+    });
+}
+
 fn code_job(lang: &str, text: &str) -> LayoutJob {
     let t = t();
     let mut job = LayoutJob::default();

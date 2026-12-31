@@ -1,12 +1,12 @@
 //! Drawing the window.
 
-use super::commands::{AUTO_COMPACT, about, about_layout, percent};
+use super::commands::{AUTO_COMPACT, about, about_layout, mention, percent};
 use super::{App, Mode};
 use crate::files::{File, Kind as FileKind, Source};
 use crate::markdown::{self, Block};
 use crate::server::State;
 use crate::store::{
-    self, Chats, Config, Corners, Info, Input, Message, Messages, Panels, Preset, Role, Sampling, Status, Thinking, Width,
+    self, Chat, Chats, Config, Corners, Info, Input, Message, Messages, Panels, Preset, Role, Sampling, Status, Thinking, Tool, Width,
 };
 use crate::theme::{self, bold, regular, t};
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
@@ -15,7 +15,8 @@ use eframe::egui::{
     self, Align, Color32, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, Panel, Rect, RichText,
     ScrollArea, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// Width of the info panel.
 const INFO: f32 = 240.0;
@@ -42,6 +43,8 @@ pub struct ViewState {
     /// Parsed replies of the open chat, with the text length they were made from.
     parsed: HashMap<usize, (usize, Vec<Block>)>,
     thinking_open: HashMap<usize, bool>,
+    /// The uses of tools whose result is shown.
+    tools_open: HashSet<String>,
     summary_open: bool,
     /// Small versions of the open chat's pictures. `None` while one is loading or broken.
     thumbs: HashMap<String, Option<egui::TextureHandle>>,
@@ -75,6 +78,7 @@ impl Default for ViewState {
             heights: Vec::new(),
             parsed: HashMap::new(),
             thinking_open: HashMap::new(),
+            tools_open: HashSet::new(),
             summary_open: false,
             thumbs: HashMap::new(),
             loaded: Vec::new(),
@@ -114,6 +118,7 @@ impl ViewState {
         self.heights.clear();
         self.parsed.clear();
         self.thinking_open.clear();
+        self.tools_open.clear();
         self.summary_open = false;
         self.thumbs.clear();
         self.settings = None;
@@ -134,6 +139,16 @@ fn duration(ms: u64) -> String {
     match ms {
         0..1000 => format!("{ms} ms"),
         _ => format!("{:.1} s", ms as f64 / 1000.0),
+    }
+}
+
+/// A path with "~" for the home folder.
+fn short(path: &Path) -> String {
+    let home = std::env::var_os("HOME");
+    match home.and_then(|h| path.strip_prefix(h).ok().map(|p| p.display().to_string())) {
+        Some(rest) if rest.is_empty() => "~".into(),
+        Some(rest) => format!("~/{rest}"),
+        None => path.display().to_string(),
     }
 }
 
@@ -170,7 +185,6 @@ impl App {
             )
         });
         if new {
-            self.view.mode = Mode::Chat;
             self.open(None);
         }
         if side {
@@ -235,7 +249,7 @@ impl App {
         let main = tile(Margin { left: gap, right: gap, top: gap, bottom: below });
         egui::CentralPanel::default().frame(main).show(ui, |ui| {
             fixed(Panel::top("top"), 44.0, Frame::new()).show(ui, |ui| self.top_bar(ui));
-            let chat = self.view.mode == Mode::Chat && self.view.settings.is_none();
+            let chat = self.view.settings.is_none();
             let empty = self.current_chat().is_none_or(|c| c.messages.is_empty());
             let middle = layout.input == Input::Center && empty;
             if chat && !middle {
@@ -251,12 +265,14 @@ impl App {
             egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
                 if self.view.settings.is_some() {
                     self.settings(ui);
-                } else if self.view.mode == Mode::Code {
-                    welcome(ui, 0.36, "code", "Code mode is not available yet.");
                 } else if !empty {
                     self.conversation(ui);
                 } else {
-                    welcome(ui, if middle { 0.24 } else { 0.36 }, "start a chat", "Nothing you type leaves this computer.");
+                    if self.view.mode == Mode::Code {
+                        self.start_session(ui, if middle { 0.12 } else { 0.22 });
+                    } else {
+                        welcome(ui, if middle { 0.24 } else { 0.36 }, "start a chat", "Nothing you type leaves this computer.");
+                    }
                     if middle {
                         ui.add_space(22.0);
                         self.composer(ui, false);
@@ -313,8 +329,7 @@ impl App {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.mode_switch(ui));
             });
             ui.add_space(16.0);
-            let new = button("new chat").icon(Icon::Plus).kind(Kind::Row).width(width);
-            if new.enabled(self.view.mode == Mode::Chat).show(ui).clicked() {
+            if button(self.new_label()).icon(Icon::Plus).kind(Kind::Row).width(width).show(ui).clicked() {
                 self.open(None);
             }
             ui.add_space(4.0);
@@ -322,6 +337,10 @@ impl App {
             ui.add_space(4.0);
         });
         self.chat_list(ui);
+    }
+
+    fn new_label(&self) -> &'static str {
+        if self.view.mode == Mode::Code { "new session" } else { "new chat" }
     }
 
     fn toggle_settings(&mut self) {
@@ -353,14 +372,12 @@ impl App {
                 if icon_button(Icon::Sliders, "settings").show(ui).clicked() {
                     self.toggle_settings();
                 }
-                if icon_button(Icon::Plus, "new chat").enabled(self.view.mode == Mode::Chat).show(ui).clicked() {
+                if icon_button(Icon::Plus, self.new_label()).show(ui).clicked() {
                     self.open(None);
                 }
                 ui.add_space(6.0);
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    if self.view.mode == Mode::Chat {
-                        self.tab_list(ui);
-                    }
+                    self.tab_list(ui);
                 });
             });
         });
@@ -371,7 +388,7 @@ impl App {
         let t = t();
         let width = 150.0;
         let fit = ((ui.available_width() / width).floor() as usize).max(1);
-        let mut shown: Vec<(String, String)> = self.chats.iter().take(fit).map(|c| (c.id.clone(), c.title.clone())).collect();
+        let mut shown: Vec<(String, String)> = self.chats.iter().filter(|c| self.fits(c)).take(fit).map(|c| (c.id.clone(), c.title.clone())).collect();
         if let Some(c) = self.current_chat().filter(|c| shown.iter().all(|(id, _)| *id != c.id)) {
             shown.pop();
             shown.push((c.id.clone(), c.title.clone()));
@@ -517,9 +534,7 @@ impl App {
                 ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.ink));
             }
             if response.clicked() && !on {
-                self.view.mode = mode;
-                self.view.settings = None;
-                self.view.focus_input = true;
+                self.set_mode(mode);
             }
         }
     }
@@ -527,19 +542,32 @@ impl App {
     fn chat_list(&mut self, ui: &mut Ui) {
         let t = t();
         let find = self.view.search.trim().to_lowercase();
-        let rows: Vec<(String, String, i64)> = match self.view.mode {
-            Mode::Code => Vec::new(),
-            Mode::Chat => self
-                .chats
-                .iter()
-                .filter(|c| find.is_empty() || c.title.to_lowercase().contains(&find))
-                .map(|c| (c.id.clone(), c.title.clone(), c.updated))
-                .collect(),
+        let code = self.view.mode == Mode::Code;
+        let found = |c: &&Chat| {
+            let folder = c.folder.as_deref().map(short).unwrap_or_default();
+            find.is_empty() || c.title.to_lowercase().contains(&find) || folder.to_lowercase().contains(&find)
         };
+        let shown = self.chats.iter().filter(|c| self.fits(c)).filter(found);
+        // Chats are listed by day, sessions by project.
+        let mut rows: Vec<(String, String, String)> = shown
+            .map(|c| {
+                let heading = c.folder.as_deref().map_or_else(|| day(c.updated).to_owned(), short);
+                (c.id.clone(), c.title.clone(), heading)
+            })
+            .collect();
+        if code {
+            let mut order: Vec<String> = Vec::new();
+            for (.., folder) in &rows {
+                if !order.contains(folder) {
+                    order.push(folder.clone());
+                }
+            }
+            rows.sort_by_key(|(.., folder)| order.iter().position(|f| f == folder));
+        }
         if rows.is_empty() {
-            let note = match (self.view.mode, find.is_empty()) {
-                (Mode::Code, _) => "no sessions yet",
-                (_, true) => "no chats yet",
+            let note = match (find.is_empty(), code) {
+                (true, true) => "no sessions yet",
+                (true, false) => "no chats yet",
                 _ => "nothing found",
             };
             Frame::new().inner_margin(Margin { left: 19, right: 12, top: 12, bottom: 0 }).show(ui, |ui| {
@@ -548,13 +576,14 @@ impl App {
             return;
         }
         ScrollArea::vertical().id_salt("chats").auto_shrink(false).show(ui, |ui| {
-            let mut heading = "";
-            for (id, title, updated) in rows {
-                if day(updated) != heading {
-                    heading = day(updated);
+            let mut above = String::new();
+            for (id, title, heading) in rows {
+                if heading != above {
                     let (r, _) = ui.allocate_exact_size(vec2(t.sidebar - 1.0, 33.0), Sense::hover());
                     let at = pos2(r.left() + 19.0, r.bottom() - 4.0);
-                    ui.painter().text(at, egui::Align2::LEFT_BOTTOM, heading, regular(t.label), t.muted);
+                    let galley = elided(ui, &heading, regular(t.label), t.muted, t.sidebar - 32.0);
+                    ui.painter().galley(at - vec2(0.0, galley.size().y), galley, t.muted);
+                    above = heading;
                 }
                 self.chat_row(ui, &id, &title);
             }
@@ -643,8 +672,7 @@ impl App {
                 if icon_button(Icon::Side, "show sidebar").show(ui).clicked() {
                     self.toggle_sidebar();
                 }
-                if icon_button(Icon::Plus, "new chat").show(ui).clicked() {
-                    self.view.mode = Mode::Chat;
+                if icon_button(Icon::Plus, self.new_label()).show(ui).clicked() {
                     self.open(None);
                 }
             }
@@ -654,6 +682,14 @@ impl App {
                 self.stop_button(ui, Kind::Small);
             } else if button("start server").icon(Icon::Power).kind(Kind::Small).show(ui).clicked() {
                 self.start_server();
+            }
+            if let Some(folder) = self.current_chat().and_then(|c| c.folder.clone()) {
+                let label = format!("{}   read only", short(&folder));
+                let galley = elided(ui, &label, regular(t().small), t().muted, ui.available_width() * 0.6);
+                let (r, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &label));
+                ui.painter().galley(r.min, galley, t().muted);
+                response.on_hover_text(folder.display().to_string());
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
@@ -805,6 +841,36 @@ impl App {
         });
     }
 
+    /// The start of a session: choose its folder.
+    fn start_session(&mut self, ui: &mut Ui, down: f32) {
+        let about = match self.folder {
+            Some(_) => "The model can read this folder, and change nothing.",
+            None => "Choose the folder of a project. The model can read it, and change nothing.",
+        };
+        welcome(ui, down, "start a session", about);
+        ui.add_space(14.0);
+        let projects = self.projects();
+        centered(ui, 420.0, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            let width = ui.available_width();
+            for p in &projects {
+                let name = p.file_name().map_or_else(|| short(p), |n| n.to_string_lossy().into_owned());
+                let parent = p.parent().map(short).unwrap_or_default();
+                if line(ui, [&name, &parent, ""], 150.0, width, self.folder.as_ref() == Some(p), true).clicked() {
+                    self.folder = Some(p.clone());
+                    self.view.focus_input = true;
+                }
+            }
+            ui.add_space(4.0);
+            let choose = button("choose a folder").icon(Icon::Folder).kind(if projects.is_empty() { Kind::Normal } else { Kind::Quiet });
+            ui.vertical_centered(|ui| {
+                if choose.enabled(!self.choosing).show(ui).clicked() {
+                    self.choose_folder();
+                }
+            });
+        });
+    }
+
     fn conversation(&mut self, ui: &mut Ui) {
         let t = t();
         let Some(id) = self.current.clone() else { return };
@@ -819,7 +885,7 @@ impl App {
             .filter(|_| waiting)
             .and_then(|a| self.chats.iter().find(|c| c.id == a.chat))
             .map(|c| c.title.clone());
-        let can_retry = self.can_send();
+        let can_retry = self.can_retry();
         let can_edit = self.can_edit();
         let mut edit = false;
         let mut retry = false;
@@ -829,10 +895,12 @@ impl App {
         let view = &mut self.view;
         let messages = &self.chats[index].messages;
         let compact = self.chats[index].compact.as_ref();
+        let folder = self.chats[index].folder.as_deref();
         let question = messages.iter().rposition(|m| m.role == Role::User);
         ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
             centered(ui, column, |ui| {
-                ui.spacing_mut().item_spacing.y = if shape == Messages::Compact { 8.0 } else { 18.0 };
+                let gap = if shape == Messages::Compact { 8.0 } else { 18.0 };
+                ui.spacing_mut().item_spacing.y = gap;
                 ui.add_space(6.0);
                 view.heights.resize(messages.len(), (0.0, 0.0));
                 let width = ui.available_width();
@@ -840,6 +908,9 @@ impl App {
                     if let Some(c) = compact.filter(|c| c.from == i) {
                         summary(ui, &c.summary, &mut view.summary_open);
                     }
+                    // Between two uses of tools there is less room.
+                    let more = !m.tools.is_empty() && messages.get(i + 1).is_some_and(|m| m.role == Role::Assistant);
+                    ui.spacing_mut().item_spacing.y = if more { 6.0 } else { gap };
                     // Messages out of sight only take their space.
                     let (w, h) = view.heights[i];
                     let place = Rect::from_min_size(ui.cursor().min, vec2(width, h));
@@ -860,8 +931,8 @@ impl App {
                             if blocks.0 != m.text.len() {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
-                            let style = Style { shape, last, live, retry: last && can_retry };
-                            retry |= reply(ui, m, &blocks.1, open, &progress, style);
+                            let style = Style { folder, shape, last, live, retry: last && can_retry };
+                            retry |= reply(ui, m, &blocks.1, (open, &mut view.tools_open), &progress, style);
                         }
                     });
                     view.heights[i] = (width, r.response.rect.height());
@@ -907,6 +978,10 @@ impl App {
             }
         }
         let commands = self.commands();
+        let hint = match self.view.mode {
+            Mode::Chat => "message, or / for commands",
+            Mode::Code => "ask about the project, @ for a file, / for commands",
+        };
         let mut run = self.command_keys(ui, commands.len(), focused);
         centered(ui, self.column(), |ui| {
             let line = if focused { t.line.lerp_to_gamma(t.muted, 0.5) } else { t.line };
@@ -948,7 +1023,7 @@ impl App {
                         }
                         let r = egui::TextEdit::multiline(draft)
                             .id(key)
-                            .hint_text(RichText::new("message, or / for commands").color(t.muted))
+                            .hint_text(RichText::new(hint).color(t.muted))
                             // Tab moves through the commands while the list is open.
                             .lock_focus(!commands.is_empty())
                             .desired_rows(1)
@@ -985,7 +1060,8 @@ impl App {
                             _ if self.adding > 0 => "reading the file…",
                             _ if self.editing.is_some() => "editing: send replaces the last reply, esc cancels",
                             (false, _) => "start the server to send",
-                            (_, true) => "another chat is being answered, this one will wait",
+                            _ if self.view.mode == Mode::Code && self.project().is_none() => "choose a folder first",
+                            (_, true) => "another reply is being written, this one will wait",
                             _ => "",
                         };
                         ui.add(Label::new(RichText::new(hint).size(t.small).color(t.muted)).selectable(false).truncate());
@@ -1010,6 +1086,12 @@ impl App {
         if self.view.marked.1 != draft {
             if draft == "/" {
                 self.disk.load_skills();
+            }
+            if mention(draft).is_some()
+                && mention(&self.view.marked.1).is_none()
+                && let Some(folder) = self.project()
+            {
+                self.disk.list(folder.clone());
             }
             self.view.marked = (0, draft.to_owned());
             self.view.mark_moved = true;
@@ -1133,7 +1215,7 @@ impl App {
                     ui.add_space(6.0);
                     text(ui, s, t.small, t.muted);
                 };
-                label(ui, "instructions for every chat. short ones make replies start sooner");
+                label(ui, "instructions for every chat. short ones make replies start sooner. code mode has its own");
                 panel(t.bg, t.line, Margin::symmetric(8, 6)).show(ui, |ui| {
                     egui::TextEdit::multiline(&mut c.system_prompt)
                         .desired_rows(3)
@@ -1149,6 +1231,11 @@ impl App {
                     c.auto_compact = choices(ui, c.auto_compact, &options).unwrap_or(c.auto_compact);
                 });
                 label(ui, "summarizes the older messages when the context is this full. the chat stays visible");
+                setting(ui, "notify", &mut |ui| {
+                    let options = [(true, "on".to_owned()), (false, "off".to_owned())];
+                    c.notify = choices(ui, c.notify, &options).unwrap_or(c.notify);
+                });
+                label(ui, "tells the desktop when a long reply is ready and this window is not in use");
                 ui.add_space(18.0);
                 heading(ui, "parameters");
                 label(ui, "drag a number, or click to type. auto leaves it to the server");
@@ -1163,6 +1250,8 @@ impl App {
                 heading(ui, "server");
                 label(ui, "program that starts the server");
                 input(ui, &mut c.server_command, "~/.local/bin/qwenrs", width);
+                label(ui, "program for code mode, the pi coding agent");
+                input(ui, &mut c.agent_command, "pi", width);
                 label(ui, "port of the server on this computer");
                 number(ui, egui::DragValue::new(&mut c.port).range(1..=65535));
                 label(ui, "the font, sizes, and colors for every theme can be changed in this file");
@@ -1361,7 +1450,8 @@ fn command_list(area: &egui::Response, above: bool, commands: &[super::commands:
             ui.spacing_mut().scroll.fade.strength = 0.0; // it would dim the marked line
             ScrollArea::vertical().id_salt("commands").max_height(27.0 * 9.0).show(ui, |ui| {
                 let longest = commands.iter().map(|c| c.name.chars().count()).max().unwrap_or(0);
-                let names = (longest as f32 * t.text * 0.6).min(width * 0.4);
+                let most = if commands.iter().all(|c| c.about.is_empty()) { width - 50.0 } else { width * 0.4 };
+                let names = (longest as f32 * t.text * 0.6).min(most);
                 for (i, c) in commands.iter().enumerate() {
                     let r = line(ui, [&c.name, &c.about, &c.note], names, width, i == marked, c.ready);
                     if i == marked && moved {
@@ -1792,7 +1882,9 @@ fn user_message(
 }
 
 #[derive(Clone, Copy)]
-struct Style {
+struct Style<'a> {
+    /// The project of a session.
+    folder: Option<&'a Path>,
     shape: Messages,
     last: bool,
     live: bool,
@@ -1800,9 +1892,16 @@ struct Style {
 }
 
 /// Draws a reply. Returns true when "retry" was clicked.
-fn reply(ui: &mut Ui, m: &Message, blocks: &[Block], open: &mut bool, progress: &str, style: Style) -> bool {
+fn reply(
+    ui: &mut Ui,
+    m: &Message,
+    blocks: &[Block],
+    (open, tools_open): (&mut bool, &mut HashSet<String>),
+    progress: &str,
+    style: Style<'_>,
+) -> bool {
     let t = t();
-    let Style { shape, last, live, retry: can_retry } = style;
+    let Style { folder, shape, last, live, retry: can_retry } = style;
     let mut retry = false;
     let frame = match shape {
         Messages::Boxes => panel(t.raised, t.line, Margin::symmetric(14, 9)),
@@ -1821,7 +1920,17 @@ fn reply(ui: &mut Ui, m: &Message, blocks: &[Block], open: &mut bool, progress: 
         if !blocks.is_empty() {
             ui.scope(|ui| markdown::show(ui, blocks));
         }
-        if live && m.text.is_empty() && m.thinking.is_empty() {
+        if !m.tools.is_empty() {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for tool in &m.tools {
+                    ui.push_id(&tool.id, |ui| tool_card(ui, tool, folder, tools_open));
+                }
+            });
+        }
+        // Also while the model reads what the tools returned.
+        let read = !m.tools.is_empty() && m.tools.iter().all(|t| t.done);
+        if live && (read || m.text.is_empty() && m.thinking.is_empty() && m.tools.is_empty()) {
             text(ui, progress, t.text, t.muted);
         }
         if let Some(e) = &m.error {
@@ -1832,7 +1941,8 @@ fn reply(ui: &mut Ui, m: &Message, blocks: &[Block], open: &mut bool, progress: 
         }
         // Dense lines leave no room for actions on older replies.
         let dense = shape == Messages::Compact && !last;
-        if live || dense || (m.text.is_empty() && m.tokens == 0 && !m.stopped && !can_retry) {
+        let between = !m.tools.is_empty() && !last;
+        if live || dense || between || (m.text.is_empty() && m.tokens == 0 && !m.stopped && !can_retry) {
             return;
         }
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 22.0), Layout::left_to_right(Align::Center), |ui| {
@@ -1865,6 +1975,72 @@ fn reply(ui: &mut Ui, m: &Message, blocks: &[Block], open: &mut bool, progress: 
         });
     });
     retry
+}
+
+/// What a tool was asked to do, in a few words, and the language of its output.
+fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
+    let get = |key: &str| tool.args[key].as_str().unwrap_or_default();
+    let path = Path::new(get("path"));
+    let path = folder.and_then(|f| path.strip_prefix(f).ok()).unwrap_or(path).display().to_string();
+    let path = if path.is_empty() { "." } else { path.as_str() };
+    match tool.name.as_str() {
+        "read" => {
+            let lines = match (tool.args["offset"].as_u64(), tool.args["limit"].as_u64()) {
+                (from, Some(n)) => format!(":{}-{}", from.unwrap_or(1), from.unwrap_or(1) + n.max(1) - 1),
+                (Some(from), None) => format!(":{from}-"),
+                _ => String::new(),
+            };
+            let language = Path::new(path).extension().map(|e| e.to_string_lossy().into_owned());
+            (format!("{path}{lines}"), language.unwrap_or_default())
+        }
+        "grep" | "find" => {
+            let place = if path == "." { String::new() } else { format!(" in {path}") };
+            let only = if get("glob").is_empty() { String::new() } else { format!(" ({})", get("glob")) };
+            (format!("{}{place}{only}", get("pattern")), String::new())
+        }
+        "ls" => (path.to_owned(), String::new()),
+        _ => (tool.args.to_string(), String::new()),
+    }
+}
+
+/// One use of a tool: a line that opens to show what came back.
+fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, shown: &mut HashSet<String>) {
+    let t = t();
+    let (what, language) = describe(tool, folder);
+    let open = shown.contains(&tool.id);
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, format!("{} {what}", tool.name)));
+    let p = ui.painter();
+    if response.hovered() || open {
+        p.rect_filled(r, t.radius * 0.6, t.surface);
+    }
+    let icon = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), vec2(11.0, 11.0));
+    (if open { Icon::Down } else { Icon::Right }).paint(p, icon, t.muted);
+    let (note, color) = match () {
+        _ if !tool.done => ("…".to_owned(), t.muted),
+        _ if tool.failed && tool.output == "stopped" => ("stopped".into(), t.muted),
+        _ if tool.failed => ("failed".into(), t.error),
+        _ if tool.lines == 1 => ("1 line".into(), t.muted),
+        _ => (format!("{} lines", tool.lines), t.muted),
+    };
+    let put = |text: &str, font, color, x: f32, room: f32| {
+        let galley = elided(ui, text, font, color, room);
+        let width = galley.size().x;
+        p.galley(pos2(x, r.center().y - galley.size().y / 2.0).round(), galley, color);
+        width
+    };
+    let end = note.chars().count() as f32 * t.small * 0.62;
+    put(&note, regular(t.small), color, r.right() - end - 10.0, end + 4.0);
+    let x = r.left() + 26.0;
+    let x = x + put(&tool.name, regular(t.small), t.accent, x, 120.0) + 9.0;
+    put(what.lines().next().unwrap_or_default(), regular(t.small), t.ink, x, r.right() - end - 24.0 - x);
+    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !shown.remove(&tool.id) {
+        shown.insert(tool.id.clone());
+    }
+    if open && tool.done {
+        let output = if tool.output.is_empty() { "nothing" } else { tool.output.trim_end() };
+        markdown::code_box(ui, if tool.failed { "" } else { &language }, output, 320.0);
+    }
 }
 
 /// The line between the messages that are summarized and those that are still sent.

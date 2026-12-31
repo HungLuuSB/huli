@@ -2,6 +2,15 @@ use eframe::egui;
 use huli::{app::App, store, theme};
 
 fn main() -> eframe::Result {
+    let folder = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let folder = match folder.as_ref().map(std::fs::canonicalize) {
+        Some(Ok(f)) if f.is_dir() => Some(f),
+        Some(_) => {
+            eprintln!("usage: huli [project folder]");
+            std::process::exit(2);
+        }
+        None => None,
+    };
     let paths = store::Paths::from_env();
     let (config, config_problem) = store::load_config(&paths);
     let theme_problem = theme::init(std::fs::read_to_string(paths.theme()).ok().as_deref());
@@ -19,7 +28,11 @@ fn main() -> eframe::Result {
         options,
         Box::new(move |cc| {
             theme::apply(&cc.egui_ctx);
-            Ok(Box::new(App::new(&cc.egui_ctx, paths, config, config_problem.or(theme_problem))))
+            let mut app = App::new(&cc.egui_ctx, paths, config, config_problem.or(theme_problem));
+            if let Some(f) = folder {
+                app.open_folder(f);
+            }
+            Ok(Box::new(app))
         }),
     )
 }

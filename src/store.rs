@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
@@ -33,6 +34,9 @@ pub struct Message {
     #[serde(skip_serializing_if = "String::is_empty")]
     pub thinking: String,
     pub think_ms: u64,
+    /// What the model did after writing this, in a session.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
     /// Unix time in seconds.
     pub at: i64,
     pub tokens: u64,
@@ -69,6 +73,7 @@ impl Message {
             files: Vec::new(),
             thinking: String::new(),
             think_ms: 0,
+            tools: Vec::new(),
             at: chrono::Local::now().timestamp(),
             tokens: 0,
             per_second: 0.0,
@@ -81,12 +86,29 @@ impl Message {
     }
 }
 
+/// One use of a tool, such as reading a file.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tool {
+    pub id: String,
+    pub name: String,
+    pub args: serde_json::Value,
+    pub output: String,
+    /// Lines of the whole output, which is kept only up to a limit.
+    pub lines: usize,
+    pub failed: bool,
+    pub done: bool,
+}
+
+/// A conversation: a chat, or a session of the agent when it has a folder.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chat {
     pub id: String,
     pub title: String,
     pub updated: i64,
     pub messages: Vec<Message>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compact: Option<Compact>,
 }
@@ -111,6 +133,7 @@ impl Chat {
             title: title(first),
             updated: now.timestamp(),
             messages: Vec::new(),
+            folder: None,
             compact: None,
         }
     }
@@ -157,6 +180,8 @@ pub struct Config {
     pub port: u16,
     /// Program that starts the model server.
     pub server_command: String,
+    /// The agent for Code mode.
+    pub agent_command: String,
     pub system_prompt: String,
     pub temperature: f32,
     pub thinking: Thinking,
@@ -164,6 +189,8 @@ pub struct Config {
     pub thinking_budget: u32,
     /// How full the context gets, in percent, before older messages are summarized. 0 is never.
     pub auto_compact: u32,
+    /// Tell the desktop when a long reply is ready and the window is not in use.
+    pub notify: bool,
     /// The name of the color theme.
     pub theme: String,
     pub sampling: Sampling,
@@ -305,11 +332,13 @@ impl Default for Config {
         Self {
             port: 8080,
             server_command: "~/.local/bin/qwenrs".into(),
+            agent_command: "pi".into(),
             system_prompt: "You are Huli, a helpful assistant. Answer clearly and to the point.".into(),
             temperature: 0.7,
             thinking: Thinking::Off,
             thinking_budget: 0,
             auto_compact: 80,
+            notify: true,
             theme: theme::NAMES[0].into(),
             sampling: Sampling::default(),
             layout: Layout::default(),
@@ -341,7 +370,7 @@ impl Paths {
         self.config.join("theme.toml")
     }
 
-    fn skills(&self) -> PathBuf {
+    pub fn skills(&self) -> PathBuf {
         self.config.join("skills")
     }
 
@@ -356,6 +385,15 @@ impl Paths {
 
     fn chats(&self) -> PathBuf {
         self.data.join("chats")
+    }
+
+    /// What the agent keeps: its settings, and its own record of every session.
+    pub fn agent(&self) -> PathBuf {
+        self.data.join("agent")
+    }
+
+    pub fn session(&self, id: &str) -> PathBuf {
+        self.agent().join("sessions").join(format!("{id}.jsonl"))
     }
 }
 
@@ -386,6 +424,8 @@ enum Job {
     Remove(Vec<String>),
     Config(Box<Config>),
     Skills,
+    /// The files of a project.
+    List(PathBuf),
 }
 
 pub struct Disk {
@@ -413,7 +453,13 @@ impl Disk {
                     Job::Save(c) => serde_json::to_vec_pretty(c)
                         .map_err(io::Error::other)
                         .and_then(|b| write(&paths.chats().join(format!("{}.json", c.id)), &b)),
-                    Job::Delete(id) => remove(&paths.chats().join(format!("{id}.json"))),
+                    Job::Delete(id) => {
+                        remove(&paths.chats().join(format!("{id}.json"))).and(remove(&paths.session(id)))
+                    }
+                    Job::List(folder) => {
+                        events.send(Event::Listed(folder.clone(), list(folder)));
+                        Ok(())
+                    }
                     Job::Remove(copies) => copies.iter().try_for_each(|c| remove(&paths.files().join(c))),
                     Job::Config(c) => toml::to_string_pretty(c)
                         .map_err(io::Error::other)
@@ -425,7 +471,7 @@ impl Disk {
                         Job::Delete(_) => "delete the chat",
                         Job::Remove(_) => "delete the copy of a file",
                         Job::Config(_) => "save the settings",
-                        Job::Skills => "read the skills",
+                        Job::Skills | Job::List(_) => "read the folder",
                     };
                     events.send(Event::Problem(format!("cannot {what}: {e}")));
                 }
@@ -459,6 +505,10 @@ impl Disk {
         self.send(Job::Skills);
     }
 
+    pub fn list(&self, folder: PathBuf) {
+        self.send(Job::List(folder));
+    }
+
     pub fn save_config(&self, config: &Config) {
         self.send(Job::Config(Box::new(config.clone())));
     }
@@ -472,6 +522,19 @@ impl Drop for Disk {
             let _ = t.join();
         }
     }
+}
+
+/// The files of a project, without those that git ignores.
+fn list(folder: &Path) -> Vec<String> {
+    let out = Command::new("fd")
+        .args(["--type", "f", "--hidden", "--exclude", ".git", "--strip-cwd-prefix", "--max-results", "20000"])
+        .current_dir(folder)
+        .stderr(Stdio::null())
+        .output();
+    let mut files: Vec<String> =
+        out.map(|o| String::from_utf8_lossy(&o.stdout).lines().map(str::to_owned).collect()).unwrap_or_default();
+    files.sort_unstable();
+    files
 }
 
 fn remove(path: &Path) -> io::Result<()> {

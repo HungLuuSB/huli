@@ -1,6 +1,6 @@
 //! Commands typed into the message box, such as "/new".
 
-use super::{App, Mode};
+use super::App;
 use crate::server::State;
 use crate::store::{Corners, Preset, Role, Thinking};
 use crate::theme;
@@ -25,6 +25,8 @@ enum Action {
     Settings,
     /// Puts the skill's name into the message box, to be followed by a question.
     Skill(String),
+    /// Completes the name of a file of the project.
+    File(String),
 }
 
 const ALL: [(&str, &str, Action); 12] = [
@@ -54,6 +56,13 @@ pub struct Command {
 
 /// The choices for compacting by itself, in percent of the context. 0 is never.
 pub const AUTO_COMPACT: [u32; 6] = [0, 50, 60, 70, 80, 90];
+
+/// Splits a text before an unfinished "@name" at its end.
+pub fn mention(draft: &str) -> Option<(&str, &str)> {
+    let start = draft.rfind(char::is_whitespace).map_or(0, |i| i + draft[i..].chars().next().map_or(0, char::len_utf8));
+    let (before, word) = draft.split_at(start);
+    Some((before, word.strip_prefix('@')?))
+}
 
 pub fn percent(p: u32) -> String {
     if p == 0 { "off".into() } else { p.to_string() + "%" }
@@ -85,9 +94,12 @@ impl App {
     /// The commands that fit what is typed so far. Empty for a normal message, also
     /// for one that starts with a path like "/etc".
     pub fn commands(&self) -> Vec<Command> {
-        let Some(draft) = self.drafts.get(&self.current).filter(|d| d.starts_with('/')) else { return Vec::new() };
+        let Some(draft) = self.drafts.get(&self.current) else { return Vec::new() };
         if self.view.dismissed.as_ref() == Some(draft) {
             return Vec::new();
+        }
+        if !draft.starts_with('/') {
+            return self.mentions(draft);
         }
         let typed = draft.to_lowercase();
         if let Some(level) = typed.strip_prefix("/thinking ").or_else(|| typed.strip_prefix("/think ")) {
@@ -157,6 +169,42 @@ impl App {
         own.chain(skills).filter(|c| c.name.starts_with(&typed)).collect()
     }
 
+    /// The files of the project that fit an unfinished "@name" at the end of the text.
+    fn mentions(&self, draft: &str) -> Vec<Command> {
+        let (Some((_, name)), Some(project)) = (mention(draft), self.project()) else { return Vec::new() };
+        let Some((_, files)) = self.listed.as_ref().filter(|(folder, _)| folder == project) else { return Vec::new() };
+        let name = name.to_lowercase();
+        let rank = |path: &str| {
+            let path = path.to_lowercase();
+            let file = path.rsplit('/').next().unwrap_or(&path);
+            match () {
+                _ if file.starts_with(&name) => Some(0),
+                _ if file.contains(&name) => Some(1),
+                _ if path.contains(&name) => Some(2),
+                _ => None,
+            }
+        };
+        let mut fits: Vec<(u8, &String)> = files.iter().filter_map(|f| Some((rank(f)?, f))).collect();
+        fits.sort_by_key(|(rank, f)| (*rank, f.len()));
+        fits.into_iter()
+            .take(50)
+            .map(|(_, f)| Command {
+                name: f.clone(),
+                about: String::new(),
+                note: String::new(),
+                ready: true,
+                action: Action::File(f.clone()),
+            })
+            .collect()
+    }
+
+    /// The agent reads its skills itself, and only needs the name.
+    pub fn skill_call(&self, text: &str) -> Option<String> {
+        self.with_skill(text)?;
+        let rest = text.strip_prefix('/')?;
+        Some(format!("/skill:{}", rest.strip_prefix("skill:").unwrap_or(rest)))
+    }
+
     /// The text to send for a message that starts with a skill's name.
     pub fn with_skill(&self, text: &str) -> Option<String> {
         let rest = text.strip_prefix('/')?;
@@ -176,9 +224,9 @@ impl App {
 
     fn ready(&self, action: &Action) -> bool {
         match action {
-            Action::Retry => self.can_send() && self.current_chat().is_some_and(|c| !c.messages.is_empty()),
+            Action::Retry => self.can_retry() && self.current_chat().is_some_and(|c| !c.messages.is_empty()),
             Action::Copy => self.last_reply().is_some(),
-            Action::Compact => self.can_send() && self.current_chat().is_some_and(|c| super::coverable(c, self.snapshot.ctx).is_some()),
+            Action::Compact => self.can_send() && self.can_compact(),
             Action::Unload => self.can_unload(),
             _ => true,
         }
@@ -195,6 +243,10 @@ impl App {
             Action::Layouts => Some("/layout ".to_owned()),
             Action::AutoCompacts => Some("/autocompact ".to_owned()),
             Action::Skill(name) => Some(format!("/{name} ")),
+            Action::File(path) => {
+                let draft = self.drafts.get(&self.current).map_or("", |d| d.as_str());
+                mention(draft).map(|(before, _)| format!("{before}@{path} "))
+            }
             _ => None,
         };
         if let Some(start) = start {
@@ -204,10 +256,7 @@ impl App {
         }
         self.drafts.remove(&self.current);
         match command.action {
-            Action::New => {
-                self.view.mode = Mode::Chat;
-                self.open(None);
-            }
+            Action::New => self.open(None),
             Action::Level(level) => self.set_thinking(level),
             Action::Theme(name) => self.set_theme(ctx, name),
             Action::Layout(p) => self.set_layout(ctx, self.config.layout.with(p)),
@@ -226,7 +275,7 @@ impl App {
             }
             Action::Unload => self.unload(),
             Action::Settings => self.view.settings = Some(self.config.clone()),
-            Action::Think | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) => {}
+            Action::Think | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) | Action::File(_) => {}
         }
     }
 
@@ -263,5 +312,19 @@ impl App {
         config.thinking = level;
         self.set_config(config);
         self.view.focus_input = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mention;
+
+    #[test]
+    fn mentions_are_at_the_end() {
+        assert_eq!(mention("look at @src/a"), Some(("look at ", "src/a")));
+        assert_eq!(mention("@"), Some(("", "")));
+        assert_eq!(mention("ä\u{3000}@x"), Some(("ä\u{3000}", "x")));
+        assert_eq!(mention("me@home"), None);
+        assert_eq!(mention("@done "), None);
     }
 }
