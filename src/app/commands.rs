@@ -22,6 +22,7 @@ enum Action {
     AutoCompact(u32),
     Add,
     Retry,
+    Undo(bool),
     Copy,
     Unload,
     Settings,
@@ -32,7 +33,7 @@ enum Action {
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 16] = [
+const ALL: [(&str, &str, Action); 18] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/thinking", "choose how long the model thinks", Action::Think),
@@ -44,6 +45,8 @@ const ALL: [(&str, &str, Action); 16] = [
     ("/compact", "summarize the older messages, to make room", Action::Compact),
     ("/autocompact", "do that by itself when the context is this full", Action::AutoCompacts),
     ("/retry", "ask for the last reply again", Action::Retry),
+    ("/undo", "in code mode: take back what the model changed in the files", Action::Undo(false)),
+    ("/redo", "bring back what you undid", Action::Undo(true)),
     ("/copy", "copy the last reply", Action::Copy),
     ("/unload", "free the video memory", Action::Unload),
     ("/tools", "see what the model can do, and what it has to ask for", Action::Tools),
@@ -253,6 +256,7 @@ impl App {
     fn ready(&self, action: &Action) -> bool {
         match action {
             Action::Retry => self.can_retry() && self.current_chat().is_some_and(|c| !c.messages.is_empty()),
+            Action::Undo(redo) => self.can_undo(*redo),
             Action::Copy => self.last_reply().is_some(),
             Action::Plan => self.view.mode == super::Mode::Code,
             Action::Compact => self.can_send() && self.can_compact(),
@@ -306,6 +310,7 @@ impl App {
             }
             Action::Add => self.choose_files(),
             Action::Retry => self.retry(),
+            Action::Undo(redo) => self.undo(redo, false),
             Action::Copy => {
                 if let Some(text) = self.last_reply() {
                     ctx.copy_text(text.to_owned());

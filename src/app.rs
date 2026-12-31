@@ -16,6 +16,7 @@ use crate::skills::Skills;
 use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, Paths, Role, Sampling, Thinking, Tool, Unsent, expand, last_mode, list, title};
 use crate::theme;
 use crate::tree;
+use crate::undo;
 use crate::web;
 use eframe::egui;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -61,6 +62,8 @@ pub enum Event {
     /// What was in the message boxes when Huli closed.
     Unsent(Vec<Unsent>),
     Skills(Skills),
+    /// The changes of this turn of a session were undone, or done again.
+    Undone(String, usize, Result<undo::Outcome, String>),
     Problem(String),
     /// What a command of the user puts out: its chat, its number there, and the output.
     Shell(String, String, shell::Output),
@@ -111,6 +114,8 @@ struct Active {
     used: usize,
     /// Set while a summary is written instead of a reply.
     summary: Option<Summary>,
+    /// The place of the question in the chat.
+    turn: Option<usize>,
     part: Part,
     /// The agent was told to stop and has not ended yet.
     stopping: bool,
@@ -249,6 +254,8 @@ pub struct App {
     compared: Instant,
     /// Files being read.
     adding: usize,
+    /// Files are being put back.
+    undoing: bool,
     choosing: bool,
     /// The message of the open chat that the draft will replace.
     editing: Option<usize>,
@@ -305,6 +312,7 @@ impl App {
             unsent: None,
             compared: Instant::now(),
             adding: 0,
+            undoing: false,
             choosing: false,
             editing: None,
             allowed: HashMap::new(),
@@ -389,6 +397,7 @@ impl App {
                 Event::Unsent(all) => self.restore(all),
                 Event::Shell(chat, tool, output) => self.ran(&chat, &tool, output),
                 Event::Skills(s) => self.skills = s,
+                Event::Undone(id, turn, result) => self.undone(&id, turn, result),
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
                 Event::Agent(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => {
@@ -1131,6 +1140,7 @@ impl App {
                 calling: String::new(),
                 used: 0,
                 summary,
+                turn: None,
                 part: Part::None,
                 stopping: false,
                 questions: VecDeque::new(),
@@ -1150,16 +1160,19 @@ impl App {
     fn start_agent(&mut self, w: Waiting, folder: PathBuf) {
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == w.chat) else { return };
         let compact = w.compact.is_some();
+        let mut turn = None;
         let task = match w.compact {
             Some(wish) => Task::Compact(wish),
             None => {
                 let m = chat.messages.last().cloned().unwrap_or_default();
-                let ran = shell::results(&mut chat.messages);
+                let ran = shell::results(&mut chat.messages) + &chat.news();
+                turn = Some(chat.messages.len() - 1);
                 chat.messages.push(Message::new(Role::Assistant, String::new()));
                 Task::Ask { text: if m.prompt.is_empty() { m.text } else { m.prompt } + &ran, files: m.files }
             }
         };
-        let job = self.job(folder, self.paths.session(&w.chat), task);
+        let undo = turn.map(|t| self.paths.undo(&w.chat).join(t.to_string()));
+        let job = agent::Job { undo, ..self.job(folder, self.paths.session(&w.chat), task) };
         self.next_id += 1;
         self.active = Some(Active {
             id: self.next_id,
@@ -1172,6 +1185,7 @@ impl App {
             calling: String::new(),
             used: 0,
             summary: compact.then(|| Summary { text: String::new(), from: 0 }),
+            turn,
             part: w.part,
             stopping: false,
             questions: VecDeque::new(),
@@ -1204,6 +1218,7 @@ impl App {
             web: c.web,
             helper: false,
             changes: false,
+            undo: None,
             task,
         }
     }
@@ -1383,6 +1398,9 @@ impl App {
         let Some(mut a) = self.active.take() else { return };
         let steers = std::mem::take(&mut a.steers);
         let Some(chat) = self.chat_mut(&a.chat) else { return self.next() };
+        if let Some(turn) = a.turn {
+            note_changes(chat, turn);
+        }
         let mut lost = None;
         if let Some(m) = chat.messages.last_mut().filter(|m| m.role == Role::Assistant) {
             end_tools(m);
@@ -1423,6 +1441,48 @@ impl App {
             }
         }
         self.next();
+    }
+
+    /// Whether changes of the agent in the open session can be undone, or done again.
+    fn can_undo(&self, redo: bool) -> bool {
+        let Some(chat) = self.current_chat() else { return false };
+        !self.undoing && !self.is_active(&chat.id) && !self.is_waiting(&chat.id) && chat.changed_last(redo).is_some()
+    }
+
+    /// Takes back what the agent changed in its last turn, or brings that back.
+    fn undo(&mut self, redo: bool, force: bool) {
+        self.view.focus_input = true;
+        self.view.replaces = None;
+        if !self.can_undo(redo) {
+            return;
+        }
+        let Some(chat) = self.current_chat() else { return };
+        let Some(turn) = chat.changed_last(redo).and_then(|i| chat.messages[i].changed.as_ref()).map(|c| c.turn) else { return };
+        let (id, dir, events) = (chat.id.clone(), self.paths.undo(&chat.id).join(turn.to_string()), self.events.clone());
+        self.undoing = true;
+        std::thread::spawn(move || events.send(Event::Undone(id, turn, undo::swap(&dir, redo, force))));
+    }
+
+    fn undone(&mut self, id: &str, turn: usize, result: Result<undo::Outcome, String>) {
+        self.undoing = false;
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
+        match result {
+            Ok(undo::Outcome::Done) => {
+                if let Some(c) = chat.messages.iter_mut().filter_map(|m| m.changed.as_mut()).find(|c| c.turn == turn) {
+                    c.undone = !c.undone;
+                    c.news = !c.news;
+                }
+                self.disk.save(chat);
+                self.check_git();
+            }
+            Ok(undo::Outcome::Changed(_)) if self.current.as_deref() != Some(id) => {}
+            Ok(undo::Outcome::Changed(files)) => {
+                let folder = chat.folder.clone().unwrap_or_default();
+                let short = |p: &PathBuf| p.strip_prefix(&folder).unwrap_or(p).display().to_string();
+                self.view.replaces = Some((turn, files.iter().map(short).collect()));
+            }
+            Err(e) => self.problem = Some(e),
+        }
     }
 
     /// Reads the plan the model has made, or gives it the next step. Returns true when it goes on.
@@ -2086,6 +2146,23 @@ fn end_tools(m: &mut Message) {
 /// The page that a question is about.
 fn address(q: &Question) -> Option<&str> {
     q.input["url"].as_str().map(|u| u.trim().trim_end_matches('/')).filter(|u| web::host(u).is_some())
+}
+
+/// Remembers at the end of a turn which files the agent changed in it.
+fn note_changes(chat: &mut Chat, turn: usize) {
+    let folder = chat.folder.clone().unwrap_or_default();
+    let mut files: Vec<String> = Vec::new();
+    let tools = chat.messages.iter().skip(turn).filter(|m| m.role == Role::Assistant).flat_map(|m| &m.tools);
+    for t in tools.filter(|t| t.done && !t.failed && matches!(t.name.as_str(), "edit" | "write")) {
+        let path = std::path::Path::new(t.args["path"].as_str().unwrap_or_default().trim_start_matches('@'));
+        let name = path.strip_prefix(&folder).unwrap_or(path).display().to_string();
+        if !files.contains(&name) {
+            files.push(name);
+        }
+    }
+    if let Some(m) = chat.messages.last_mut().filter(|_| !files.is_empty()) {
+        m.changed = Some(crate::store::Changed { turn, files, ..Default::default() });
+    }
 }
 
 /// Whether the user or an earlier result wrote the address of this page.

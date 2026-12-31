@@ -11,6 +11,7 @@ use crate::git;
 use crate::server;
 use crate::shell;
 use crate::store::{Sampling, Thinking, Tool, write};
+use crate::undo;
 use crate::web;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -106,6 +107,8 @@ pub struct Job {
     pub helper: bool,
     /// Add the changes that are not committed to the task.
     pub changes: bool,
+    /// Where the files go as they were, before the agent changes them.
+    pub undo: Option<PathBuf>,
     pub task: Task,
 }
 
@@ -263,6 +266,7 @@ impl Agent {
                 *path = full;
             }
         }
+        job.undo = job.undo.and_then(|p| std::path::absolute(p).ok());
         let (tx, rx) = channel();
         let lines = tx.clone();
         std::thread::spawn(move || {
@@ -449,6 +453,10 @@ fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
     };
     if job.skills.is_dir() {
         c.arg("--skill").arg(&job.skills);
+    }
+    if let Some(dir) = &job.undo {
+        dir.parent().into_iter().for_each(undo::prune);
+        c.env("HULI_UNDO", dir);
     }
     c.current_dir(&job.folder)
         .stdin(Stdio::piped())

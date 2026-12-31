@@ -19,4 +19,5 @@ pub mod store;
 pub mod theme;
 pub mod tree;
 pub mod ui;
+pub mod undo;
 pub mod web;

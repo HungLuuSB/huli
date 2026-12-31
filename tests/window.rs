@@ -1418,6 +1418,75 @@ fn the_real_agent_reads_only_the_project() {
 
 #[test]
 #[ignore = "needs the pi coding agent"]
+fn changes_of_the_agent_can_be_undone() {
+    let (port, _) = fake_server();
+    let w = Window::project("undo", port, Some("pi"));
+    let dir = w.dir.clone();
+    drop(w);
+    let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Full, ..Default::default() };
+    let mut w = Window::with_config(dir, config);
+    w.patience = Duration::from_secs(20);
+    let den = w.dir.join("den");
+    let read = |name: &str| std::fs::read_to_string(den.join(name)).ok();
+    let edit = |from: &str, to: &str| format!("edit {}", json!({"path": "src/den.rs", "edits": [{"oldText": from, "newText": to}]}));
+    let turn = |w: &mut Window, steps: &[String], files: &str| {
+        w.say(&format!("turns {}\n{}", steps.len() + 1, steps.join("\n")));
+        let dir = w.dir.clone();
+        let noted = |c: &Value| c["messages"].as_array().unwrap().last().unwrap()["changed"]["files"].to_string() == files;
+        w.until("the changes to be noted", |h| Window::saved_in(&dir).iter().any(noted) && h.query_by_label("undo").is_some());
+    };
+
+    // Two changes to one file and a new one, in a new folder.
+    let new = format!("write {}", json!({"path": "a/b/new.txt", "content": "new"}));
+    turn(&mut w, &[edit("paw", "tail"), edit("tail", "ear"), new], r#"["src/den.rs","a/b/new.txt"]"#);
+    let first = read("src/den.rs");
+    assert!(first.as_ref().unwrap().contains("ear") && read("a/b/new.txt").is_some());
+    // The next turn is undone before this one.
+    w.say("hello fox");
+    w.see("echo: hello fox");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    turn(&mut w, &[edit("ear", "nose")], r#"["src/den.rs"]"#);
+    assert!(read("src/den.rs").unwrap().contains("nose"));
+    w.click("undo");
+    w.until("the second turn to be undone", |_| read("src/den.rs") == first);
+    w.see("redo");
+    w.click("undo");
+    w.until("the first turn to be undone", |_| read("src/den.rs").as_deref() == Some(DEN) && !den.join("a").exists());
+    w.until("nothing more to undo", |h| h.query_by_label("undo").is_none());
+    w.click("redo");
+    w.until("the first turn again", |_| read("src/den.rs") == first && read("a/b/new.txt").is_some());
+
+    // What the user wrote since then is not lost without a question.
+    std::fs::write(den.join("src/den.rs"), "mine").unwrap();
+    w.see("undo");
+    w.click("undo");
+    w.see("changed since then, by you or a program: src/den.rs");
+    w.click("keep them");
+    w.until("the question to go", |h| h.query_by_label("undo anyway").is_none());
+    assert_eq!(read("src/den.rs").as_deref(), Some("mine"));
+    w.click("undo");
+    w.see("undo anyway");
+    w.click("undo anyway");
+    w.until("the first turn to be undone", |_| read("src/den.rs").as_deref() == Some(DEN) && !den.join("a").exists());
+
+    // The model is told once.
+    w.until("the end", |h| h.query_by_label("undo").is_none() && h.query_by_label("redo").is_some());
+    w.say("what now");
+    let told = "[The user undid your changes to these files. They are as before: src/den.rs";
+    let all = |m: &Value| m["text"].as_str().unwrap().matches(told).count();
+    w.see("The user undid your changes");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    let answers = |w: &Window| session(w).iter().map(all).collect::<Vec<_>>();
+    let dir = w.dir.clone();
+    w.until("the answer on the disk", |_| Window::saved_in(&dir).iter().any(|c| c["messages"].as_array().unwrap().last().is_some_and(|m| all(m) == 2)));
+    w.say("and now");
+    w.see("echo: and now");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    assert_eq!(answers(&w).iter().sum::<usize>(), 2);
+}
+
+#[test]
+#[ignore = "needs the pi coding agent"]
 fn planning_changes_nothing_even_with_full_access() {
     let (port, _) = fake_server();
     let mut w = Window::project("plan-only", port, Some("pi"));

@@ -84,6 +84,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Reads, searches and edits files, and runs commands, with every change shown as a red and green diff
 - The files of the project at the side: read one or look at a picture with a click, mention it to the model, and see what has changed since
   the last commit in red and green
+- Undo takes back what the model changed in the files, turn by turn, and asks first when you have changed them since. Redo brings it back
 - One page shows every tool and skill of the model, and which of them work without asking
 - Three levels of access: ask before everything, work alone in a sandbox, or full access
 - `/plan` for larger work: check the steps first, then let the model do them one by one

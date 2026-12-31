@@ -130,6 +130,9 @@ pub struct ViewState {
     /// The uses of tools whose result is shown.
     tools_open: HashSet<String>,
     summary_open: bool,
+    /// The turn whose files were changed since then, and their names, while the user is asked
+    /// whether undo or redo may replace them.
+    pub replaces: Option<(usize, Vec<String>)>,
     /// Small versions of the open chat's pictures. `None` while one is loading or broken.
     thumbs: HashMap<String, Option<egui::TextureHandle>>,
     loaded: Vec<(String, egui::ColorImage)>,
@@ -182,6 +185,7 @@ impl Default for ViewState {
             thinking_open: HashMap::new(),
             tools_open: HashSet::new(),
             summary_open: false,
+            replaces: None,
             thumbs: HashMap::new(),
             loaded: Vec::new(),
             wanted: Vec::new(),
@@ -222,6 +226,7 @@ impl ViewState {
         self.thinking_open.clear();
         self.tools_open.clear();
         self.summary_open = false;
+        self.replaces = None;
         self.thumbs.clear();
         self.settings = None;
         self.skills_read = false;
@@ -1324,7 +1329,8 @@ impl App {
         let can_retry = self.can_retry();
         let can_edit = self.can_edit();
         let mut edit = false;
-        let mut retry = false;
+        let mut asked = None;
+        let [undo, redo] = [false, true].map(|r| self.chats[index].changed_last(r).filter(|_| self.can_undo(r)));
         let mut share = None;
         let steers = self.active.as_ref().filter(|a| a.chat == id).map_or(Vec::new(), |a| a.steers.iter().cloned().collect());
         let follow = std::mem::take(&mut self.view.follow);
@@ -1385,8 +1391,15 @@ impl App {
                             if blocks.0 != m.text.len() {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
-                            let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry };
-                            retry |= reply(ui, m, &blocks.1, (open, &mut view.tools_open), style);
+                            let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry, undo: undo == Some(i), redo: redo == Some(i) };
+                            asked = asked.or(reply(ui, m, &blocks.1, (open, &mut view.tools_open), style));
+                            let turn = m.changed.as_ref().map(|c| (c.turn, c.undone));
+                            if let Some((_, files)) = view.replaces.as_ref().filter(|(of, _)| turn.is_some_and(|(t, _)| t == *of)) {
+                                let redo = turn.is_some_and(|(_, undone)| undone);
+                                if let Some(yes) = ask_to_replace(ui, files, redo) {
+                                    asked = Some(if yes { Asked::Undo { redo, force: true } } else { Asked::Keep });
+                                }
+                            }
                         }
                     });
                     view.heights[i] = (width, r.response.rect.height());
@@ -1425,10 +1438,12 @@ impl App {
         if let Some(i) = share {
             self.share(i);
         }
-        if retry {
-            self.retry();
-        } else if edit {
-            self.edit();
+        match asked {
+            Some(Asked::Retry) => self.retry(),
+            Some(Asked::Undo { redo, force }) => self.undo(redo, force),
+            Some(Asked::Keep) => self.view.replaces = None,
+            None if edit => self.edit(),
+            None => {}
         }
     }
 
@@ -2993,19 +3008,53 @@ struct Style<'a> {
     /// When the tools of this reply began to run.
     since: Option<Instant>,
     retry: bool,
+    /// Whether its changes can be undone, or done again.
+    undo: bool,
+    redo: bool,
 }
 
-/// Draws a reply. Returns true when "retry" was clicked.
+/// What the user clicked at a reply.
+#[derive(Clone, Copy)]
+enum Asked {
+    Retry,
+    Undo { redo: bool, force: bool },
+    /// Leave the files as they are.
+    Keep,
+}
+
+/// Asks before undo replaces what somebody else wrote into a file.
+fn ask_to_replace(ui: &mut Ui, files: &[String], redo: bool) -> Option<bool> {
+    let t = t();
+    let mut answer = None;
+    ui.add_space(6.0);
+    panel(t.raised, t.accent, Margin::symmetric(14, 10)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 6.0;
+        text(ui, format!("changed since then, by you or a program: {}", files.join(", ")), t.text, t.ink);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if button(if redo { "redo anyway" } else { "undo anyway" }).kind(Kind::Small).show(ui).clicked() {
+                answer = Some(true);
+            }
+            if button("keep them").kind(Kind::Small).show(ui).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    answer
+}
+
+/// Draws a reply. Returns what was clicked.
 fn reply(
     ui: &mut Ui,
     m: &Message,
     blocks: &[Block],
     (open, tools_open): (&mut bool, &mut HashSet<String>),
     style: Style<'_>,
-) -> bool {
+) -> Option<Asked> {
     let t = t();
-    let Style { folder, shape, last, live, since, retry: can_retry } = style;
-    let mut retry = false;
+    let Style { folder, shape, last, live, since, retry: can_retry, undo, redo } = style;
+    let mut asked = None;
     let frame = match shape {
         Messages::Boxes => panel(t.raised, t.line, Margin::symmetric(14, 9)),
         Messages::Bubbles => panel(t.raised, t.raised, Margin::symmetric(14, 9)),
@@ -3013,7 +3062,7 @@ fn reply(
         Messages::Compact => Frame::new(),
     };
     // Actions and numbers show on the last reply, and on others under the pointer.
-    let hot = last || ui.rect_contains_pointer(ui.available_rect_before_wrap());
+    let hot = last || undo || redo || ui.rect_contains_pointer(ui.available_rect_before_wrap());
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
@@ -3038,9 +3087,9 @@ fn reply(
             });
         }
         // Dense lines leave no room for actions on older replies.
-        let dense = shape == Messages::Compact && !last;
+        let dense = shape == Messages::Compact && !last && !undo && !redo;
         let between = !m.tools.is_empty() && !last;
-        if live || dense || between || (m.text.is_empty() && m.tokens == 0 && !m.stopped && !can_retry) {
+        if live || dense || between || (m.text.is_empty() && m.tokens == 0 && !m.stopped && !can_retry && m.changed.is_none()) {
             return;
         }
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 22.0), Layout::left_to_right(Align::Center), |ui| {
@@ -3053,9 +3102,23 @@ fn reply(
                 markdown::copy_button(ui, &m.text);
             }
             if can_retry && button("retry").icon(Icon::Retry).kind(Kind::Quiet).show(ui).clicked() {
-                retry = true;
+                asked = Some(Asked::Retry);
+            }
+            for (can, name, icon) in [(undo, "undo", Icon::Undo), (redo, "redo", Icon::Redo)] {
+                let files = m.changed.as_ref().map_or(String::new(), |c| c.files.join(", "));
+                let about = match name {
+                    "undo" => format!("puts these files back as they were: {files}. what commands did stays"),
+                    _ => format!("brings the changes back: {files}"),
+                };
+                if can && button(name).icon(icon).kind(Kind::Quiet).show(ui).on_hover_text(about).clicked() {
+                    asked = Some(Asked::Undo { redo: name == "redo", force: false });
+                }
             }
             let mut facts = Vec::new();
+            if let Some(c) = &m.changed {
+                let files = if c.files.len() == 1 { "1 file" } else { &format!("{} files", c.files.len()) };
+                facts.push(format!("{files} changed{}", if c.undone { ", undone" } else { "" }));
+            }
             if m.stopped {
                 facts.push("stopped".to_owned());
             }
@@ -3072,7 +3135,7 @@ fn reply(
             });
         });
     });
-    retry
+    asked
 }
 
 /// What a tool was asked to do, in a few words, and the language of its output.

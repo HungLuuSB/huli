@@ -1,6 +1,7 @@
 // Decides what the agent's tools may do. Huli starts no work before this reports "ready".
 import type { ExtensionAPI, ExtensionContext, ToolCallEvent } from "@earendil-works/pi-coding-agent";
-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Type } from "typebox";
@@ -36,6 +37,38 @@ function text(path: string): string | null {
     return statSync(path).size <= 256 * 1024 ? readFileSync(path, "utf8") : null;
   } catch {
     return null;
+  }
+}
+
+/** Where the copies for "undo" of this turn go. Commands do not need to know. */
+const copies = process.env.HULI_UNDO ?? "";
+delete process.env.HULI_UNDO;
+
+function copy(from: string, to: string) {
+  if (existsSync(from)) copyFileSync(from, to, constants.COPYFILE_FICLONE);
+  else rmSync(to, { force: true });
+}
+
+/** The folders that a new file needs, the innermost first. */
+function missing(path: string): string[] {
+  const parent = dirname(path);
+  return existsSync(parent) ? [] : [parent, ...missing(parent)];
+}
+
+/** Keeps a file as it was before its first change of this turn, and as it is now. */
+function keep(path: string, first: boolean) {
+  if (!copies) return;
+  const name = join(copies, createHash("sha256").update(path).digest("hex").slice(0, 24));
+  try {
+    if (!existsSync(`${name}.json`)) {
+      if (!first) return;
+      mkdirSync(copies, { recursive: true, mode: 0o700 });
+      copy(path, `${name}.before`);
+      copy(path, `${name}.after`);
+      writeFileSync(`${name}.json`, JSON.stringify({ path, folders: missing(path) }));
+    } else if (!first) copy(path, `${name}.after`);
+  } catch (e) {
+    console.error(`no copy of ${path} for undo: ${e}`);
   }
 }
 
@@ -207,9 +240,11 @@ export default function (pi: ExtensionAPI) {
     }
     // A link that changed while the question was open leads somewhere else now.
     if (question.path && real(question.path) !== question.path) return block("This path has changed in the meantime.");
+    if (writing.has(tool)) keep(question.path, true);
     return undefined;
   };
   pi.on("tool_result", async (event) => {
+    if (writing.has(event.toolName)) keep(String((event.input as { path?: string }).path), false);
     const step = running.get(event.toolCallId);
     running.delete(event.toolCallId);
     if (step) remember(step, event.toolName, JSON.stringify(event.content), event.isError);

@@ -50,6 +50,29 @@ pub struct Message {
     pub cut: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The files that the agent changed up to here since the question.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub changed: Option<Changed>,
+}
+
+/// What the agent changed in one turn, which the user can take back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Changed {
+    /// The place of the question in the session. It names the folder with the copies.
+    pub turn: usize,
+    pub files: Vec<String>,
+    pub undone: bool,
+    /// The model does not know yet that this was undone, or done again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub news: bool,
+}
+
+impl Changed {
+    /// Itself, if the model does not know its state yet. From now on it does.
+    fn told(&mut self) -> Option<&Self> {
+        std::mem::take(&mut self.news).then_some(self)
+    }
 }
 
 impl Default for Message {
@@ -89,6 +112,7 @@ impl Message {
             stopped: false,
             cut: false,
             error: None,
+            changed: None,
         }
     }
 }
@@ -185,6 +209,28 @@ impl Chat {
     /// The messages that are sent as they are.
     pub fn sent(&self) -> &[Message] {
         &self.messages[self.compact.as_ref().map_or(0, |c| c.from).min(self.messages.len())..]
+    }
+
+    /// The newest turn that can be undone, or with `redo` the one that was undone last. Turns are
+    /// taken back one after the other, so that their files fit together.
+    pub fn changed_last(&self, redo: bool) -> Option<usize> {
+        let changed = |i: &usize| self.messages[*i].changed.is_some();
+        let undone = |i: &usize| self.messages[*i].changed.as_ref().is_some_and(|c| c.undone);
+        let newest = (0..self.messages.len()).rev().filter(changed).find(|i| !undone(i));
+        match redo {
+            false => newest,
+            true => (newest.map_or(0, |i| i + 1)..self.messages.len()).find(undone),
+        }
+    }
+
+    /// What the model has to know about changes that were undone or done again since it wrote.
+    pub fn news(&mut self) -> String {
+        let news = self.messages.iter_mut().filter_map(|m| m.changed.as_mut()?.told());
+        news.map(|c| {
+            let what = if c.undone { "undid your changes to these files. They are as before" } else { "brought back your changes to these files" };
+            format!("\n\n[The user {what}: {}]", c.files.join(", "))
+        })
+        .collect()
     }
 
     /// The context the chat takes, and whether that is only an estimate.
@@ -504,6 +550,11 @@ impl Paths {
         self.data.join("agent")
     }
 
+    /// Copies of the files that the agent changed in a session, for undo.
+    pub fn undo(&self, id: &str) -> PathBuf {
+        self.data.join("undo").join(id)
+    }
+
     pub fn session(&self, id: &str) -> PathBuf {
         self.agent().join("sessions").join(format!("{id}.jsonl"))
     }
@@ -574,6 +625,7 @@ impl Disk {
                         .map_err(io::Error::other)
                         .and_then(|b| write(&paths.chats().join(format!("{}.json", c.id)), &b)),
                     Job::Delete(id) => {
+                        let _ = fs::remove_dir_all(paths.undo(id));
                         remove(&paths.chats().join(format!("{id}.json"))).and(remove(&paths.session(id)))
                     }
                     Job::List(folder) => {
