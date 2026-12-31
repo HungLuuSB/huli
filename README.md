@@ -1,68 +1,130 @@
+<div align="center">
+
+<img src="assets/huli.svg" width="110" alt="The Huli fox">
+
 # Huli
 
-A small native Linux desktop app for chatting and working on code with a language
-model that runs on your own computer. Written in Rust with [egui](https://github.com/emilk/egui),
-without any web engine.
+**Chat and code with a language model that runs on your own computer.**<br>
+A small native Linux app, written in Rust. No browser inside, no account, no cloud.
+
+[![Release](https://img.shields.io/github/v/release/HungLuuSB/huli?color=7d82d9)](https://github.com/HungLuuSB/huli/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-92a593)](LICENSE)
+![Rust](https://img.shields.io/badge/Rust-2024-e9bb4f)
+![Linux, Wayland](https://img.shields.io/badge/Linux-Wayland-a3bfd1)
+
+[Looks](#looks) · [Features](#features) · [Benchmarks](#benchmarks) · [Install](#install) · [Guide](#guide)
+
+</div>
 
 ![Code mode: the model found a bug and asks before it changes the file](screenshots/code.png)
 
-- Chat mode for conversations, without any tools
-- Code mode for work in a project: the model reads, edits and runs commands. You choose if it
-  asks before every change, works alone in a sandbox, or has complete power
-- Replies stream as they are written, and can be stopped
-- Markdown, tables, and code blocks with syntax highlighting and a copy button
-- Thinking off, low, high or xhigh, collapsed in the reply
-- Commands: type `/` for a list
-- Pictures, videos, text files and PDFs can be added to a message: with `+`, or paste a picture
-- Settings for the model: temperature, top p, top k, min p, penalties, limits and MTP
-- 17 color themes: ethereal by default, and others such as tokyo-night, catppuccin, gruvbox and
-  nord, each with colors you can change
-- 8 layouts to start from: chats at a side or as tabs, an info panel, the message box at the
-  bottom, center or top, bubbles or dense lines, tiles, round corners
-- Long chats are summarized before the context is full, by itself or with `/compact`
-- Chats are saved locally, and can be renamed, deleted and found by title
-- Plans: the model reads and writes the steps, you change and start them
-- Helpers: a second agent searches or reviews with a fresh view, and gives back only its answer
-- Web search, when you switch it on
-- One request at a time: a second chat waits for the first
-- Starts and stops the model server, and frees the video memory on request
-- Does not redraw while idle
+Huli is a desktop app for the [RustingStrata](https://github.com/RustingStudio/RustingStrata) model server.
+It has two modes. **Chat** is for questions, writing and pictures. **Code** lets the model work in a
+project folder: it reads files, edits them and runs commands, and you decide how much it may do alone.
+
+## Why Huli
+
+- **Private.** Your chats stay on your computer. Huli has no account and no telemetry, and itself only connects
+  to `127.0.0.1` until you switch web search on.
+- **Light.** It opens in 0.09 seconds and needs 51 MB of memory and 26 MB of video memory, so the rest is left
+  for the model. When nothing happens, it draws nothing.
+- **You stay in control.** In Code mode you see the exact change or command before it happens. Allow it once,
+  allow it for the session, or deny it.
+- **Works alone, within limits.** In "auto" the model edits the project without asking, and its commands run in a
+  sandbox: no internet, and write access only to the project.
+- **Careful with context.** Short instructions, helpers for side tasks and automatic summaries leave more
+  room for your work, which matters with a local model.
+- **Native.** One program of 15 MB, made with [egui](https://github.com/emilk/egui). No Electron and no web view.
+- **Yours.** 17 themes with colors you can change, 8 layouts, and commands you can type, such as `/theme nord`.
+- **Open.** MIT license, settings in plain TOML, and every chat in its own JSON file.
+
+## Looks
 
 | Chat | Plan |
 |---|---|
 | ![A chat with a code block and a table](screenshots/chat.png) | ![A plan to change and start](screenshots/plan.png) |
+| Code with highlighting, tables, pictures and files | The model writes the steps, you change and start them |
+
+**A helper** looks through the project and gives back only its answer. Here it also noticed a bug:
+
+![A helper found where prices are calculated](screenshots/helper.png)
+
+**Layouts**: tiles, terminal, soft and mirror, and four more
+
+![The layouts tiles, terminal, soft and mirror](screenshots/layouts.png)
+
+**Themes**: tokyo-night, gruvbox, nord and catppuccin-latte, and 13 more
 
 ![The themes tokyo-night, gruvbox, nord and catppuccin-latte](screenshots/themes.png)
 
-Huli only connects to `127.0.0.1`, unless you switch the web on. Commands that you allow in Code mode can do more.
-Links in replies open in your browser when you click them.
+## Features
 
-## Light
+**Chat**
 
-The memory of the computer and the graphics card belongs to the model. Measured with version 0.1.0 at
-1920×1080 on a 16-thread computer with a GTX 1660 SUPER:
+- Replies appear as they are written, and you can stop, retry, copy, or edit your last question
+- Markdown, tables, and code blocks with highlighting and a copy button
+- Add pictures, videos, text files and PDFs, or paste a picture
+- Web search, off until you switch it on, with [Exa](https://exa.ai) or your own [SearXNG](https://docs.searxng.org)
 
-| | |
+**Code**
+
+- Reads, searches and edits files, and runs commands, with every change shown as a red and green diff
+- Three levels of access: ask before everything, work alone in a sandbox, or full access
+- `/plan` for larger work: check the steps first, then let the model do them one by one
+- Helpers that search the project or review your changes without filling the conversation
+- Shows the output of a command while it runs, and Stop also ends everything the model started
+- Warns when your work is not saved in git
+
+**Model**
+
+- Thinking off, low, high or xhigh, temperature and other sampling settings, and MTP
+- Shows the speed and how full the context is, and summarizes long chats by itself
+- Starts and stops the server, switches the model, and frees the video memory
+- Skills in the [Agent Skills](https://agentskills.io) format
+
+## Benchmarks
+
+Measured with Huli 0.1.0 at 1920×1080, on a 16-thread computer with a GTX 1660 SUPER (6 GB) and 32 GB of memory.
+
+| | Result |
 |---|---|
-| Start to first picture | 0.09 s, also with 1,000 saved chats |
-| Memory (PSS) | 51 MB, or 90 MB with a chat of 2,000 messages open |
-| Video memory | 26 MB |
-| Idle | no measurable CPU use |
-| While a reply streams at 40 tokens/s | 1.2% of one CPU core |
+| Start until the window shows | **0.09 s**, also with 1,000 saved chats |
+| Memory | **51 MB**, or 90 MB with a chat of 2,000 messages open |
+| Video memory | **26 MB** |
+| CPU when idle | **0%**: too little to measure |
+| CPU while a reply is written at 40 tokens/s | **1.2%** of one core |
+| CPU while a reply is written at 200 tokens/s | **2.4%** of one core |
+| CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **16%** of one core |
 
-## Requirements
+Code mode uses the [pi](https://pi.dev) coding agent. Compared with running pi 1.12.0 directly:
 
-- Linux with Wayland and OpenGL
-- RustingStrata as the model server
-- A recent stable Rust toolchain to build
-- `fontconfig`, and optionally the JetBrainsMono Nerd Font
-- For Code mode: the [pi](https://pi.dev) coding agent, `ripgrep` and `fd`, and
-  `bubblewrap` for the sandbox
-- For web search: `curl`
-- Optional: `poppler` to add PDFs, `grim` and `slurp` to add screenshots, and
-  `ffmpeg` for the server to read videos
+| | Huli | pi |
+|---|---|---|
+| First prompt, with a short question | **2,048 tokens** | 3,240 tokens |
+| From Enter to the request | 0.33 s | **0.30 s** |
+
+<sub>Memory is the proportional share (PSS), which counts shared libraries only in part. Start time is the median of 10
+starts with the files already in memory. The CPU values come from a stand-in server that writes at a fixed speed.</sub>
 
 ## Install
+
+Huli needs Linux with Wayland and OpenGL. It is made and tested on Arch Linux (Omarchy) with Hyprland.
+
+**1. Get what it needs.** On Arch Linux:
+
+```sh
+sudo pacman -S --needed git rust curl fontconfig ttf-jetbrains-mono-nerd ripgrep fd bubblewrap
+```
+
+| Program | For |
+|---|---|
+| [RustingStrata](https://github.com/RustingStudio/RustingStrata) and a GGUF model | the model server |
+| [pi](https://pi.dev), `ripgrep`, `fd` | Code mode |
+| `bubblewrap` | the sandbox of the "auto" access |
+| `curl` | web search |
+| `poppler`, `grim` and `slurp`, `ffmpeg` | optional: PDFs, screenshots, videos |
+
+**2. Build and install Huli** for your user, without root:
 
 ```sh
 git clone https://github.com/HungLuuSB/huli
@@ -70,39 +132,42 @@ cd huli
 ./install.sh
 ```
 
-This builds Huli and installs it for your user: the `huli` command in
-`~/.local/bin`, a launcher entry and an icon. Run it again to update. To try
-Huli without installing, use `cargo run --release`.
+**3. Start the model server**, then open Huli from the app launcher or with `huli`:
 
-To uninstall:
+```sh
+rustingstrata serve --gpu --addr 127.0.0.1:8080 --model /path/to/model.gguf
+```
+
+Huli can also start the server for you: see [the model server](#the-model-server).
+
+To update, run `git pull` and `./install.sh` again. To uninstall:
 
 ```sh
 rm ~/.local/bin/huli ~/.local/share/applications/huli.desktop \
    ~/.local/share/icons/hicolor/scalable/apps/huli.svg
 ```
 
-## The model server
+Your settings and chats stay in `~/.config/huli` and `~/.local/share/huli` until you delete them.
+
+## Good to know
+
+- Huli is made for RustingStrata and uses its own pages for the state and the models. Other servers are not supported.
+- The server answers one request at a time, so a second chat waits for the first.
+- There is no ready-made program to download yet. Building it takes a minute or two.
+- A command that you allow can do what you can do, also use the internet. In "auto" the sandbox prevents that, but a
+  command can still read your files, and change or delete those of the project.
+- A local model makes mistakes. Commit your work before you let it change files.
+
+## Guide
+
+### The model server
 
 Huli looks for a server on port 8080. If none runs, "start server" runs the
 program set in the settings, `~/.local/bin/qwenrs` by default. That program has
 to stay in the foreground: a script should end with `exec rustingstrata serve …`.
 Huli only stops a server it started itself, and does so when it closes.
 
-## Web search
-
-It is off until you click "web off" at the message box, or type `/web`. The model can then search and
-read pages. Searches and the addresses of pages go to [exa.ai](https://exa.ai), which is free, needs no
-account, has a daily limit, and uses searches to train its models. Nothing else of a chat
-is sent, but the model writes the searches, and could put something from the chat into one.
-
-With the address of your own [SearXNG](https://docs.searxng.org) server in the settings, Huli searches
-there instead and reads the pages itself, but none of your own network. SearXNG needs `json` in its
-`search.formats`.
-
-A page can hold text that tries to trick the model. So Huli asks before it opens an address that neither
-you nor a search has named. In Code mode with access "ask", it asks before every search and page.
-
-## Code mode
+### Code mode
 
 Choose a folder, or start with `huli <folder>`. Each session belongs to one folder.
 Type `@` to name one of its files.
@@ -148,7 +213,21 @@ project is read.
 Thinking set to `low` or more works best here. With `off`, some models write their thoughts
 into the answer.
 
-## Keys
+### Web search
+
+It is off until you click "web off" at the message box, or type `/web`. The model can then search and
+read pages. Searches and the addresses of pages go to [exa.ai](https://exa.ai), which is free, needs no
+account, has a daily limit, and uses searches to train its models. Nothing else of a chat
+is sent, but the model writes the searches, and could put something from the chat into one.
+
+With the address of your own [SearXNG](https://docs.searxng.org) server in the settings, Huli searches
+there instead and reads the pages itself, but none of your own network. SearXNG needs `json` in its
+`search.formats`.
+
+A page can hold text that tries to trick the model. So Huli asks before it opens an address that neither
+you nor a search has named. In Code mode with access "ask", it asks before every search and page.
+
+### Keys
 
 | Key | Action |
 |---|---|
@@ -159,11 +238,13 @@ into the answer.
 | Ctrl+N | new chat or session |
 | Ctrl+B | show or hide the sidebar |
 
-## Commands
+### Commands
 
 | Command | Action |
 |---|---|
 | `/new`, `/clear` | start a new chat or session with an empty context, the old one stays in the list |
+| `/plan add a login` | in Code mode: make a plan first, and start it when you agree |
+| `/web` | let the model search the web, or not any more |
 | `/thinking low` | set the thinking: `off`, `low`, `high` or `xhigh` |
 | `/theme nord` | change the colors, with a list of all themes |
 | `/layout tiles` | change the layout, with a list of all presets |
@@ -183,7 +264,7 @@ A skill is a folder with a `SKILL.md`, in the
 `~/.config/huli/skills`. A chat has no tools, so the model explains the steps of
 a skill instead of doing them. In Code mode it can also choose a skill by itself.
 
-## Files
+### Files and colors
 
 | Path | Content |
 |---|---|
@@ -199,14 +280,19 @@ theme. To change the font, a size, or a color in every theme, copy its line from
 [assets/theme.toml](assets/theme.toml) into your own `theme.toml`. For example,
 `accent = "#7fd18b"` makes the accent green everywhere.
 
-## Tests
+## Development
 
 ```sh
+cargo run --release       # try it without installing
 cargo test                # uses a fake server
 cargo test -- --ignored   # needs pi, bubblewrap, and a model server on port 8080
 ```
 
-## Author and license
+Bug reports and ideas are welcome in the [issues](https://github.com/HungLuuSB/huli/issues).
 
-Made by Luu Thai Hung ([HungLuuSB](https://github.com/HungLuuSB), hungluu344@gmail.com).
-Huli is free to use, change and share under the [MIT license](LICENSE).
+## License
+
+[MIT](LICENSE) © 2026 Luu Thai Hung ([HungLuuSB](https://github.com/HungLuuSB), hungluu344@gmail.com)
+
+Built on [egui](https://github.com/emilk/egui), [pi](https://pi.dev) and
+[RustingStrata](https://github.com/RustingStudio/RustingStrata).
