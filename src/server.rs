@@ -4,7 +4,8 @@
 use crate::app::{Event, Events};
 use crate::http::{Closer, Conn};
 use crate::files;
-use crate::store::{Message, Role, Sampling, Thinking};
+use crate::web;
+use crate::store::{Message, Role, Sampling, Thinking, Tool};
 use serde_json::{Map, Value, json};
 use std::io::BufRead;
 use std::path::PathBuf;
@@ -215,6 +216,8 @@ pub struct Options {
     /// Thinking tokens at most. 0 leaves the server's own limit.
     pub thinking_budget: u32,
     pub sampling: Sampling,
+    /// Offer the tools for the web.
+    pub web: bool,
     /// Where the files of the messages are.
     pub files: PathBuf,
 }
@@ -236,13 +239,21 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
                 let text = if m.prompt.is_empty() { &m.text } else { &m.prompt };
                 messages.push(json!({"role": "user", "content": files::content(text, &m.files, &o.files)}));
             }
-            Role::Assistant if m.text.is_empty() => {}
+            Role::Assistant if m.text.is_empty() && m.tools.is_empty() => {}
             // The thinking goes back too: the server then finds the same text in its
             // cache and reads only the new message.
-            Role::Assistant if !m.thinking.is_empty() => messages.push(
-                json!({"role": "assistant", "content": m.text, "reasoning_content": m.thinking}),
-            ),
-            Role::Assistant => messages.push(json!({"role": "assistant", "content": m.text})),
+            Role::Assistant => {
+                let mut reply = json!({"role": "assistant", "content": m.text});
+                if !m.thinking.is_empty() {
+                    reply["reasoning_content"] = m.thinking.as_str().into();
+                }
+                if !m.tools.is_empty() {
+                    let call = |t: &Tool| json!({"id": t.id, "type": "function", "function": {"name": t.name, "arguments": t.args.to_string()}});
+                    reply["tool_calls"] = m.tools.iter().map(call).collect();
+                }
+                messages.push(reply);
+                messages.extend(m.tools.iter().map(|t| json!({"role": "tool", "tool_call_id": t.id, "content": t.output})));
+            }
         }
     }
     let mut body = json!({
@@ -252,6 +263,9 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
         "reasoning_effort": o.thinking.name(),
         "messages": messages,
     });
+    if o.web {
+        body["tools"] = web::tools();
+    }
     if o.sampling.max_tokens > 0 {
         body["max_tokens"] = o.sampling.max_tokens.into();
     }
@@ -295,6 +309,8 @@ pub fn parameters(temperature: f32, thinking: Thinking, budget: u32, s: &Samplin
 pub enum Update {
     Thinking(String),
     Text(String),
+    /// The model wants to use these tools, before it goes on.
+    Tools(Vec<Tool>),
     Done(Stats),
     Failed(String),
 }
@@ -382,6 +398,8 @@ fn read_stream(mut body: impl BufRead, send: &dyn Fn(Update)) -> Result<Stats, S
     let mut stats = Stats::default();
     let mut finished = false;
     let mut first: Option<Instant> = None;
+    // Id, name and arguments of each tool, which come in pieces.
+    let mut calls: Vec<(String, String, String)> = Vec::new();
     let mut line = String::new();
     loop {
         line.clear();
@@ -405,6 +423,17 @@ fn read_stream(mut body: impl BufRead, send: &dyn Fn(Update)) -> Result<Stats, S
                 send(kind(s.to_owned()));
             }
         }
+        for c in choice["delta"]["tool_calls"].as_array().into_iter().flatten() {
+            let i = c["index"].as_u64().unwrap_or(0) as usize;
+            if i > 32 {
+                continue;
+            }
+            calls.resize(calls.len().max(i + 1), Default::default());
+            let piece = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+            calls[i].0 += &piece(&c["id"]);
+            calls[i].1 += &piece(&c["function"]["name"]);
+            calls[i].2 += &piece(&c["function"]["arguments"]);
+        }
         if let Some(reason) = choice["finish_reason"].as_str() {
             finished = true;
             stats.cut = reason == "length";
@@ -424,6 +453,20 @@ fn read_stream(mut body: impl BufRead, send: &dyn Fn(Update)) -> Result<Stats, S
         && let Some(t) = first
     {
         stats.per_second = stats.tokens as f32 / t.elapsed().as_secs_f32().max(0.001);
+    }
+    let tools: Vec<Tool> = calls
+        .into_iter()
+        .enumerate()
+        .filter(|(_, c)| !c.1.is_empty())
+        .map(|(i, (id, name, args))| Tool {
+            id: if id.is_empty() { format!("call_{i}") } else { id },
+            name,
+            args: serde_json::from_str(&args).unwrap_or_default(),
+            ..Default::default()
+        })
+        .collect();
+    if !tools.is_empty() {
+        send(Update::Tools(tools));
     }
     Ok(stats)
 }
@@ -490,6 +533,7 @@ mod tests {
             thinking: Thinking::Low,
             thinking_budget: 0,
             sampling: Sampling::default(),
+            web: false,
             files: PathBuf::new(),
         };
         let mut reply = Message::new(Role::Assistant, "hi".into());
@@ -507,6 +551,26 @@ mod tests {
         o.sampling = Sampling { top_p: 0.95, top_k: 20, max_tokens: 300, stop: "END".into(), ..Default::default() };
         let b = body(&o, &h);
         assert_eq!((&b["top_p"], &b["top_k"], &b["max_tokens"], &b["stop"]), (&json!(0.95), &json!(20), &json!(300), &json!(["END"])));
-        assert!(b["min_p"].is_null());
+        assert!(b["min_p"].is_null() && b["tools"].is_null());
+    }
+
+    #[test]
+    fn tools_come_in_pieces_and_go_back_whole() {
+        let (seen, _) = read(concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"web_search\",\"arguments\":\"{\\\"query\\\":\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"fox\\\"}\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+        ));
+        let [Update::Tools(tools)] = &seen[..] else { panic!("{seen:?}") };
+        assert_eq!((tools[0].id.as_str(), tools[0].name.as_str(), &tools[0].args), ("c1", "web_search", &json!({"query": "fox"})));
+        let mut m = Message::new(Role::Assistant, String::new());
+        m.tools = tools.clone();
+        m.tools[0].output = "red".into();
+        let o = Options { port: 1, model: "m".into(), system: String::new(), temperature: 0.7, thinking: Thinking::Low, thinking_budget: 0,
+            sampling: Sampling::default(), web: true, files: PathBuf::new() };
+        let b = body(&o, &[m]);
+        assert_eq!(b["messages"][0]["tool_calls"][0]["function"], json!({"name": "web_search", "arguments": "{\"query\":\"fox\"}"}));
+        assert_eq!(b["messages"][1], json!({"role": "tool", "tool_call_id": "c1", "content": "red"}));
+        assert_eq!(b["tools"].as_array().unwrap().len(), 2);
     }
 }

@@ -15,6 +15,7 @@ enum Action {
     Theme(&'static str),
     Layouts,
     Layout(Preset),
+    Web,
     Compact,
     AutoCompacts,
     AutoCompact(u32),
@@ -29,10 +30,11 @@ enum Action {
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 12] = [
+const ALL: [(&str, &str, Action); 13] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/thinking", "choose how long the model thinks", Action::Think),
+    ("/web", "let the model search the web, or not any more", Action::Web),
     ("/theme", "choose the colors", Action::Themes),
     ("/layout", "choose where things are", Action::Layouts),
     ("/add", "add files or pictures", Action::Add),
@@ -268,6 +270,7 @@ impl App {
             Action::Level(level) => self.set_thinking(level),
             Action::Theme(name) => self.set_theme(ctx, name),
             Action::Layout(p) => self.set_layout(ctx, self.config.layout.with(p)),
+            Action::Web => self.set_web(!self.config.web),
             Action::Compact => self.compact(String::new()),
             Action::AutoCompact(p) => {
                 let mut config = self.config.clone();

@@ -13,6 +13,7 @@ use crate::store::{
 };
 use crate::theme::{self, bold, regular, t};
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
+use crate::web;
 use chrono::{Local, TimeZone};
 use eframe::egui::{
     self, Align, Color32, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, Panel, Rect, RichText,
@@ -289,7 +290,7 @@ impl App {
                     if self.view.mode == Mode::Code {
                         self.start_session(ui, if middle { 0.12 } else { 0.22 });
                     } else {
-                        welcome(ui, if middle { 0.24 } else { 0.36 }, "start a chat", "Nothing you type leaves this computer.");
+                        welcome(ui, if middle { 0.24 } else { 0.36 }, "start a chat", self.privacy());
                     }
                     if middle {
                         ui.add_space(22.0);
@@ -302,6 +303,28 @@ impl App {
     }
 
     /// The width of the text column.
+    /// Where the words of a chat go.
+    fn privacy(&self) -> &'static str {
+        match (self.config.web, self.config.search_address.trim().is_empty()) {
+            (false, _) => "Nothing you type leaves this computer.",
+            (_, true) => "The web is on: searches and page addresses go to exa.ai.",
+            _ => "The web is on: searches go to your SearXNG server.",
+        }
+    }
+
+    fn web_switch(&mut self, ui: &mut Ui) {
+        let on = self.config.web;
+        let r = button(if on { "web on" } else { "web off" }).kind(if on { Kind::On } else { Kind::Quiet }).show(ui);
+        let who = if self.config.search_address.trim().is_empty() { "exa.ai, a free service that also learns from them" } else { "your SearXNG server" };
+        let about = match on {
+            true => format!("The model may search. Searches go to {who}."),
+            false => format!("Let the model search the web and read pages. Searches would go to {who}."),
+        };
+        if r.on_hover_text(about).clicked() {
+            self.set_web(!on);
+        }
+    }
+
     fn column(&self) -> f32 {
         t().column * [0.8, 1.0, 1.4, 100.0][self.config.layout.width as usize]
     }
@@ -1096,6 +1119,7 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     self.add_menu(ui);
                     self.thinking_menu(ui);
+                    self.web_switch(ui);
                     if self.view.mode == Mode::Code {
                         self.access_menu(ui);
                     }
@@ -1145,6 +1169,8 @@ impl App {
         };
         let (what, session) = match q.tool.as_str() {
             "bash" => ("run this command".to_owned(), "only this exact command"),
+            web::SEARCH => ("search the web for".to_owned(), "every search"),
+            web::READ => ("open this page".to_owned(), "every page of this site"),
             "write" if q.exists => (format!("replace {place}"), "every change inside this project"),
             "write" => (format!("create {place}"), "every change inside this project"),
             "edit" => (format!("change {place}"), "every change inside this project"),
@@ -1153,6 +1179,9 @@ impl App {
         let mut notes = Vec::new();
         if q.outside {
             notes.push("outside of the project".to_owned());
+        }
+        if q.tool == web::READ && !q.known {
+            notes.push("nobody has named this address before".into());
         }
         if q.git {
             notes.push("inside git's own files, which can hold commands".into());
@@ -1460,6 +1489,18 @@ fn reply_settings(ui: &mut Ui, c: &mut Config) {
             .frame(Frame::NONE)
             .margin(Margin::ZERO)
             .show(ui);
+    });
+    divider(ui);
+    heading(ui, "web");
+    let about = "the model may search the web and read pages, in chats and in code mode. searches and the addresses of \
+                 pages go to exa.ai, a free service that also uses them to train its models";
+    field(ui, "search", about, &mut |ui, _| {
+        let options = [(true, "on".to_owned()), (false, "off".to_owned())];
+        c.web = choices(ui, c.web, &options).unwrap_or(c.web);
+    });
+    let about = "the address of your own server, to search with it instead. huli then reads the pages itself";
+    field(ui, "searxng", about, &mut |ui, w| {
+        input(ui, &mut c.search_address, "none, for example http://127.0.0.1:8888", w);
     });
     divider(ui);
     heading(ui, "long work");
@@ -2295,6 +2336,8 @@ fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
             (path.to_owned(), language.unwrap_or_default())
         }
         "bash" => (get("command").to_owned(), String::new()),
+        web::SEARCH => (get("query").to_owned(), String::new()),
+        web::READ => (get("url").to_owned(), String::new()),
         _ => (tool.args.to_string(), String::new()),
     }
 }
@@ -2306,9 +2349,14 @@ const LIVE: usize = 8;
 fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Instant>, shown: &mut HashSet<String>) {
     let t = t();
     let (what, language) = describe(tool, folder);
+    let name = match tool.name.as_str() {
+        web::SEARCH => "search",
+        web::READ => "open",
+        name => name,
+    };
     let open = shown.contains(&tool.id);
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, format!("{} {what}", tool.name)));
+    response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, format!("{name} {what}")));
     let p = ui.painter();
     if response.hovered() || open {
         p.rect_filled(r, t.radius * 0.6, t.surface);
@@ -2343,7 +2391,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     let end = note.chars().count() as f32 * t.small * 0.62;
     put(&note, regular(t.small), color, r.right() - end - 10.0, end + 4.0);
     let x = r.left() + 26.0;
-    let x = x + put(&tool.name, regular(t.small), t.accent, x, 120.0) + 9.0;
+    let x = x + put(name, regular(t.small), t.accent, x, 120.0) + 9.0;
     put(what.lines().next().unwrap_or_default(), regular(t.small), t.ink, x, r.right() - end - 24.0 - x);
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !shown.remove(&tool.id) {
         shown.insert(tool.id.clone());
@@ -2351,6 +2399,11 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     let output = if tool.output.is_empty() { "nothing" } else { tool.output.trim_end() };
     match () {
         _ if open && !changes.is_empty() => markdown::diff_box(ui, &changes, 320.0),
+        _ if open && tool.done && web::is_web(&tool.name) => {
+            // Text, not code: its lines are broken.
+            let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();
+            markdown::diff_box(ui, &lines, 320.0);
+        }
         _ if open && tool.done => {
             let language = if tool.failed { "" } else { &language };
             markdown::code_box(ui, language, written.unwrap_or(output), 320.0, false);

@@ -9,6 +9,7 @@ use crate::diff;
 use crate::files::{self, File};
 use crate::server;
 use crate::store::{Sampling, Thinking, Tool, write};
+use crate::web;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
@@ -66,6 +67,8 @@ pub struct Job {
     pub thinking_budget: u32,
     pub temperature: f32,
     pub sampling: Sampling,
+    /// Offer the tools for the web, which ask Huli to do the work.
+    pub web: bool,
     pub task: Task,
 }
 
@@ -125,21 +128,38 @@ pub struct Question {
     pub before: Option<String>,
     /// The line where each part of an "edit" starts, or 0.
     pub at: Vec<usize>,
+    /// Whether the user or a search has named this page before.
+    #[serde(skip)]
+    pub known: bool,
     /// What changes in the file, or the command.
     #[serde(skip)]
     pub lines: Vec<diff::Line>,
 }
 
 impl Question {
+    /// The wish of a chat to use a tool for the web.
+    pub fn online(tool: &Tool) -> Self {
+        let q = Self { id: tool.id.clone(), tool: tool.name.clone(), call: tool.id.clone(), input: tool.args.clone(), ..Default::default() };
+        q.shown()
+    }
+
     fn read(id: String, text: &str) -> Option<Self> {
         let mut q: Self = serde_json::from_str(text).ok()?;
         if q.huli != "ask" {
             return None;
         }
         q.id = id;
+        Some(q.shown())
+    }
+
+    /// With the lines that show what it is about.
+    fn shown(self) -> Self {
+        let mut q = self;
         let get = |v: &Value| v.as_str().unwrap_or_default().to_owned();
         match q.tool.as_str() {
             "bash" => q.lines = get(&q.input["command"]).split('\n').map(|l| (' ', l.to_owned())).collect(),
+            web::SEARCH => q.lines = vec![(' ', get(&q.input["query"]))],
+            web::READ => q.lines = vec![(' ', get(&q.input["url"]))],
             "write" => q.lines = diff::lines(q.before.as_deref().unwrap_or(""), &get(&q.input["content"])),
             "edit" => {
                 for (i, e) in q.input["edits"].as_array().into_iter().flatten().enumerate() {
@@ -148,13 +168,13 @@ impl Question {
                     q.lines.extend(part);
                 }
             }
-            _ => return Some(q),
+            _ => return q,
         }
         if q.lines.is_empty() || q.lines.iter().all(|l| l.0 == '…' || l.1.is_empty()) {
             // Never ask without showing what it is about.
             q.lines = format!("{:#}", q.input).lines().map(|l| (' ', l.to_owned())).collect();
         }
-        Some(q)
+        q
     }
 
     /// What "allow for this session" would cover: all edits in the project, or exactly
@@ -164,6 +184,8 @@ impl Question {
             "edit" | "write" if self.outside || self.git => None,
             "edit" | "write" => Some("edits".into()),
             "bash" => Some(format!("bash {}", self.input)),
+            web::SEARCH => Some("search".into()),
+            web::READ => web::host(self.input["url"].as_str()?).map(|h| format!("pages of {h}")),
             tool => Some(format!("{tool} {}", self.path)),
         }
     }
@@ -172,6 +194,8 @@ impl Question {
 enum In {
     Line(String),
     Answer(String, Answer),
+    /// What a tool of Huli brought.
+    Result(String, Result<String, String>),
     Stop,
     /// The agent closed its output.
     Closed,
@@ -199,6 +223,11 @@ impl Agent {
 
     pub fn answer(&self, id: String, answer: Answer) {
         let _ = self.0.send(In::Answer(id, answer));
+    }
+
+    /// Hands over what a tool for the web brought.
+    pub fn result(&self, id: String, result: Result<String, String>) {
+        let _ = self.0.send(In::Result(id, result));
     }
 
     /// Ends the work, and with it a tool that is running. `Update::Done` follows.
@@ -344,10 +373,15 @@ fn spawn(job: &Job, log: &std::path::Path, scope: Option<&str>) -> Result<Child,
         }
         None => Command::new(&job.command),
     };
-    c.args(["--mode", "rpc", "--offline", "--provider", "huli", "--tools", TOOLS])
+    let (mut tools, mut prompt) = (TOOLS.to_owned(), PROMPT.to_owned());
+    if job.web {
+        tools += &format!(",{},{}", web::SEARCH, web::READ);
+        prompt += &format!("\n\n{}", web::instructions());
+    }
+    c.args(["--mode", "rpc", "--offline", "--provider", "huli", "--tools", &tools])
         .args(["--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve"])
         .args(["--model", &job.model, "--thinking", &job.thinking.name()])
-        .args(["--system-prompt", PROMPT])
+        .args(["--system-prompt", &prompt])
         .arg("--agent-dir")
         .arg(&job.home)
         .arg("--extension")
@@ -396,6 +430,14 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
                 tell(json!({"type": "extension_ui_response", "id": id, "value": value}))?;
                 continue;
             }
+            Ok(In::Result(id, result)) => {
+                let value = match result {
+                    Ok(text) => json!({"text": text}),
+                    Err(e) => json!({"error": e}),
+                };
+                tell(json!({"type": "extension_ui_response", "id": id, "value": value.to_string()}))?;
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) if deadline.is_none() => continue,
             Err(RecvTimeoutError::Timeout) if stopping => return Ok(()),
             Err(RecvTimeoutError::Timeout) => return Err("the agent did not start in time".into()),
@@ -410,7 +452,7 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
                 deadline = None;
                 tell(ask(job))?;
             }
-            "extension_ui_request" if r.method == "select" => match Question::read(r.id.clone(), &r.title) {
+            "extension_ui_request" if r.method == "select" || r.method == "input" => match Question::read(r.id.clone(), &r.title) {
                 Some(q) => send(Update::Ask(Box::new(q))),
                 None => tell(json!({"type": "extension_ui_response", "id": r.id, "cancelled": true}))?,
             },

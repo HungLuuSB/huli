@@ -12,6 +12,7 @@ use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::skills::Skill;
 use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Paths, Role, Sampling, Thinking, Tool, expand, title};
 use crate::theme;
+use crate::web;
 use eframe::egui;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -34,6 +35,8 @@ pub enum Event {
     Thumbnail(String, Option<egui::ColorImage>),
     Chat(u64, Update),
     Agent(u64, agent::Update),
+    /// What a tool for the web brought: the number of the reply, of the question, and the text.
+    Web(u64, String, Result<String, String>),
     /// The files of a project.
     Listed(PathBuf, Vec<String>),
     /// What git knows about a project.
@@ -97,6 +100,8 @@ struct Active {
     questions: VecDeque<Question>,
     /// Uses of tools that run in the sandbox.
     sandboxed: HashSet<String>,
+    /// Searches that run. Dropping them ends them.
+    web: Vec<web::Running>,
 }
 
 /// What the user can answer to a question of the agent.
@@ -293,7 +298,8 @@ impl App {
                         self.disk.delete(&chat);
                     }
                 }
-                Event::Chat(..) | Event::Agent(..) => {}
+                Event::Web(id, question, result) if self.active.as_ref().is_some_and(|a| a.id == id) => self.brought(&question, result),
+                Event::Chat(..) | Event::Agent(..) | Event::Web(..) => {}
                 Event::Listed(folder, files) => self.listed = Some((folder, files)),
                 Event::Git(folder, git) => {
                     if let Some((_, known)) = self.git.as_mut().filter(|(f, _)| *f == folder) {
@@ -603,7 +609,7 @@ impl App {
     fn retry(&mut self) {
         let Some(id) = self.current.clone().filter(|_| self.can_retry()) else { return };
         let Some(chat) = self.chat_mut(&id) else { return };
-        if chat.messages.last().is_some_and(|m| m.role == Role::Assistant) {
+        while chat.messages.last().is_some_and(|m| m.role == Role::Assistant) {
             chat.messages.pop();
         }
         chat.changed(chat.messages.len().saturating_sub(1));
@@ -629,19 +635,7 @@ impl App {
             if let Some(folder) = chat.folder.clone() {
                 return self.start_agent(w, folder);
             }
-            let mut options = Options {
-                port: self.config.port,
-                model: self.snapshot.model.clone(),
-                system: self.config.system_prompt.trim().to_owned(),
-                temperature: self.config.temperature,
-                thinking: self.config.thinking,
-                thinking_budget: self.config.thinking_budget,
-                sampling: self.config.sampling.clone(),
-                files: self.paths.files(),
-            };
-            if let Some(c) = &chat.compact {
-                options.system += &format!("\n\nSummary of the conversation so far:\n{}", c.summary);
-            }
+            let mut options = options(&self.config, &self.snapshot.model, &self.paths, chat);
             // A full context is made smaller first, and the question keeps its place in the queue.
             let full = w.compact.is_none() && full(chat, self.config.auto_compact, self.snapshot.ctx);
             let wish = w.compact.clone().or(full.then(String::new));
@@ -679,6 +673,7 @@ impl App {
                 stopping: false,
                 questions: VecDeque::new(),
                 sandboxed: HashSet::new(),
+                web: Vec::new(),
             });
             if full && self.is_compacting(&w.chat) {
                 self.waiting.push_front(w);
@@ -715,6 +710,7 @@ impl App {
             thinking_budget: c.thinking_budget,
             temperature: c.temperature,
             sampling: c.sampling.clone(),
+            web: c.web,
             task,
         };
         self.next_id += 1;
@@ -729,7 +725,8 @@ impl App {
             summary: compact.then(|| Summary { text: String::new(), from: 0 }),
             stopping: false,
             questions: VecDeque::new(),
-                sandboxed: HashSet::new(),
+            sandboxed: HashSet::new(),
+            web: Vec::new(),
         });
     }
 
@@ -790,7 +787,8 @@ impl App {
                     (t.output, t.lines) = (output, lines);
                 }
             }
-            (U::Ask(q), _) => {
+            (U::Ask(mut q), _) => {
+                q.known = named(chat, &q);
                 a.questions.push_back(*q);
                 self.decide();
             }
@@ -819,10 +817,7 @@ impl App {
         let Some(chat) = self.chat_mut(&a.chat) else { return self.next() };
         let mut lost = None;
         if let Some(m) = chat.messages.last_mut().filter(|m| m.role == Role::Assistant) {
-            for t in m.tools.iter_mut().filter(|t| !t.done) {
-                (t.done, t.failed) = (true, true);
-                t.output += if t.output.is_empty() { "stopped" } else { "\nstopped" };
-            }
+            end_tools(m);
             m.stopped |= a.stopping;
             if a.stopping {
                 m.error = None;
@@ -862,34 +857,113 @@ impl App {
 
     /// Answers what the user has allowed already, and what the rules allow. The rest waits.
     fn decide(&mut self) {
-        let Some(a) = &mut self.active else { return };
-        let Work::Agent(agent) = &a.work else { return };
-        if a.stopping {
-            a.questions.clear();
-        }
-        let (allowed, failed) = (self.allowed.get(&a.chat), self.failed.get(&a.chat));
-        while let Some(q) = a.questions.front() {
+        while let Some(a) = &mut self.active {
+            if a.stopping {
+                a.questions.clear();
+            }
+            let Some(q) = a.questions.front() else { return };
+            let (allowed, failed) = (self.allowed.get(&a.chat), self.failed.get(&a.chat));
             let known = q.scope().is_some_and(|s| allowed.is_some_and(|all| all.contains(&s)));
             let again = q.input["command"].as_str().is_some_and(|c| failed.is_some_and(|all| all.contains(c)));
-            let answer = if known { Some(Answer::Allow) } else { rules::answer(q, &self.config, self.view.sandbox, again) };
+            let answer = match &a.work {
+                _ if known => Some(Answer::Allow),
+                Work::Agent(_) => rules::answer(q, &self.config, self.view.sandbox, again),
+                // In a chat the switch is the permission, but not for addresses out of nowhere.
+                Work::Chat { .. } => rules::online(q, Access::Auto),
+            };
             let Some(answer) = answer else { break };
-            if answer == Answer::Sandbox {
-                a.sandboxed.insert(q.call.clone());
+            if let Some(q) = a.questions.pop_front() {
+                self.give(q, answer);
             }
-            agent.answer(q.id.clone(), answer);
-            a.questions.pop_front();
         }
-        let asks = !a.questions.is_empty();
-        if asks && !self.focused && self.config.notify {
+        if let Some(a) = self.active.as_ref().filter(|_| !self.focused && self.config.notify) {
             let title = self.chats.iter().find(|c| c.id == a.chat).map(|c| c.title.clone()).unwrap_or_default();
             announce("huli asks for your permission", title);
         }
+    }
+
+    /// Passes an answer on. A search or a page is fetched here, and nowhere else.
+    fn give(&mut self, q: Question, answer: Answer) {
+        let Some(a) = &mut self.active else { return };
+        if web::is_web(&q.tool) && answer != Answer::Deny {
+            if !self.config.web {
+                return self.brought(&q.id, Err("the user has switched the web off".into()));
+            }
+            a.sent = Instant::now();
+            a.web.push(web::start(a.id, q.id, &q.tool, &q.input, &self.config.search_address, self.events.clone()));
+            return;
+        }
+        if answer == Answer::Sandbox {
+            a.sandboxed.insert(q.call.clone());
+        }
+        match &a.work {
+            Work::Agent(agent) => agent.answer(q.id, answer),
+            Work::Chat { .. } => self.brought(&q.id, Err("The user denied this. Go on without it.".into())),
+        }
+    }
+
+    /// The model of a chat wants to use tools. The reply goes on when all of them are done.
+    fn use_tools(&mut self) {
+        self.tally();
+        let Some(a) = &mut self.active else { return };
+        let Some(chat) = self.chats.iter().find(|c| c.id == a.chat) else { return };
+        a.first = None;
+        a.web.clear();
+        let asked = chat.messages.iter().rposition(|m| m.role == Role::User).unwrap_or(0);
+        let uses: usize = chat.messages[asked..].iter().map(|m| m.tools.len()).sum();
+        let ctx = self.snapshot.ctx;
+        let much = uses > MOST_USES || ctx > 0 && chat.context().0 * 100 > ctx * 80;
+        let mut refused = Vec::new();
+        for t in chat.messages.last().into_iter().flat_map(|m| &m.tools) {
+            let mut q = Question::online(t);
+            q.known = named(chat, &q);
+            match () {
+                _ if !web::is_web(&t.name) => refused.push((q.id, "there is no such tool")),
+                _ if much => refused.push((q.id, "This was enough. Answer now with what you have.")),
+                _ => a.questions.push_back(q),
+            }
+        }
+        for (id, why) in refused {
+            self.brought(&id, Err(why.into()));
+        }
+        self.decide();
+    }
+
+    /// A tool for the web is done.
+    fn brought(&mut self, id: &str, result: Result<String, String>) {
+        let Some(a) = &mut self.active else { return };
+        if let Work::Agent(agent) = &a.work {
+            return agent.result(id.to_owned(), result);
+        }
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == a.chat) else { return };
+        let Some(m) = chat.messages.last_mut() else { return };
+        let Some(t) = m.tools.iter_mut().find(|t| t.id == id && !t.done) else { return };
+        (t.done, t.failed) = (true, result.is_err());
+        t.output = result.unwrap_or_else(|e| e);
+        t.lines = t.output.lines().count();
+        if !m.tools.iter().all(|t| t.done) {
+            return;
+        }
+        // Back to the model with what they brought.
+        self.disk.save(chat);
+        let options = options(&self.config, &self.snapshot.model, &self.paths, chat);
+        let history = chat.sent().to_vec();
+        chat.messages.push(Message::new(Role::Assistant, String::new()));
+        a.work = Work::Chat { _request: Request::start(a.id, options, history, self.events.clone()) };
+        (a.sent, a.tokens) = (Instant::now(), 0);
     }
 
     /// Whether the question is about a command that failed in the sandbox.
     fn failed_before(&self, q: &Question) -> bool {
         let failed = self.active.as_ref().and_then(|a| self.failed.get(&a.chat));
         q.input["command"].as_str().is_some_and(|c| failed.is_some_and(|all| all.contains(c)))
+    }
+
+    fn set_web(&mut self, on: bool) {
+        let mut config = self.config.clone();
+        config.web = on;
+        self.set_config(config);
+        self.view.focus_input = true;
     }
 
     fn set_access(&mut self, access: Access) {
@@ -902,7 +976,6 @@ impl App {
     /// Answers the question with this number, if it is still open.
     fn answer(&mut self, id: &str, choice: Choice) {
         let Some(a) = &mut self.active else { return };
-        let Work::Agent(agent) = &a.work else { return };
         let Some(q) = a.questions.pop_front_if(|q| q.id == id) else { return };
         if choice == Choice::Session
             && let Some(scope) = q.scope()
@@ -910,12 +983,12 @@ impl App {
             self.allowed.entry(a.chat.clone()).or_default().insert(scope);
         }
         a.sent = Instant::now();
-        agent.answer(q.id, if choice == Choice::Deny { Answer::Deny } else { Answer::Allow });
         if choice == Choice::Deny
             && let Some(m) = self.chats.iter_mut().find(|c| c.id == a.chat).and_then(|c| c.messages.last_mut())
         {
             m.tools.iter_mut().filter(|t| t.id == q.call).for_each(|t| t.denied = true);
         }
+        self.give(q, if choice == Choice::Deny { Answer::Deny } else { Answer::Allow });
         self.view.focus_input = true;
         self.decide();
     }
@@ -948,7 +1021,7 @@ impl App {
                 a.tokens += 1;
                 return;
             }
-            Update::Thinking(_) => return,
+            Update::Thinking(_) | Update::Tools(_) => return,
             Update::Failed(e) => Some(e),
             Update::Done(_) if s.text.trim().is_empty() => Some("the summary is empty".into()),
             Update::Done(_) => None,
@@ -996,11 +1069,15 @@ impl App {
                 }
                 m.text += &s;
             }
+            Update::Tools(tools) => m.tools = tools,
             Update::Done(s) => {
                 m.tokens = s.tokens;
                 m.context = s.context;
                 m.per_second = s.per_second;
                 m.cut = s.cut;
+                if m.tools.iter().any(|t| !t.done) {
+                    return self.use_tools();
+                }
                 self.finish();
             }
             Update::Failed(e) => {
@@ -1010,13 +1087,12 @@ impl App {
         }
     }
 
-    /// The running reply ended, whatever the reason.
-    fn finish(&mut self) {
-        let Some(a) = self.active.take() else { return };
-        let ended = self.chat_mut(&a.chat).map_or((0, false), |c| c.context());
-        if let Some(chat) = self.chat_mut(&a.chat)
-            && let Some((m, earlier)) = chat.messages.split_last_mut()
-        {
+    /// Fills in the numbers of the message that was just written.
+    fn tally(&mut self) {
+        let Some(a) = &self.active else { return };
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == a.chat) else { return };
+        let ended = chat.context();
+        if let Some((m, earlier)) = chat.messages.split_last_mut() {
             if m.tokens == 0 {
                 m.tokens = a.tokens;
             }
@@ -1034,6 +1110,15 @@ impl App {
                 }
             }
         }
+    }
+
+    /// The running reply ended, whatever the reason.
+    fn finish(&mut self) {
+        self.tally();
+        let Some(a) = self.active.take() else { return };
+        if let Some(m) = self.chat_mut(&a.chat).and_then(|c| c.messages.last_mut()) {
+            end_tools(m);
+        }
         self.touch(&a.chat);
         self.tell(&a);
         self.next();
@@ -1050,6 +1135,7 @@ impl App {
             agent.stop();
             a.stopping = true;
             a.questions.clear();
+            a.web.clear();
             return;
         }
         if self.is_compacting(&id) {
@@ -1191,6 +1277,47 @@ impl App {
         }
     }
 }
+
+/// Marks the tools that will not end any more.
+fn end_tools(m: &mut Message) {
+    for t in m.tools.iter_mut().filter(|t| !t.done) {
+        (t.done, t.failed) = (true, true);
+        t.output += if t.output.is_empty() { "stopped" } else { "\nstopped" };
+    }
+}
+
+/// Whether the user or an earlier result wrote the address of this page.
+fn named(chat: &Chat, q: &Question) -> bool {
+    let Some(url) = q.input["url"].as_str().map(|u| u.trim().trim_end_matches('/')).filter(|u| web::host(u).is_some()) else { return false };
+    chat.messages.iter().any(|m| {
+        m.role == Role::User && m.text.contains(url) || m.tools.iter().any(|t| web::is_web(&t.name) && t.output.contains(url))
+    })
+}
+
+/// What a request for this chat needs besides its messages.
+fn options(config: &Config, model: &str, paths: &Paths, chat: &Chat) -> Options {
+    let mut system = config.system_prompt.trim().to_owned();
+    if config.web {
+        system += &format!("\n\n{}", web::instructions());
+    }
+    if let Some(c) = &chat.compact {
+        system += &format!("\n\nSummary of the conversation so far:\n{}", c.summary);
+    }
+    Options {
+        port: config.port,
+        model: model.to_owned(),
+        system,
+        temperature: config.temperature,
+        thinking: config.thinking,
+        thinking_budget: config.thinking_budget,
+        sampling: config.sampling.clone(),
+        web: config.web,
+        files: paths.files(),
+    }
+}
+
+/// Uses of the web for one question of a chat.
+const MOST_USES: usize = 12;
 
 fn announce(what: &'static str, title: String) {
     std::thread::spawn(move || {

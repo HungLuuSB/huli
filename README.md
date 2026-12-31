@@ -19,12 +19,13 @@ without any web engine.
   bottom, center or top, bubbles or dense lines, tiles, round corners
 - Long chats are summarized before the context is full, by itself or with `/compact`
 - Chats are saved locally, and can be renamed, deleted and found by title
+- Web search, when you switch it on
 - One request at a time: a second chat waits for the first
 - Starts and stops the model server, and frees the video memory on request
 - Does not redraw while idle
 
-Huli only ever connects to `127.0.0.1`. Commands that you allow in Code mode can do more. Links in replies open in your browser
-when you click them.
+Huli only connects to `127.0.0.1`, unless you switch the web on. Commands that you allow in Code mode can do more.
+Links in replies open in your browser when you click them.
 
 ## Requirements
 
@@ -34,6 +35,7 @@ when you click them.
 - `fontconfig`, and optionally the JetBrainsMono Nerd Font
 - For Code mode: the [pi](https://pi.dev) coding agent, `ripgrep` and `fd`, and
   `bubblewrap` for the sandbox
+- For web search: `curl`
 - Optional: `poppler` to add PDFs, `grim` and `slurp` to add screenshots, and
   `ffmpeg` for the server to read videos
 
@@ -61,6 +63,20 @@ program set in the settings, `~/.local/bin/qwenrs` by default. That program has
 to stay in the foreground: a script should end with `exec rustingstrata serve …`.
 Huli only stops a server it started itself, and does so when it closes.
 
+## Web search
+
+It is off until you click "web off" at the message box, or type `/web`. The model can then search and
+read pages. Searches and the addresses of pages go to [exa.ai](https://exa.ai), which is free, needs no
+account, has a daily limit, and uses searches to train its models. Nothing else of a chat
+is sent, but the model writes the searches, and could put something from the chat into one.
+
+With the address of your own [SearXNG](https://docs.searxng.org) server in the settings, Huli searches
+there instead and reads the pages itself, but none of your own network. SearXNG needs `json` in its
+`search.formats`.
+
+A page can hold text that tries to trick the model. So Huli asks before it opens an address that neither
+you nor a search has named. In Code mode with access "ask", it asks before every search and page.
+
 ## Code mode
 
 Choose a folder, or start with `huli <folder>`. Each session belongs to one folder.
@@ -71,7 +87,7 @@ The model reads the project freely. The access menu next to the message box sets
 | Access | What the model may do |
 |---|---|
 | ask | asks before every edit, every command, and before reading outside of the project |
-| auto | edits files in the project, and runs commands in a sandbox: no internet, and write access only to the project. Anything else asks |
+| auto | edits files in the project, and runs commands in a sandbox: no internet, and write access only to the project. Searches when the web is on. Anything else asks |
 | full | **everything, without asking.** It can delete your files, run any command and send anything to the internet. A mistake, or a trick in a text it reads, can cost you your data |
 
 A question shows the exact change or command. "Allow for this session" covers all edits in

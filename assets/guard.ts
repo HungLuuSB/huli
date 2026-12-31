@@ -3,6 +3,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { Type } from "typebox";
 
 const reading = new Set(["read", "grep", "find", "ls"]);
 const writing = new Set(["edit", "write"]);
@@ -72,10 +73,33 @@ function numbered(text: string, first: number): string {
   return lines.map((l, i) => (i < end ? `${first + i}\t${l}` : l)).join("\n") + (cut < 0 ? "" : text.slice(cut));
 }
 
+const denied = "The user denied this, and nothing was done. Do not try it again or reach the same in another way. Say what you wanted to do, and wait.";
+
+/** A tool for the web. Huli asks the user, does the work and hands back the text. */
+function online(pi: ExtensionAPI, name: string, description: string, parameters: ReturnType<typeof Type.Object>) {
+  pi.registerTool({
+    name, label: name, description, parameters,
+    async execute(call, input, signal, _onUpdate, ctx) {
+      const answer = await ctx.ui.input(JSON.stringify({ huli: "ask", tool: name, call, input }), undefined, { signal });
+      if (answer === undefined || answer === "deny") throw new Error(denied);
+      const { text, error } = JSON.parse(answer);
+      if (text === undefined) throw new Error(error);
+      return { content: [{ type: "text", text }], details: {} };
+    },
+  });
+}
+
 const block = (reason: string) => ({ block: true, reason });
 
 export default function (pi: ExtensionAPI) {
   pi.on("session_start", async (_event, ctx) => ctx.ui.setStatus("huli", "ready"));
+  online(pi, "web_search", "Search the web. Gives the best pages with their address and the parts that fit.", Type.Object({
+    query: Type.String({ description: "what to look for, in a few words or a sentence" }),
+  }));
+  online(pi, "web_read", "Read a page of the web as text.", Type.Object({
+    url: Type.String({ description: "the full address, usually from a search" }),
+    offset: Type.Optional(Type.Integer({ description: "the character to go on from, for a long page" })),
+  }));
   pi.on("tool_call", async (event, ctx) => {
     const tool = event.toolName;
     const input = event.input as Record<string, unknown>;
@@ -107,6 +131,8 @@ export default function (pi: ExtensionAPI) {
           return place < 0 ? 0 : now!.slice(0, place).split("\n").length;
         });
       }
+    } else if (tool === "web_search" || tool === "web_read") {
+      return undefined;
     } else if (tool !== "bash") {
       return block("Huli does not know this tool.");
     }
@@ -116,7 +142,7 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
     if (answer !== "allow") {
-      return block("The user denied this, and nothing was done. Do not try it again or reach the same in another way. Say what you wanted to do, and wait.");
+      return block(denied);
     }
     // A link that changed while the question was open leads somewhere else now.
     if (question.path && real(question.path) !== question.path) return block("This path has changed in the meantime.");

@@ -2,12 +2,16 @@
 
 use crate::agent::{Answer, Question};
 use crate::store::{Access, Config};
+use crate::web;
 
 /// What to answer by itself. `None` asks the user.
 ///
 /// `sandbox` says whether commands can run without internet and with write access only to
 /// the project, and `failed` that this very command already failed there.
 pub fn answer(q: &Question, config: &Config, sandbox: bool, failed: bool) -> Option<Answer> {
+    if web::is_web(&q.tool) {
+        return online(q, config.access);
+    }
     match (config.access, q.tool.as_str()) {
         (Access::Ask, _) => None,
         (Access::Full, _) => Some(Answer::Allow),
@@ -22,6 +26,16 @@ pub fn answer(q: &Question, config: &Config, sandbox: bool, failed: bool) -> Opt
         }
         (Access::Auto, "edit" | "write") if !q.outside && !q.git => Some(Answer::Allow),
         (Access::Auto, _) => None,
+    }
+}
+
+/// The same for the web. A page that nobody named yet may be an address the model made up, and
+/// could carry something private out in its name.
+pub fn online(q: &Question, access: Access) -> Option<Answer> {
+    match access {
+        Access::Ask => None,
+        Access::Auto => (q.tool == web::SEARCH || q.known).then_some(Answer::Allow),
+        Access::Full => Some(Answer::Allow),
     }
 }
 
@@ -89,6 +103,16 @@ mod tests {
         assert_eq!(file("write", true, false), None);
         assert_eq!(file("edit", false, true), None);
         assert_eq!(file("read", true, false), None);
+    }
+
+    #[test]
+    fn auto_opens_only_pages_that_were_named() {
+        let web = |tool: &str, known| Question { tool: tool.into(), known, ..Default::default() };
+        let c = config(Access::Auto);
+        assert_eq!(answer(&web("web_search", false), &c, true, false), Some(Answer::Allow));
+        assert_eq!(answer(&web("web_read", true), &c, true, false), Some(Answer::Allow));
+        assert_eq!(answer(&web("web_read", false), &c, true, false), None);
+        assert_eq!(answer(&web("web_search", true), &config(Access::Ask), true, false), None);
     }
 
     #[test]

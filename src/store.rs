@@ -60,9 +60,10 @@ impl Default for Message {
 impl Message {
     /// About how much context it takes.
     pub fn estimate(&self) -> u64 {
+        let tools: usize = self.tools.iter().map(|t| t.output.chars().count() + 60).sum();
         let text = if self.prompt.is_empty() { &self.text } else { &self.prompt };
         let files: u64 = self.files.iter().map(|f| if f.tokens > 0 { f.tokens } else { 1000 }).sum();
-        (text.chars().count() + self.thinking.chars().count()) as u64 / 4 + files
+        (text.chars().count() + self.thinking.chars().count() + tools) as u64 / 4 + files
     }
 
     pub fn new(role: Role, text: String) -> Self {
@@ -190,6 +191,10 @@ pub struct Config {
     pub ask_first: String,
     /// Commands that auto mode runs without the sandbox, separated by commas.
     pub run_freely: String,
+    /// Whether the model may search the web and read pages.
+    pub web: bool,
+    /// The user's own SearXNG server to search with, instead of exa.ai.
+    pub search_address: String,
     pub system_prompt: String,
     pub temperature: f32,
     pub thinking: Thinking,
@@ -346,6 +351,8 @@ impl Default for Config {
             access: Access::Ask,
             ask_first: "rm, rmdir, mv, shred, truncate, sudo, dd".into(),
             run_freely: String::new(),
+            web: false,
+            search_address: String::new(),
             system_prompt: "You are Huli, a helpful assistant. Answer clearly and to the point.".into(),
             temperature: 0.7,
             thinking: Thinking::Off,
