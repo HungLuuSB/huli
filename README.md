@@ -4,6 +4,8 @@ A small native Linux desktop app for chatting and working on code with a languag
 model that runs on your own computer. Written in Rust with [egui](https://github.com/emilk/egui),
 without any web engine.
 
+![Code mode: the model found a bug and asks before it changes the file](screenshots/code.png)
+
 - Chat mode for conversations, without any tools
 - Code mode for work in a project: the model reads, edits and runs commands. You choose if it
   asks before every change, works alone in a sandbox, or has complete power
@@ -26,8 +28,27 @@ without any web engine.
 - Starts and stops the model server, and frees the video memory on request
 - Does not redraw while idle
 
+| Chat | Plan |
+|---|---|
+| ![A chat with a code block and a table](screenshots/chat.png) | ![A plan to change and start](screenshots/plan.png) |
+
+![The themes tokyo-night, gruvbox, nord and catppuccin-latte](screenshots/themes.png)
+
 Huli only connects to `127.0.0.1`, unless you switch the web on. Commands that you allow in Code mode can do more.
 Links in replies open in your browser when you click them.
+
+## Light
+
+The memory of the computer and the graphics card belongs to the model. Measured with version 0.1.0 at
+1920×1080 on a 16-thread computer with a GTX 1660 SUPER:
+
+| | |
+|---|---|
+| Start to first picture | 0.09 s, also with 1,000 saved chats |
+| Memory (PSS) | 51 MB, or 90 MB with a chat of 2,000 messages open |
+| Video memory | 26 MB |
+| Idle | no measurable CPU use |
+| While a reply streams at 40 tokens/s | 1.2% of one CPU core |
 
 ## Requirements
 

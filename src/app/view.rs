@@ -33,10 +33,11 @@ enum Page {
     Replies,
     Code,
     Server,
+    About,
 }
 
-const PAGES: [(Page, &str); 4] =
-    [(Page::Look, "look"), (Page::Replies, "replies"), (Page::Code, "code"), (Page::Server, "server")];
+const PAGES: [(Page, &str); 5] =
+    [(Page::Look, "look"), (Page::Replies, "replies"), (Page::Code, "code"), (Page::Server, "server"), (Page::About, "about")];
 
 pub struct ViewState {
     pub mode: Mode,
@@ -1517,11 +1518,6 @@ impl App {
                             ui.add_space(6.0);
                             ui.add(Label::new(RichText::new("not saved yet").size(t.small).color(t.muted)).selectable(false));
                         }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let author = env!("CARGO_PKG_AUTHORS").split(" <").next().unwrap_or_default();
-                            let about = format!("huli {} · {author}", env!("CARGO_PKG_VERSION"));
-                            ui.add(Label::new(RichText::new(about).size(t.small).color(t.muted)).selectable(false));
-                        });
                     });
                 });
             });
@@ -1564,6 +1560,7 @@ impl App {
                             ui.add_sized(vec2(90.0, 24.0), egui::DragValue::new(&mut c.port).range(1..=65535));
                         });
                     }
+                    Page::About => about_huli(ui),
                 }
                 ui.add_space(16.0);
             });
@@ -1573,6 +1570,19 @@ impl App {
         } else {
             self.view.focus_input = true;
         }
+    }
+}
+
+/// The version of Huli, and who made it.
+fn about_huli(ui: &mut Ui) {
+    let t = t();
+    welcome(ui, 0.08, "huli", "chat and code with a model on your own computer");
+    ui.add_space(22.0);
+    let (author, email) = env!("CARGO_PKG_AUTHORS").split_once(" <").unwrap_or_default();
+    for (name, value) in [("version", env!("CARGO_PKG_VERSION")), ("author", author), ("email", email.trim_end_matches('>'))] {
+        setting_in(ui, vec2(ui.available_width(), 26.0), name, &mut |ui| {
+            text(ui, value, t.text, t.ink);
+        });
     }
 }
 

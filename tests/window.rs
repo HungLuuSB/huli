@@ -1613,7 +1613,9 @@ fn parameters_theme_and_mtp_can_be_set() {
     });
     w.click("look settings");
     w.click("paper");
-    w.see(concat!("huli ", env!("CARGO_PKG_VERSION"), " · "));
+    w.click("about settings");
+    w.see(env!("CARGO_PKG_VERSION"));
+    w.see("Luu Thai Hung");
     w.click("replies settings");
     w.h.get_by_label("stop at").scroll_to_me();
     w.h.run_steps(4);
