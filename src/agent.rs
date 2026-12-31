@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -24,7 +25,8 @@ const GUARD: &str = include_str!("../assets/guard.ts");
 const TOOLS: &str = "read,grep,find,ls,edit,write,bash";
 /// Instead of the agent's own instructions, which are long and point to its manual.
 const PROMPT: &str = "You are Huli, a coding assistant in the user's project folder. Search with grep or find \
-    first, then read only the parts you need. Do not guess what a file contains. Change files with edit, and use \
+    first, then read only the parts you need. Do not guess what a file contains. A read file shows \
+    the number of each line and a tab before it, which are not part of the file. Change files with edit, and use \
     write only for new files. The user may be asked before a change or a command, so make few and small ones \
     that fit the task, and do not change anything when only a question was asked. When something is denied, do not \
     look for another way: say what you wanted to do, and stop. Answer briefly, and name files as path:line.";
@@ -297,13 +299,26 @@ fn prepare(job: &Job) -> std::io::Result<()> {
     write(&job.home.join("models.json"), models.to_string().as_bytes())?;
     write(&job.home.join("settings.json"), settings.to_string().as_bytes())?;
     write(&job.home.join("guard.ts"), GUARD.as_bytes())?;
+    // The agent looks here for its search programs first. Git's own files only fill the results.
+    for (name, without) in [("fd", "--exclude=.git"), ("rg", "--glob=!.git")] {
+        if let Some(program) = find(name) {
+            let script = format!("#!/bin/sh\nexec '{}' {without} \"$@\"\n", program.display());
+            let path = job.home.join("bin").join(name);
+            write(&path, script.as_bytes())?;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+        }
+    }
     fs::create_dir_all(job.session.parent().unwrap_or(&job.home))
 }
 
 const SYSTEMD: [&str; 2] = ["systemd-run", "systemctl"];
 
 pub fn installed(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(program).is_file()))
+    find(program).is_some()
+}
+
+fn find(program: &str) -> Option<PathBuf> {
+    std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|p| p.is_file())
 }
 
 fn spawn(job: &Job, log: &std::path::Path, scope: Option<&str>) -> Result<Child, String> {

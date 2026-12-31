@@ -663,9 +663,58 @@ fn the_real_agent_reads_only_the_project() {
     // Allowed for this place, and for no other one.
     let secret = json!({"path": "../secret.txt"});
     let t = attempt(&mut w, "read", secret.clone(), Some("allow for this session"));
-    assert_eq!(t["output"], "the secret");
-    assert_eq!(attempt(&mut w, "read", secret, None)["output"], "the secret");
+    assert_eq!(t["output"], "1\tthe secret");
+    assert_eq!(attempt(&mut w, "read", secret, None)["output"], "1\tthe secret");
     attempt(&mut w, "read", json!({"path": "../den-other/secret.txt"}), Some("deny"));
+}
+
+#[test]
+#[ignore = "needs the pi coding agent"]
+fn the_model_sees_line_numbers_and_no_files_of_git() {
+    let (port, seen) = fake_server();
+    let mut w = Window::project("numbers", port, Some("pi"));
+    let den = w.dir.join("den");
+    std::fs::create_dir_all(den.join(".git/hooks")).unwrap();
+    std::fs::write(den.join(".git/config"), "paw = 1\n").unwrap();
+    std::fs::write(den.join(".git/hooks/paw.rs"), "paw\n").unwrap();
+    std::fs::write(den.join("long.txt"), (1..=3000).map(|i| format!("line {i}\n")).collect::<String>()).unwrap();
+    std::fs::write(den.join("empty.txt"), "").unwrap();
+    let output = |w: &mut Window, tool: &str, args: Value| attempt(w, tool, args, None)["output"].as_str().unwrap().to_owned();
+
+    assert_eq!(output(&mut w, "read", json!({"path": "src/den.rs"})), "1\tfn den() {}\n2\tfn paw() {}\n");
+    let sent = seen.chats.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(sent.contains("2\\tfn paw"), "the model gets them too: {sent}");
+    let part = output(&mut w, "read", json!({"path": "long.txt", "offset": 41, "limit": 2}));
+    assert!(part.starts_with("41\tline 41\n42\tline 42\n\n[") && part.contains("Use offset=43"), "{part}");
+    output(&mut w, "read", json!({"path": "long.txt"}));
+    let message = seen.chats.lock().unwrap().last().unwrap()["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+    let start = message.as_str().or(message[0]["text"].as_str()).unwrap().to_owned();
+    assert!(start.contains("\n1999\tline 1999\n"), "{start}");
+    let notice = start.lines().last().unwrap();
+    assert!(!notice.contains('\t'), "{notice}");
+    assert_eq!(output(&mut w, "read", json!({"path": "empty.txt"})), "");
+
+    for (tool, args) in [
+        ("find", json!({"pattern": "**/*"})),
+        ("find", json!({"pattern": "*.rs"})),
+        ("grep", json!({"pattern": "paw"})),
+        ("grep", json!({"pattern": "paw", "glob": "*.rs"})),
+    ] {
+        let found = output(&mut w, tool, args.clone());
+        assert!(found.contains("src/den.rs") && !found.contains(".git"), "{tool} {args}: {found}");
+    }
+    // Someone who asks for them still gets them.
+    let found = output(&mut w, "grep", json!({"pattern": "paw", "path": ".git"}));
+    assert!(found.contains("config") && found.contains("hooks/paw.rs"), "{found}");
+
+    // Numbers that the model copied into an edit are taken out, before the user is asked.
+    let edit = json!({"path": "src/den.rs", "edits": [{"oldText": "2\tfn paw() {}", "newText": "2\tfn tail() {}\n3\tfn ear() {}"}]});
+    w.say(&format!("use edit {edit}"));
+    w.see("+ fn tail() {}");
+    assert!(!w.shows("2\tfn paw"));
+    w.click("allow once");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    assert_eq!(std::fs::read_to_string(den.join("src/den.rs")).unwrap(), "fn den() {}\nfn tail() {}\nfn ear() {}\n");
 }
 
 const DEN: &str = "fn den() {}\nfn paw() {}\n";

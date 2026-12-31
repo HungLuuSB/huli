@@ -56,6 +56,22 @@ function sandboxed(command: string): string {
   return `bwrap ${args.flat().map(quote).join(" ")}\ncode=$?\n[ $code -eq 0 ] || echo ${quote(note)}\nexit $code`;
 }
 
+/** The same text without the numbers that `numbered` puts before each line. */
+function bare(text: string): string {
+  const lines = text.split("\n");
+  const all = lines.every((l) => l === "" || /^ *\d+\t/.test(l));
+  return all ? lines.map((l) => l.replace(/^ *\d+\t/, "")).join("\n") : text;
+}
+
+/** Puts its number before each line of a file, so that the model does not have to count. */
+function numbered(text: string, first: number): string {
+  // The notice about what was left out is not a part of the file.
+  const cut = text.search(/\n\n\[(Showing lines \d+-\d+ of|\d+ more lines in file)[^\n]*\]$/);
+  const lines = (cut < 0 ? text : text.slice(0, cut)).split("\n");
+  const end = lines.length > 1 && lines.at(-1) === "" ? lines.length - 1 : lines.length;
+  return lines.map((l, i) => (i < end ? `${first + i}\t${l}` : l)).join("\n") + (cut < 0 ? "" : text.slice(cut));
+}
+
 const block = (reason: string) => ({ block: true, reason });
 
 export default function (pi: ExtensionAPI) {
@@ -63,7 +79,7 @@ export default function (pi: ExtensionAPI) {
   pi.on("tool_call", async (event, ctx) => {
     const tool = event.toolName;
     const input = event.input as Record<string, unknown>;
-    const question = { huli: "ask", tool, call: event.toolCallId, input, path: "", name: "", exists: false, outside: false, git: false, before: null as string | null };
+    const question = { huli: "ask", tool, call: event.toolCallId, input, path: "", name: "", exists: false, outside: false, git: false, before: null as string | null, at: [] as number[] };
     if (reading.has(tool) || writing.has(tool)) {
       try {
         question.path = full(typeof input.path === "string" ? input.path : ".");
@@ -78,6 +94,19 @@ export default function (pi: ExtensionAPI) {
       question.name = question.outside ? question.path : relative(project, question.path) || ".";
       question.exists = existsSync(question.path);
       if (tool === "write") question.before = text(question.path);
+      if (tool === "edit" && Array.isArray(input.edits)) {
+        const now = text(question.path);
+        input.edits = input.edits.map((e) => {
+          const [from, to] = [String(e.oldText), String(e.newText)];
+          const copied = now !== null && !now.includes(from) && now.includes(bare(from));
+          return copied ? { ...e, oldText: bare(from), newText: bare(to) } : e;
+        });
+        // The line where each change starts, or 0.
+        question.at = (input.edits as { oldText: string }[]).map((e) => {
+          const place = now === null ? -1 : now.indexOf(e.oldText);
+          return place < 0 ? 0 : now!.slice(0, place).split("\n").length;
+        });
+      }
     } else if (tool !== "bash") {
       return block("Huli does not know this tool.");
     }
@@ -92,5 +121,13 @@ export default function (pi: ExtensionAPI) {
     // A link that changed while the question was open leads somewhere else now.
     if (question.path && real(question.path) !== question.path) return block("This path has changed in the meantime.");
     return undefined;
+  });
+  pi.on("tool_result", async (event) => {
+    const [part] = event.content;
+    if (event.toolName !== "read" || event.isError || event.content.length !== 1 || part.type !== "text" || part.text === "") return undefined;
+    const details = event.details as { truncation?: { firstLineExceedsLimit?: boolean } } | undefined;
+    if (details?.truncation?.firstLineExceedsLimit) return undefined;
+    const from = Number((event.input as { offset?: number }).offset ?? 1);
+    return { content: [{ ...part, text: numbered(part.text, Math.max(1, Math.floor(from))) }] };
   });
 }
