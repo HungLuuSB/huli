@@ -16,7 +16,10 @@ accent_ink = "#120a24"
 
 error = "#f08a80"
 added = "#7fd18b"
-fox = "#7fd18b"
+
+# The icon: a peach fox on dark blue. Light themes swap the two.
+fox = "#ffcead"
+fox_eye = "#060b1e"
 
 # Code blocks. Comments use the muted color.
 code_keyword = "#8fb4e3"

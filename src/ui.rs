@@ -25,6 +25,7 @@ pub enum Icon {
     Side,
     File,
     Video,
+    Chats,
 }
 
 impl Icon {
@@ -69,6 +70,7 @@ impl Icon {
                 &[(3., 6.), (15., 6.), (15., 18.), (3., 18.), (3., 6.)],
                 &[(15., 11.), (21., 7.), (21., 17.), (15., 13.)],
             ],
+            Icon::Chats => &[&[(4., 7.), (20., 7.)], &[(4., 12.), (20., 12.)], &[(4., 17.), (14., 17.)]],
             Icon::Eject => &[&[(5., 14.), (12., 6.), (19., 14.), (5., 14.)], &[(5., 19.), (19., 19.)]],
             Icon::Retry => &[
                 &[(19.5, 14.), (17.4, 18.), (14., 20.), (10., 20.), (6.6, 18.), (4.4, 14.), (4.6, 10.), (7., 6.5), (11., 5.), (15., 5.6), (19., 9.)],
@@ -87,7 +89,7 @@ impl Icon {
     }
 }
 
-/// Huli's icon: a fox head in flat colors.
+/// Huli's icon: a fox head in two colors.
 pub fn fox(painter: &Painter, rect: Rect) {
     let t = t();
     let k = rect.width() / 24.0;
@@ -204,7 +206,7 @@ impl Button<'_> {
             };
             let fade = |c: Color32| if self.enabled { c } else { c.gamma_multiply(0.45) };
             let p = ui.painter();
-            p.rect(rect, 0.0, fade(fill), Stroke::new(1.0, fade(line)), StrokeKind::Inside);
+            p.rect(rect, t.radius * 0.6, fade(fill), Stroke::new(1.0, fade(line)), StrokeKind::Inside);
             let mut x = rect.left() + pad.x;
             let icon_at = |x: f32| Rect::from_center_size(pos2(x + icon / 2.0, rect.center().y), vec2(icon, icon));
             if let Some(i) = self.icon {
@@ -241,7 +243,7 @@ pub fn text(ui: &mut Ui, s: impl Into<String>, size: f32, color: Color32) -> Res
 }
 
 pub fn panel(fill: Color32, line: Color32, margin: Margin) -> Frame {
-    Frame::new().fill(fill).stroke(Stroke::new(1.0, line)).inner_margin(margin)
+    Frame::new().fill(fill).stroke(Stroke::new(1.0, line)).corner_radius(t().radius).inner_margin(margin)
 }
 
 /// A one-line input: a filled line, with a border while it has the cursor.

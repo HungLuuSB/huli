@@ -81,6 +81,8 @@ pub struct Theme {
     pub code_string: Color32,
     pub code_number: Color32,
     pub code_function: Color32,
+    /// How round corners are. This comes from the layout.
+    pub radius: f32,
     pub font: String,
     pub text: f32,
     pub small: f32,
@@ -124,9 +126,10 @@ pub fn named(name: &str, changes: &Changes) -> (Theme, Option<String>) {
     }
 }
 
-/// Changes the colors of a running window.
-pub fn select(ctx: &egui::Context, name: &str, changes: &Changes) -> Option<String> {
-    let (theme, problem) = named(name, changes);
+/// Changes the colors and corners of a running window.
+pub fn select(ctx: &egui::Context, name: &str, changes: &Changes, round: bool) -> Option<String> {
+    let (mut theme, problem) = named(name, changes);
+    theme.radius = if round { 8.0 } else { 0.0 };
     *ACTIVE.write().unwrap() = Some(Arc::new(theme));
     style(ctx);
     problem
@@ -189,6 +192,9 @@ fn build(name: &str, user: &Table, changes: &Changes) -> Result<Theme, String> {
     let on_accent = [light, dark, Color32::WHITE, Color32::BLACK];
     let best = |a: &Color32, b: &Color32| contrast(*a, accent).total_cmp(&contrast(*b, accent));
     let accent_ink = on_accent.iter().copied().find(|c| contrast(*c, accent) >= READABLE).or(on_accent.iter().copied().max_by(best));
+    let icon = |key: &str| night.get(key).and_then(|v| parse_color(v.as_str()?)).unwrap_or(ink);
+    let (fox, eye) = if brightness(bg) > brightness(ink) { ("fox_eye", "fox") } else { ("fox", "fox_eye") };
+    let (fox, fox_eye) = (own("fox")?.unwrap_or(icon(fox)), own("fox_eye")?.unwrap_or(icon(eye)));
     Ok(Theme {
         bg,
         surface,
@@ -200,14 +206,14 @@ fn build(name: &str, user: &Table, changes: &Changes) -> Result<Theme, String> {
         accent_ink: own("accent_ink")?.or(accent_ink).unwrap_or(bg),
         error: text("error")?,
         added: text("added")?,
-        // The fox stays green, whatever the theme.
-        fox: own("fox")?.or(night.get("fox").and_then(|v| parse_color(v.as_str()?))).unwrap_or(ink),
-        fox_cheek: own("fox_cheek")?.unwrap_or(light),
-        fox_eye: own("fox_eye")?.unwrap_or(dark),
+        fox,
+        fox_cheek: own("fox_cheek")?.unwrap_or_else(|| fox.lerp_to_gamma(fox_eye, 0.28)),
+        fox_eye,
         code_keyword: text("code_keyword")?,
         code_string: text("code_string")?,
         code_number: text("code_number")?,
         code_function: text("code_function")?,
+        radius: 0.0,
         font: s.font,
         text: s.text.clamp(8.0, 40.0),
         small: s.small.clamp(8.0, 40.0),
@@ -323,8 +329,9 @@ fn style(ctx: &egui::Context) {
         v.extreme_bg_color = t.bg;
         v.faint_bg_color = t.raised;
         v.window_stroke = Stroke::new(1.0, t.line);
-        v.window_corner_radius = CornerRadius::ZERO;
-        v.menu_corner_radius = CornerRadius::ZERO;
+        let corners = CornerRadius::from(t.radius);
+        v.window_corner_radius = corners;
+        v.menu_corner_radius = corners;
         v.window_shadow = egui::Shadow::NONE;
         v.popup_shadow = egui::Shadow::NONE;
         v.selection.bg_fill = t.accent.gamma_multiply(0.35);
@@ -342,7 +349,7 @@ fn style(ctx: &egui::Context) {
             &mut v.widgets.active,
             &mut v.widgets.open,
         ] {
-            w.corner_radius = CornerRadius::ZERO;
+            w.corner_radius = CornerRadius::from(t.radius * 0.6);
             w.expansion = 0.0;
             w.bg_stroke = Stroke::new(1.0, t.line);
             w.fg_stroke = Stroke::new(1.0, t.ink);

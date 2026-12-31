@@ -1,11 +1,13 @@
 //! Drawing the window.
 
-use super::commands::about;
+use super::commands::{AUTO_COMPACT, about, about_layout, percent};
 use super::{App, Mode};
 use crate::files::{File, Kind as FileKind, Source};
 use crate::markdown::{self, Block};
 use crate::server::State;
-use crate::store::{Config, Message, Messages, Preset, Role, Sampling, Sidebar, Status, Thinking, Width};
+use crate::store::{
+    self, Chats, Config, Corners, Info, Input, Message, Messages, Panels, Preset, Role, Sampling, Status, Thinking, Width,
+};
 use crate::theme::{self, bold, regular, t};
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
 use chrono::{Local, TimeZone};
@@ -14,6 +16,9 @@ use eframe::egui::{
     ScrollArea, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 use std::collections::HashMap;
+
+/// Width of the info panel.
+const INFO: f32 = 240.0;
 
 pub struct ViewState {
     pub mode: Mode,
@@ -37,6 +42,7 @@ pub struct ViewState {
     /// Parsed replies of the open chat, with the text length they were made from.
     parsed: HashMap<usize, (usize, Vec<Block>)>,
     thinking_open: HashMap<usize, bool>,
+    summary_open: bool,
     /// Small versions of the open chat's pictures. `None` while one is loading or broken.
     thumbs: HashMap<String, Option<egui::TextureHandle>>,
     loaded: Vec<(String, egui::ColorImage)>,
@@ -69,6 +75,7 @@ impl Default for ViewState {
             heights: Vec::new(),
             parsed: HashMap::new(),
             thinking_open: HashMap::new(),
+            summary_open: false,
             thumbs: HashMap::new(),
             loaded: Vec::new(),
             wanted: Vec::new(),
@@ -96,11 +103,18 @@ impl ViewState {
         self.thinking_open.retain(|i, _| *i < from);
     }
 
+    /// The layout changed, so measured sizes no longer fit.
+    pub fn rearranged(&mut self) {
+        self.heights.clear();
+        self.follow = true;
+    }
+
     /// Another chat was opened.
     pub fn opened(&mut self) {
         self.heights.clear();
         self.parsed.clear();
         self.thinking_open.clear();
+        self.summary_open = false;
         self.thumbs.clear();
         self.settings = None;
         self.confirm = None;
@@ -170,53 +184,99 @@ impl App {
         }
 
         let layout = self.config.layout.clone();
-        let fixed = |p: Panel, size| {
-            let frame = Frame::new().fill(t.bg);
-            p.exact_size(size).resizable(false).show_separator_line(false).frame(frame)
+        let tiles = layout.panels == Panels::Tiles;
+        // Tiles have a border and a gap around them, the other panels touch.
+        let gap = if tiles { 8 } else { 0 };
+        let tile = |outer: Margin| match tiles {
+            true => panel(t.bg, t.line, Margin::ZERO).outer_margin(outer),
+            false => Frame::new().fill(t.bg),
         };
-        let side = match layout.sidebar {
-            Sidebar::Left => Some(Panel::left("side")),
-            Sidebar::Right => Some(Panel::right("side")),
-            Sidebar::Hidden => None,
-        };
-        if let Some(p) = side {
-            fixed(p, t.sidebar).show(ui, |ui| self.sidebar(ui));
+        let more = if tiles { gap as f32 + 2.0 } else { 0.0 };
+        let fixed = |p: Panel, size: f32, frame: Frame| p.exact_size(size).resizable(false).show_separator_line(false).frame(frame);
+        let plain = Frame::new().fill(t.bg);
+        if tiles {
+            ui.painter().rect_filled(ui.max_rect(), 0.0, t.bg);
+        }
+        let to_left = Margin { left: gap, right: 0, top: gap, bottom: gap };
+        let to_right = Margin { left: 0, right: gap, top: gap, bottom: gap };
+
+        // The chats and the info panel stand next to the conversation, or the chats above it.
+        let mut below = gap;
+        match layout.chats {
+            Chats::Left => {
+                fixed(Panel::left("side"), t.sidebar + more, tile(to_left)).show(ui, |ui| self.sidebar(ui));
+            }
+            Chats::Right => {
+                fixed(Panel::right("side"), t.sidebar + more, tile(to_right)).show(ui, |ui| self.sidebar(ui));
+            }
+            Chats::Top => {
+                let outer = Margin { left: gap, right: gap, top: gap, bottom: 0 };
+                fixed(Panel::top("tabs"), 40.0 + more, tile(outer)).show(ui, |ui| self.tabs(ui));
+            }
+            Chats::Hidden => {}
+        }
+        // A small window has no room for it.
+        let room = ui.available_width() > INFO + 520.0;
+        let around = |left, right| Margin { left, right, top: gap, bottom: gap };
+        match layout.info {
+            Info::Left if room => {
+                fixed(Panel::left("info"), INFO + more, tile(around(gap, 0))).show(ui, |ui| self.info(ui));
+            }
+            Info::Right if room => {
+                fixed(Panel::right("info"), INFO + more, tile(around(0, gap))).show(ui, |ui| self.info(ui));
+            }
+            _ => {}
         }
         if layout.status != Status::Hidden {
-            fixed(Panel::bottom("status"), 26.0).show(ui, |ui| self.status_bar(ui));
+            let height = 26.0 + if tiles { 4.0 } else { 0.0 };
+            fixed(Panel::bottom("status"), height, plain).show(ui, |ui| self.status_bar(ui));
+            below = 0;
         }
-        fixed(Panel::top("top"), 44.0).show(ui, |ui| self.top_bar(ui));
-        if self.view.mode == Mode::Chat && self.view.settings.is_none() {
-            Panel::bottom("composer")
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::new().fill(t.bg).inner_margin(Margin { left: 0, right: 0, top: 6, bottom: 12 }))
-                .show(ui, |ui| self.composer(ui));
-        }
-        egui::CentralPanel::default().frame(Frame::new().fill(t.bg)).show(ui, |ui| {
-            if self.view.settings.is_some() {
-                self.settings(ui);
-            } else if self.view.mode == Mode::Code {
-                welcome(ui, "code", "Code mode is not available yet.");
-            } else if self.current_chat().is_some_and(|c| !c.messages.is_empty()) {
-                self.conversation(ui);
-            } else {
-                welcome(ui, "start a chat", "Nothing you type leaves this computer.");
+        let main = tile(Margin { left: gap, right: gap, top: gap, bottom: below });
+        egui::CentralPanel::default().frame(main).show(ui, |ui| {
+            fixed(Panel::top("top"), 44.0, Frame::new()).show(ui, |ui| self.top_bar(ui));
+            let chat = self.view.mode == Mode::Chat && self.view.settings.is_none();
+            let empty = self.current_chat().is_none_or(|c| c.messages.is_empty());
+            let middle = layout.input == Input::Center && empty;
+            if chat && !middle {
+                let (p, margin) = match layout.input {
+                    Input::Top => (Panel::top("composer_top"), Margin { left: 0, right: 0, top: 2, bottom: 12 }),
+                    _ => (Panel::bottom("composer"), Margin { left: 0, right: 0, top: 6, bottom: 12 }),
+                };
+                p.resizable(false)
+                    .show_separator_line(false)
+                    .frame(Frame::new().inner_margin(margin))
+                    .show(ui, |ui| self.composer(ui, layout.input != Input::Top));
             }
+            egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
+                if self.view.settings.is_some() {
+                    self.settings(ui);
+                } else if self.view.mode == Mode::Code {
+                    welcome(ui, 0.36, "code", "Code mode is not available yet.");
+                } else if !empty {
+                    self.conversation(ui);
+                } else {
+                    welcome(ui, if middle { 0.24 } else { 0.36 }, "start a chat", "Nothing you type leaves this computer.");
+                    if middle {
+                        ui.add_space(22.0);
+                        self.composer(ui, false);
+                    }
+                }
+            });
         });
         self.load_thumbnails();
     }
 
     /// The width of the text column.
     fn column(&self) -> f32 {
-        t().column * [0.8, 1.0, 1.4][self.config.layout.width as usize]
+        t().column * [0.8, 1.0, 1.4, 100.0][self.config.layout.width as usize]
     }
 
     fn toggle_sidebar(&mut self) {
         let mut config = self.config.clone();
-        config.layout.sidebar = match config.layout.sidebar {
-            Sidebar::Hidden => Sidebar::Left,
-            _ => Sidebar::Hidden,
+        config.layout.chats = match config.layout.chats {
+            Chats::Hidden => Chats::Left,
+            _ => Chats::Hidden,
         };
         self.set_config(config);
     }
@@ -224,8 +284,10 @@ impl App {
     fn sidebar(&mut self, ui: &mut Ui) {
         let t = t();
         let edge = ui.max_rect();
-        let x = if self.config.layout.sidebar == Sidebar::Right { edge.left() + 0.5 } else { edge.right() - 0.5 };
-        ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.line));
+        if self.config.layout.panels == Panels::Lines {
+            let x = if self.config.layout.chats == Chats::Right { edge.left() + 0.5 } else { edge.right() - 0.5 };
+            ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.line));
+        }
         ui.spacing_mut().item_spacing.y = 0.0;
         let width = t.sidebar - 20.0;
         Panel::bottom("side_foot")
@@ -235,10 +297,7 @@ impl App {
             .frame(Frame::new().inner_margin(Margin { left: 10, right: 0, top: 4, bottom: 0 }))
             .show(ui, |ui| {
                 if button("settings").icon(Icon::Sliders).kind(Kind::Row).width(width).show(ui).clicked() {
-                    self.view.settings = match self.view.settings {
-                        Some(_) => None,
-                        None => Some(self.config.clone()),
-                    };
+                    self.toggle_settings();
                 }
             });
         Frame::new().inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
@@ -263,6 +322,183 @@ impl App {
             ui.add_space(4.0);
         });
         self.chat_list(ui);
+    }
+
+    fn toggle_settings(&mut self) {
+        self.view.settings = match self.view.settings {
+            Some(_) => None,
+            None => Some(self.config.clone()),
+        };
+    }
+
+    /// The chats as tabs, for the layouts without a sidebar.
+    fn tabs(&mut self, ui: &mut Ui) {
+        let t = t();
+        let edge = ui.max_rect();
+        if self.config.layout.panels == Panels::Lines {
+            ui.painter().hline(edge.x_range(), edge.bottom() - 0.5, Stroke::new(1.0, t.line));
+        }
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.add_space(10.0);
+            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+            fox(ui.painter(), r);
+            ui.add_space(6.0);
+            ui.allocate_ui_with_layout(vec2(92.0, 30.0), Layout::right_to_left(Align::Center), |ui| self.mode_switch(ui));
+            ui.add_space(8.0);
+            self.all_chats(ui);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(10.0);
+                if icon_button(Icon::Sliders, "settings").show(ui).clicked() {
+                    self.toggle_settings();
+                }
+                if icon_button(Icon::Plus, "new chat").enabled(self.view.mode == Mode::Chat).show(ui).clicked() {
+                    self.open(None);
+                }
+                ui.add_space(6.0);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if self.view.mode == Mode::Chat {
+                        self.tab_list(ui);
+                    }
+                });
+            });
+        });
+    }
+
+    /// As many of the newest chats as fit, and always the open one.
+    fn tab_list(&mut self, ui: &mut Ui) {
+        let t = t();
+        let width = 150.0;
+        let fit = ((ui.available_width() / width).floor() as usize).max(1);
+        let mut shown: Vec<(String, String)> = self.chats.iter().take(fit).map(|c| (c.id.clone(), c.title.clone())).collect();
+        if let Some(c) = self.current_chat().filter(|c| shown.iter().all(|(id, _)| *id != c.id)) {
+            shown.pop();
+            shown.push((c.id.clone(), c.title.clone()));
+        }
+        for (id, title) in shown {
+            let on = self.current.as_deref() == Some(&id);
+            let (r, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
+            response.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, &title));
+            let color = if on || response.hovered() { t.ink } else { t.muted };
+            let title = if self.is_active(&id) { format!("… {title}") } else { title };
+            let galley = elided(ui, &title, regular(t.small), color, width - 20.0);
+            if on {
+                ui.painter().rect_filled(r, t.radius * 0.6, t.surface);
+                ui.painter().hline(r.x_range().shrink(t.radius), r.bottom() - 0.5, Stroke::new(1.0, t.accent));
+            }
+            ui.painter().galley(pos2(r.left() + 10.0, r.center().y - galley.size().y / 2.0).round(), galley, color);
+            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                self.open(Some(id));
+            }
+        }
+    }
+
+    /// The whole list with search, rename and delete in a menu.
+    fn all_chats(&mut self, ui: &mut Ui) {
+        let t = t();
+        let r = icon_button(Icon::Chats, "all chats").show(ui);
+        let open = self.current.clone();
+        egui::Popup::menu(&r)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .gap(6.0)
+            .frame(panel(t.surface, t.line, Margin { left: 0, right: 0, top: 10, bottom: 4 }))
+            .show(|ui| {
+                ui.set_width(t.sidebar);
+                ui.set_height(380.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                Frame::new().inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 4 }).show(ui, |ui| {
+                    input(ui, &mut self.view.search, "search", t.sidebar - 20.0);
+                });
+                self.chat_list(ui);
+                if self.current != open {
+                    ui.close();
+                }
+            });
+    }
+
+    /// Numbers about the open chat and the model.
+    fn info(&mut self, ui: &mut Ui) {
+        let t = t();
+        let edge = ui.max_rect();
+        if self.config.layout.panels == Panels::Lines {
+            let x = if self.config.layout.info == Info::Right { edge.left() + 0.5 } else { edge.right() - 0.5 };
+            ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.line));
+        }
+        let s = self.snapshot.clone();
+        let chat = self.current_chat();
+        let messages = chat.map_or(&[][..], |c| &c.messages);
+        let used = chat.map_or(0, |c| c.context().0);
+        let last = messages.iter().rev().find(|m| m.role == Role::Assistant && m.tokens > 0).cloned();
+        let written: u64 = messages.iter().map(|m| m.tokens).sum();
+        let questions = messages.iter().filter(|m| m.role == Role::User).count();
+        let files: Vec<String> = messages.iter().flat_map(|m| &m.files).map(|f| f.name.clone()).collect();
+        let width = INFO - 32.0;
+        let section = |ui: &mut Ui, name: &str| {
+            ui.add_space(16.0);
+            ui.add(Label::new(RichText::new(name).font(bold(t.small)).color(t.accent)).selectable(false));
+            ui.add_space(2.0);
+        };
+        let row = |ui: &mut Ui, name: &str, value: &str| {
+            let (r, response) = ui.allocate_exact_size(vec2(width, 21.0), Sense::hover());
+            response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, format!("{name}: {value}")));
+            let name = elided(ui, name, regular(t.small), t.muted, width);
+            let value = elided(ui, value, regular(t.small), t.ink, width - name.size().x - 12.0);
+            let y = |g: &egui::Galley| r.center().y - g.size().y / 2.0;
+            ui.painter().galley(pos2(r.right() - value.size().x, y(&value)).round(), value, t.ink);
+            ui.painter().galley(pos2(r.left(), y(&name)).round(), name, t.muted);
+        };
+        let bar = |ui: &mut Ui, share: f32| {
+            let (r, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
+            let line = Rect::from_center_size(r.center(), vec2(width, 3.0));
+            ui.painter().rect_filled(line, t.radius, t.line);
+            let full = Rect::from_min_size(line.min, vec2(width * share.clamp(0.0, 1.0), 3.0));
+            ui.painter().rect_filled(full, t.radius, t.accent);
+        };
+        ScrollArea::vertical().id_salt("info").auto_shrink(false).show(ui, |ui| {
+            Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                section(ui, "context");
+                row(ui, "used", &format!("{} of {}", count(used), count(s.ctx)));
+                bar(ui, used as f32 / s.ctx.max(1) as f32);
+                row(ui, "auto compact", &percent(self.config.auto_compact));
+                section(ui, "chat");
+                row(ui, "questions", &questions.to_string());
+                row(ui, "tokens written", &count(written));
+                if let Some(m) = last {
+                    row(ui, "speed", &format!("{:.1} tok/s", m.per_second));
+                    row(ui, "first word after", &duration(m.ttft_ms));
+                }
+                for f in files.iter().rev().take(6) {
+                    row(ui, "file", f);
+                }
+                section(ui, "model");
+                if s.online() {
+                    row(ui, "name", &s.model);
+                    if s.model_size > 0 {
+                        row(ui, "size", &format!("{:.1} GB", s.model_size as f64 / 1024f64.powi(3)));
+                    }
+                    row(ui, "reads", inputs(s.images));
+                    if let Some(n) = s.mtp {
+                        row(ui, "mtp", &mtp(n));
+                    }
+                    if let Some(p) = s.experts_pct {
+                        row(ui, "experts in vram", &format!("{p}%"));
+                    }
+                    if let Some((used, total)) = s.vram {
+                        row(ui, "vram", &format!("{:.1} of {:.1} GB", used as f64 / 10.0, total as f64 / 10.0));
+                        bar(ui, used as f32 / total.max(1) as f32);
+                    }
+                } else {
+                    row(ui, "server", "off");
+                }
+                section(ui, "replies");
+                row(ui, "thinking", &self.config.thinking.name());
+                row(ui, "temperature", &format!("{:.2}", self.config.temperature));
+                ui.add_space(12.0);
+            });
+        });
     }
 
     /// Drawn from the right.
@@ -354,7 +590,7 @@ impl App {
         let on = self.current.as_deref() == Some(id);
         let hot = ui.rect_contains_pointer(row);
         if on || hot {
-            ui.painter().rect_filled(row, 0.0, t.surface);
+            ui.painter().rect_filled(row, t.radius * 0.6, t.surface);
         }
         let confirm = self.view.confirm.as_deref() == Some(id);
         let state = match (self.is_active(id), self.is_waiting(id)) {
@@ -399,7 +635,7 @@ impl App {
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
-        let hidden = self.config.layout.sidebar == Sidebar::Hidden;
+        let hidden = self.config.layout.chats == Chats::Hidden;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.add_space(10.0);
@@ -456,7 +692,7 @@ impl App {
         let (rect, r) = ui.allocate_exact_size(galley.size() + vec2(20.0, 8.0), Sense::click());
         r.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &message));
         if bad {
-            ui.painter().rect(rect, 0.0, t.error.gamma_multiply(0.09), Stroke::new(1.0, t.error), egui::StrokeKind::Inside);
+            ui.painter().rect(rect, t.radius * 0.6, t.error.gamma_multiply(0.09), Stroke::new(1.0, t.error), egui::StrokeKind::Inside);
         }
         ui.painter().galley(rect.min + vec2(10.0, 4.0), galley, color);
         let r = r.on_hover_text(&message);
@@ -510,11 +746,8 @@ impl App {
         let full = self.config.layout.status == Status::Full;
         let s = &self.snapshot;
         let last = self.current_chat().and_then(|c| c.messages.iter().rev().find(|m| m.role == Role::Assistant));
-        let context = self
-            .current_chat()
-            .and_then(|c| c.messages.iter().rev().find(|m| m.context > 0))
-            .map_or((0, false), |m| (m.context, m.stopped || m.error.is_some()));
-        let live = self.active.as_ref().filter(|a| Some(&a.chat) == self.current.as_ref()).and_then(|a| {
+        let context = self.current_chat().map_or((0, false), |c| c.context());
+        let live = self.active.as_ref().filter(|a| Some(&a.chat) == self.current.as_ref() && a.summary.is_none()).and_then(|a| {
             let s = a.first?.elapsed().as_secs_f32();
             (s > 0.3).then(|| a.tokens as f32 / s)
         });
@@ -555,7 +788,7 @@ impl App {
             0 => String::new(),
             n => format!("{n} waiting   "),
         };
-        let device = if s.device.is_empty() || !full { String::new() } else { format!(" · {}", s.device) };
+        let device = if !full || s.device.chars().all(|c| " ·".contains(c)) { String::new() } else { format!(" · {}", s.device) };
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(19.0);
@@ -576,8 +809,9 @@ impl App {
         let t = t();
         let Some(id) = self.current.clone() else { return };
         let Some(index) = self.chats.iter().position(|c| c.id == id) else { return };
-        let active = self.is_active(&id);
-        let waiting = self.is_waiting(&id);
+        let compacting = self.active.as_ref().filter(|_| self.is_compacting(&id)).map(|a| a.tokens);
+        let active = self.is_active(&id) && compacting.is_none();
+        let waiting = self.is_waiting(&id) && compacting.is_none();
         let progress = if active { self.progress() } else { String::new() };
         let ahead = self
             .active
@@ -590,18 +824,22 @@ impl App {
         let mut edit = false;
         let mut retry = false;
         let follow = std::mem::take(&mut self.view.follow);
-        let boxes = self.config.layout.messages == Messages::Boxes;
+        let shape = self.config.layout.messages;
         let column = self.column();
         let view = &mut self.view;
         let messages = &self.chats[index].messages;
+        let compact = self.chats[index].compact.as_ref();
         let question = messages.iter().rposition(|m| m.role == Role::User);
         ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
             centered(ui, column, |ui| {
-                ui.spacing_mut().item_spacing.y = 18.0;
+                ui.spacing_mut().item_spacing.y = if shape == Messages::Compact { 8.0 } else { 18.0 };
                 ui.add_space(6.0);
                 view.heights.resize(messages.len(), (0.0, 0.0));
                 let width = ui.available_width();
                 for (i, m) in messages.iter().enumerate() {
+                    if let Some(c) = compact.filter(|c| c.from == i) {
+                        summary(ui, &c.summary, &mut view.summary_open);
+                    }
                     // Messages out of sight only take their space.
                     let (w, h) = view.heights[i];
                     let place = Rect::from_min_size(ui.cursor().min, vec2(width, h));
@@ -614,7 +852,7 @@ impl App {
                     let r = ui.push_id(i, |ui| match m.role {
                         Role::User => {
                             let can_edit = can_edit && question == Some(i);
-                            edit |= user_message(ui, m, boxes, can_edit, &mut view.thumbs, &mut view.wanted);
+                            edit |= user_message(ui, m, shape, can_edit, &mut view.thumbs, &mut view.wanted);
                         }
                         Role::Assistant => {
                             let open = view.thinking_open.entry(i).or_insert(false);
@@ -622,11 +860,18 @@ impl App {
                             if blocks.0 != m.text.len() {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
-                            let style = Style { boxes, last, live, retry: last && can_retry };
+                            let style = Style { shape, last, live, retry: last && can_retry };
                             retry |= reply(ui, m, &blocks.1, open, &progress, style);
                         }
                     });
                     view.heights[i] = (width, r.response.rect.height());
+                }
+                if let Some(c) = compact.filter(|c| c.from >= messages.len()) {
+                    summary(ui, &c.summary, &mut view.summary_open);
+                }
+                if let Some(n) = compacting {
+                    let n = if n > 0 { format!(" {n} tokens") } else { String::new() };
+                    text(ui, format!("compacting: summarizing the older messages…{n}"), t.small, t.muted);
                 }
                 if waiting {
                     let who = ahead.map_or_else(|| "another reply".to_owned(), |a| format!("“{a}”"));
@@ -644,7 +889,8 @@ impl App {
         }
     }
 
-    fn composer(&mut self, ui: &mut Ui) {
+    /// The message box. Its menus open above it, or below when it is not at the bottom.
+    fn composer(&mut self, ui: &mut Ui, above: bool) {
         let t = t();
         let busy = self.is_busy();
         let online = self.snapshot.online();
@@ -747,7 +993,7 @@ impl App {
                 });
             });
             if !commands.is_empty() {
-                run = run.or(command_list(&area.response, &commands, self.view.marked.0, std::mem::take(&mut self.view.mark_moved)));
+                run = run.or(command_list(&area.response, above, &commands, self.view.marked.0, std::mem::take(&mut self.view.mark_moved)));
             }
         });
         if let Some(c) = run.and_then(|i| commands.get(i)) {
@@ -897,6 +1143,12 @@ impl App {
                         .show(ui);
                 });
                 let number = |ui: &mut Ui, w: egui::DragValue<'_>| ui.add_sized(vec2(110.0, 26.0), w);
+                ui.add_space(6.0);
+                setting(ui, "auto compact", &mut |ui| {
+                    let options = AUTO_COMPACT.map(|p| (p, percent(p)));
+                    c.auto_compact = choices(ui, c.auto_compact, &options).unwrap_or(c.auto_compact);
+                });
+                label(ui, "summarizes the older messages when the context is this full. the chat stays visible");
                 ui.add_space(18.0);
                 heading(ui, "parameters");
                 label(ui, "drag a number, or click to type. auto leaves it to the server");
@@ -1021,7 +1273,7 @@ fn file(
     let (r, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, &f.name));
     let p = ui.painter();
-    p.rect(r, 0.0, t.bg, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+    p.rect(r, t.radius * 0.6, t.bg, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
     let icon = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(13.0, 13.0));
     if picture {
         match thumbs.get(&f.copy) {
@@ -1062,7 +1314,7 @@ fn file(
     let x = ui.interact(at, response.id.with("remove"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     x.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("remove {}", f.name)));
     if large.is_some() {
-        ui.painter().rect_filled(at, 0.0, t.bg);
+        ui.painter().rect_filled(at, t.radius * 0.6, t.bg);
     }
     Icon::Close.paint(ui.painter(), at.shrink(3.5), if x.hovered() { t.ink } else { t.muted });
     x.clicked()
@@ -1075,7 +1327,7 @@ fn line(ui: &mut Ui, [name, about, note]: [&str; 3], names: f32, width: f32, mar
     let (r, response) = ui.allocate_exact_size(vec2(width, 27.0), sense);
     response.widget_info(|| WidgetInfo::selected(egui::Role::MenuItem, ready, marked, name));
     if marked || ready && response.hovered() {
-        ui.painter().rect_filled(r, 0.0, t.line);
+        ui.painter().rect_filled(r, t.radius * 0.6, t.line);
     }
     let note = if ready { note } else { "not possible now" };
     let put = |text: &str, size, color, x: f32, room: f32| {
@@ -1090,15 +1342,15 @@ fn line(ui: &mut Ui, [name, about, note]: [&str; 3], names: f32, width: f32, mar
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
-/// The commands above the message box. Returns the clicked line.
-fn command_list(area: &egui::Response, commands: &[super::commands::Command], marked: usize, moved: bool) -> Option<usize> {
+/// The commands next to the message box. Returns the clicked line.
+fn command_list(area: &egui::Response, above: bool, commands: &[super::commands::Command], marked: usize, moved: bool) -> Option<usize> {
     let t = t();
     let width = area.rect.width() - 10.0;
     let mut picked = None;
     egui::Popup::from_response(area)
         .id(Id::unique("commands"))
         .open(true)
-        .align(egui::RectAlign::TOP_START)
+        .align(if above { egui::RectAlign::TOP_START } else { egui::RectAlign::BOTTOM_START })
         .align_alternatives(&[])
         .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
         .gap(4.0)
@@ -1219,26 +1471,36 @@ impl App {
     /// These apply at once.
     fn layout_settings(&mut self, ui: &mut Ui) {
         let mut l = self.config.layout.clone();
-        let presets: Vec<_> = Preset::ALL.iter().map(|p| (Some(*p), p.name())).collect();
+        let now = l.preset();
+        let columns = 4;
+        let width = ((ui.available_width() - 6.0 * (columns - 1) as f32) / columns as f32).floor();
+        for presets in Preset::ALL.chunks(columns) {
+            ui.horizontal(|ui| {
+                for p in presets {
+                    if layout_preview(ui, *p, width, Some(*p) == now) {
+                        l = l.with(*p);
+                    }
+                }
+            });
+        }
+        ui.add_space(4.0);
         fn names<T: Copy + std::fmt::Debug>(all: &[T]) -> Vec<(T, String)> {
             all.iter().map(|v| (*v, format!("{v:?}").to_lowercase())).collect()
         }
         let row = setting;
-        row(ui, "preset", &mut |ui| {
-            if let Some(Some(p)) = choices(ui, l.preset(), &presets) {
-                l = l.with(p);
-            }
-        });
-        row(ui, "sidebar", &mut |ui| l.sidebar = choices(ui, l.sidebar, &names(Sidebar::ALL)).unwrap_or(l.sidebar));
+        row(ui, "chats", &mut |ui| l.chats = choices(ui, l.chats, &names(Chats::ALL)).unwrap_or(l.chats));
+        row(ui, "info panel", &mut |ui| l.info = choices(ui, l.info, &names(Info::ALL)).unwrap_or(l.info));
+        row(ui, "message box", &mut |ui| l.input = choices(ui, l.input, &names(Input::ALL)).unwrap_or(l.input));
         row(ui, "messages", &mut |ui| l.messages = choices(ui, l.messages, &names(Messages::ALL)).unwrap_or(l.messages));
+        row(ui, "panels", &mut |ui| l.panels = choices(ui, l.panels, &names(Panels::ALL)).unwrap_or(l.panels));
+        row(ui, "corners", &mut |ui| l.corners = choices(ui, l.corners, &names(Corners::ALL)).unwrap_or(l.corners));
         row(ui, "text width", &mut |ui| l.width = choices(ui, l.width, &names(Width::ALL)).unwrap_or(l.width));
         row(ui, "status bar", &mut |ui| l.status = choices(ui, l.status, &names(Status::ALL)).unwrap_or(l.status));
         let sizes = [90, 100, 110, 125, 150].map(|p| (p, format!("{p}%")));
         row(ui, "size", &mut |ui| l.size = choices(ui, l.size, &sizes).unwrap_or(l.size));
         if l != self.config.layout {
-            let mut config = self.config.clone();
-            config.layout = l;
-            self.set_config(config);
+            let ctx = ui.ctx().clone();
+            self.set_layout(&ctx, l);
         }
     }
 }
@@ -1283,6 +1545,101 @@ fn mtp(n: u64) -> String {
     if n == 0 { "off".into() } else { n.to_string() }
 }
 
+/// A small drawing of a layout with its name. Returns true when it was picked.
+fn layout_preview(ui: &mut Ui, preset: Preset, width: f32, on: bool) -> bool {
+    let t = t();
+    let l = store::Layout::default().with(preset);
+    let (r, response) = ui.allocate_exact_size(vec2(width, 104.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(egui::Role::RadioButton, true, on, preset.name()));
+    let p = ui.painter();
+    let line = if on { t.ink } else if response.hovered() { t.muted } else { t.line };
+    p.rect(r, t.radius * 0.6, t.bg, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    let label = elided(ui, &preset.name(), regular(t.small), if on { t.ink } else { t.muted }, width - 16.0);
+    p.galley(pos2(r.left() + 9.0, r.bottom() - 21.0).round(), label, t.ink);
+
+    let round = if l.corners == Corners::Round { 3.0 } else { 0.0 };
+    let tiles = l.panels == Panels::Tiles;
+    let dim = t.muted.gamma_multiply(0.45);
+    let fill = |r: Rect, c: Color32| p.rect_filled(r, round, c);
+    let part = |r: Rect| match l.panels {
+        Panels::Flat => fill(r, t.surface),
+        _ => p.rect(r, round, if tiles { t.surface } else { t.bg }, Stroke::new(1.0, dim), egui::StrokeKind::Inside),
+    };
+    let lines = |r: Rect, n: usize, short: f32| {
+        for i in 0..n {
+            let w = r.width() * if i % 3 == 2 { short * 0.6 } else { short };
+            fill(Rect::from_min_size(pos2(r.left(), r.top() + i as f32 * 6.0), vec2(w, 2.0)), dim);
+        }
+    };
+    let mut rest = Rect::from_min_max(r.min + vec2(9.0, 9.0), pos2(r.right() - 9.0, r.bottom() - 27.0));
+    let gap = if tiles { 3.0 } else { 0.0 };
+    match l.chats {
+        Chats::Left | Chats::Right => {
+            let (side, other) = match l.chats {
+                Chats::Left => rest.split_left_right_at_x(rest.left() + 26.0),
+                _ => {
+                    let (a, b) = rest.split_left_right_at_x(rest.right() - 26.0);
+                    (b, a)
+                }
+            };
+            part(side);
+            lines(side.shrink(5.0), 5, 1.0);
+            rest = other;
+            if l.chats == Chats::Left { rest.min.x += gap } else { rest.max.x -= gap }
+        }
+        Chats::Top => {
+            let (top, other) = rest.split_top_bottom_at_y(rest.top() + 9.0);
+            part(top);
+            for i in 0..3 {
+                fill(Rect::from_min_size(top.min + vec2(4.0 + i as f32 * 20.0, 3.5), vec2(15.0, 2.0)), if i == 0 { t.accent } else { dim });
+            }
+            rest = other;
+            rest.min.y += gap;
+        }
+        Chats::Hidden => {}
+    }
+    if l.info != Info::Hidden {
+        let (info, other) = match l.info {
+            Info::Left => rest.split_left_right_at_x(rest.left() + 24.0),
+            _ => {
+                let (a, b) = rest.split_left_right_at_x(rest.right() - 24.0);
+                (b, a)
+            }
+        };
+        part(info);
+        lines(info.shrink(5.0), 3, 0.9);
+        fill(Rect::from_min_size(pos2(info.left() + 5.0, info.top() + 26.0), vec2(info.width() - 10.0, 2.0)), t.accent);
+        rest = other;
+        if l.info == Info::Left { rest.min.x += gap } else { rest.max.x -= gap }
+    }
+    part(rest);
+    let page = rest.shrink(5.0);
+    let page = Rect::from_center_size(page.center(), vec2(page.width() * [0.6, 0.85, 1.0, 1.0][l.width as usize], page.height()));
+    let y = match l.input {
+        Input::Top => page.top(),
+        Input::Center => page.center().y - 5.0,
+        Input::Bottom => page.bottom() - 10.0,
+    };
+    let place = Rect::from_min_size(pos2(page.left(), y), vec2(page.width(), 10.0));
+    p.rect(place, round, t.bg, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
+    if l.input != Input::Center {
+        let text = if l.input == Input::Top { page.with_min_y(page.top() + 16.0) } else { page };
+        match l.messages {
+            Messages::Bubbles => {}
+            Messages::Boxes => {
+                p.rect(text.with_max_y(text.top() + 10.0), round, t.bg, Stroke::new(1.0, dim), egui::StrokeKind::Inside);
+                p.rect(Rect::from_min_size(text.min + vec2(0.0, 14.0), vec2(text.width(), 16.0)), round, t.bg, Stroke::new(1.0, dim), egui::StrokeKind::Inside);
+            }
+            Messages::Compact => lines(text, 5, 0.9),
+            Messages::Plain => lines(text.translate(vec2(3.0, 2.0)), 4, 0.8),
+        }
+    } else if l.messages == Messages::Bubbles {
+        fill(Rect::from_min_size(pos2(page.right() - 24.0, page.top()), vec2(24.0, 8.0)), t.accent.gamma_multiply(0.6));
+        fill(Rect::from_min_size(pos2(page.left(), page.top() + 11.0), vec2(34.0, 8.0)), dim);
+    }
+    response.on_hover_text(about_layout(preset)).on_hover_cursor(CursorIcon::PointingHand).clicked()
+}
+
 /// A theme's name in its own colors. Returns true when it was picked.
 fn preview(ui: &mut Ui, name: &str, look: &theme::Theme, width: f32, on: bool) -> bool {
     let t = t();
@@ -1290,7 +1647,7 @@ fn preview(ui: &mut Ui, name: &str, look: &theme::Theme, width: f32, on: bool) -
     response.widget_info(|| WidgetInfo::selected(egui::Role::RadioButton, true, on, name));
     let p = ui.painter();
     let line = if on { t.ink } else if response.hovered() { t.muted } else { t.line };
-    p.rect(r, 0.0, look.bg, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    p.rect(r, t.radius * 0.6, look.bg, Stroke::new(1.0, line), egui::StrokeKind::Inside);
     let galley = elided(ui, name, regular(t.small), look.ink, width - 18.0);
     p.galley((r.min + vec2(9.0, 6.0)).round(), galley, look.ink);
     let colors = [look.accent, look.code_keyword, look.code_string, look.code_number, look.code_function, look.muted];
@@ -1326,11 +1683,11 @@ fn heading(ui: &mut Ui, s: &str) {
     ui.add(Label::new(job).selectable(false));
 }
 
-/// The start of a new chat.
-fn welcome(ui: &mut Ui, title: &str, about: &str) {
+/// The start of a new chat, this share of the height from the top.
+fn welcome(ui: &mut Ui, down: f32, title: &str, about: &str) {
     let t = t();
     centered(ui, t.empty, |ui| {
-        ui.add_space((ui.available_height() * 0.36).round());
+        ui.add_space((ui.available_height() * down).round());
         ui.vertical_centered(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::hover());
             fox(ui.painter(), r);
@@ -1349,39 +1706,70 @@ fn time(m: &Message) -> String {
 fn user_message(
     ui: &mut Ui,
     m: &Message,
-    boxes: bool,
+    shape: Messages,
     can_edit: bool,
     thumbs: &mut HashMap<String, Option<egui::TextureHandle>>,
     wanted: &mut Vec<String>,
 ) -> bool {
     let t = t();
-    let line = if boxes { t.line } else { t.surface };
-    let r = panel(t.surface, line, Margin::symmetric(14, 9)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        if !m.files.is_empty() {
-            let alone = m.files.len() == 1;
-            ui.horizontal_wrapped(|ui| {
-                for f in &m.files {
-                    file(ui, f, alone.then_some(130.0), false, thumbs, wanted);
+    let bubble = shape == Messages::Bubbles;
+    let frame = match shape {
+        Messages::Boxes => panel(t.surface, t.line, Margin::symmetric(14, 9)),
+        Messages::Plain => panel(t.surface, t.surface, Margin::symmetric(14, 9)),
+        Messages::Bubbles => {
+            let fill = t.bg.lerp_to_gamma(t.accent, 0.16);
+            panel(fill, fill, Margin::symmetric(14, 9))
+        }
+        Messages::Compact => Frame::new(),
+    };
+    let room = ui.available_width();
+    // A bubble is as wide as its text, and stands at the right.
+    let width = match bubble {
+        true => {
+            let most = room * 0.78 - 30.0;
+            let longest = m.text.lines().map(|l| elided(ui, l, regular(t.text), t.ink, most).size().x).fold(0.0, f32::max);
+            if m.files.is_empty() { (longest + 2.0).ceil().clamp(20.0, most) } else { most }
+        }
+        false => room - frame.total_margin().sum().x,
+    };
+    let r = ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if bubble {
+            ui.add_space(room - width - 30.0);
+        }
+        frame.show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_width(width);
+                if !m.files.is_empty() {
+                    let alone = m.files.len() == 1;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        for f in &m.files {
+                            file(ui, f, alone.then_some(130.0), false, thumbs, wanted);
+                        }
+                    });
+                    ui.add_space(4.0);
                 }
+                if m.text.is_empty() {
+                    return;
+                }
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    if !bubble {
+                        let prompt = egui::TextFormat {
+                            font_id: bold(t.text),
+                            color: t.accent,
+                            line_height: Some((t.text * t.line_height).round()),
+                            ..Default::default()
+                        };
+                        ui.add(Label::new(egui::text::LayoutJob::single_section(">".into(), prompt)).selectable(false));
+                    }
+                    text(ui, m.text.as_str(), t.text, t.ink);
+                });
             });
-            ui.add_space(4.0);
-        }
-        if m.text.is_empty() {
-            return;
-        }
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let prompt = egui::TextFormat {
-                font_id: bold(t.text),
-                color: t.accent,
-                line_height: Some((t.text * t.line_height).round()),
-                ..Default::default()
-            };
-            ui.add(Label::new(egui::text::LayoutJob::single_section(">".into(), prompt)).selectable(false));
-            text(ui, m.text.as_str(), t.text, t.ink);
-        });
+        })
     });
+    let r = r.inner;
     let area = r.response.rect;
     r.response.on_hover_text(time(m));
     if !ui.rect_contains_pointer(area) {
@@ -1405,7 +1793,7 @@ fn user_message(
 
 #[derive(Clone, Copy)]
 struct Style {
-    boxes: bool,
+    shape: Messages,
     last: bool,
     live: bool,
     retry: bool,
@@ -1414,11 +1802,13 @@ struct Style {
 /// Draws a reply. Returns true when "retry" was clicked.
 fn reply(ui: &mut Ui, m: &Message, blocks: &[Block], open: &mut bool, progress: &str, style: Style) -> bool {
     let t = t();
-    let Style { boxes, last, live, retry: can_retry } = style;
+    let Style { shape, last, live, retry: can_retry } = style;
     let mut retry = false;
-    let frame = match boxes {
-        true => panel(t.raised, t.line, Margin::symmetric(14, 9)),
-        false => Frame::new().inner_margin(Margin::symmetric(15, 0)),
+    let frame = match shape {
+        Messages::Boxes => panel(t.raised, t.line, Margin::symmetric(14, 9)),
+        Messages::Bubbles => panel(t.raised, t.raised, Margin::symmetric(14, 9)),
+        Messages::Plain => Frame::new().inner_margin(Margin::symmetric(15, 0)),
+        Messages::Compact => Frame::new(),
     };
     // Actions and numbers show on the last reply, and on others under the pointer.
     let hot = last || ui.rect_contains_pointer(ui.available_rect_before_wrap());
@@ -1440,7 +1830,9 @@ fn reply(ui: &mut Ui, m: &Message, blocks: &[Block], open: &mut bool, progress: 
                 text(ui, e, t.text, t.error);
             });
         }
-        if live || (m.text.is_empty() && m.tokens == 0 && !m.stopped && !can_retry) {
+        // Dense lines leave no room for actions on older replies.
+        let dense = shape == Messages::Compact && !last;
+        if live || dense || (m.text.is_empty() && m.tokens == 0 && !m.stopped && !can_retry) {
             return;
         }
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 22.0), Layout::left_to_right(Align::Center), |ui| {
@@ -1473,6 +1865,24 @@ fn reply(ui: &mut Ui, m: &Message, blocks: &[Block], open: &mut bool, progress: 
         });
     });
     retry
+}
+
+/// The line between the messages that are summarized and those that are still sent.
+fn summary(ui: &mut Ui, s: &str, open: &mut bool) {
+    let t = t();
+    ui.horizontal(|ui| {
+        let icon = if *open { Icon::Down } else { Icon::Right };
+        if button("the messages above are summarized").icon(icon).kind(Kind::Quiet).show(ui).clicked() {
+            *open = !*open;
+        }
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 12.0), Sense::hover());
+        ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t.line));
+    });
+    if *open {
+        Frame::new().inner_margin(Margin { left: 16, right: 12, top: 0, bottom: 0 }).show(ui, |ui| {
+            text(ui, s, t.small, t.muted);
+        });
+    }
 }
 
 fn thinking(ui: &mut Ui, m: &Message, open: &mut bool, live: bool) {

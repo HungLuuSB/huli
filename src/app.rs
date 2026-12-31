@@ -7,7 +7,7 @@ use crate::files::{self, File, Source};
 use crate::process;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::skills::Skill;
-use crate::store::{Chat, Config, Disk, Message, Paths, Role, expand, title};
+use crate::store::{Chat, Compact, Config, Corners, Disk, Message, Paths, Role, Sampling, Thinking, expand, title};
 use crate::theme;
 use eframe::egui;
 use std::collections::{HashMap, VecDeque};
@@ -73,6 +73,21 @@ struct Active {
     first: Option<Instant>,
     /// Pieces received so far, for the live speed.
     tokens: u64,
+    /// Set while a summary is written instead of a reply.
+    summary: Option<Summary>,
+}
+
+struct Summary {
+    text: String,
+    /// The first message that is not covered by it.
+    from: usize,
+}
+
+/// A chat whose turn has not come yet.
+struct Waiting {
+    chat: String,
+    /// Only make a summary, with this wish for it.
+    compact: Option<String>,
 }
 
 pub struct App {
@@ -95,7 +110,7 @@ pub struct App {
     reloading: bool,
     next_id: u64,
     /// Chats whose last message waits for the current reply to end.
-    waiting: VecDeque<String>,
+    waiting: VecDeque<Waiting>,
     chats: Vec<Chat>,
     current: Option<String>,
     drafts: HashMap<Draft, String>,
@@ -115,7 +130,9 @@ impl App {
     pub fn new(ctx: &egui::Context, paths: Paths, config: Config, problem: Option<String>) -> Self {
         let (tx, inbox) = channel();
         let events = Events { tx, ctx: ctx.clone() };
-        let problem = theme::select(ctx, &config.theme, &config.colors.get(&config.theme).cloned().unwrap_or_default()).or(problem);
+        let changes = config.colors.get(&config.theme).cloned().unwrap_or_default();
+        let round = config.layout.corners == Corners::Round;
+        let problem = theme::select(ctx, &config.theme, &changes, round).or(problem);
         Self {
             poller: Poller::start(config.port, events.clone()),
             disk: Disk::start(paths.clone(), events.clone()),
@@ -233,7 +250,11 @@ impl App {
     }
 
     fn is_waiting(&self, id: &str) -> bool {
-        self.waiting.iter().any(|w| w == id)
+        self.waiting.iter().any(|w| w.chat == id)
+    }
+
+    fn is_compacting(&self, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|a| a.chat == id && a.summary.is_some())
     }
 
     /// Whether the open chat is being answered or waits for that.
@@ -250,6 +271,11 @@ impl App {
         let text = self.drafts.get(&self.current).map(|d| d.trim().to_owned()).unwrap_or_default();
         let attached = self.attached.get(&self.current).cloned().unwrap_or_default();
         if text.is_empty() && attached.is_empty() || !self.can_send() {
+            return;
+        }
+        if let Some(wish) = text.strip_prefix("/compact").filter(|w| w.is_empty() || w.starts_with(char::is_whitespace)) {
+            self.drafts.remove(&self.current);
+            self.compact(wish.trim().to_owned());
             return;
         }
         self.drafts.remove(&self.current);
@@ -270,6 +296,7 @@ impl App {
         message.files = attached;
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
         if let Some(from) = editing.filter(|i| *i < chat.messages.len()) {
+            chat.changed(from);
             let mut old: Vec<File> = chat.messages.drain(from..).flat_map(|m| m.files).collect();
             old.retain(|f| !message.files.contains(f));
             self.disk.remove(&old);
@@ -382,6 +409,7 @@ impl App {
         if chat.messages.last().is_some_and(|m| m.role == Role::Assistant) {
             chat.messages.pop();
         }
+        chat.changed(chat.messages.len().saturating_sub(1));
         if chat.messages.last().is_some_and(|m| m.role == Role::User) {
             self.ask(id);
         }
@@ -390,7 +418,7 @@ impl App {
     fn ask(&mut self, id: String) {
         self.view.follow = true;
         self.view.focus_input = true;
-        self.waiting.push_back(id);
+        self.waiting.push_back(Waiting { chat: id, compact: None });
         self.next();
     }
 
@@ -399,34 +427,119 @@ impl App {
         if self.active.is_some() {
             return;
         }
-        while let Some(id) = self.waiting.pop_front() {
-            let options = Options {
+        while let Some(w) = self.waiting.pop_front() {
+            let Some(chat) = self.chats.iter_mut().find(|c| c.id == w.chat) else { continue };
+            let mut options = Options {
                 port: self.config.port,
                 model: self.snapshot.model.clone(),
-                system: self.config.system_prompt.clone(),
+                system: self.config.system_prompt.trim().to_owned(),
                 temperature: self.config.temperature,
                 thinking: self.config.thinking,
                 thinking_budget: self.config.thinking_budget,
                 sampling: self.config.sampling.clone(),
                 files: self.paths.files(),
             };
-            let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { continue };
-            let history = chat.messages.clone();
-            chat.messages.push(Message::new(Role::Assistant, String::new()));
+            if let Some(c) = &chat.compact {
+                options.system += &format!("\n\nSummary of the conversation so far:\n{}", c.summary);
+            }
+            // A full context is made smaller first, and the question keeps its place in the queue.
+            let full = w.compact.is_none() && full(chat, self.config.auto_compact, self.snapshot.ctx);
+            let wish = w.compact.clone().or(full.then(String::new));
+            let summary = wish.and_then(|wish| {
+                let from = coverable(chat, self.snapshot.ctx)?;
+                Some((Summary { text: String::new(), from }, wish))
+            });
+            let (history, summary) = match summary {
+                Some((summary, wish)) => {
+                    let answered = chat.messages.len() - usize::from(chat.messages.last().is_some_and(|m| m.role == Role::User));
+                    let mut history = chat.sent()[..answered - (chat.messages.len() - chat.sent().len())].to_vec();
+                    history.push(Message::new(Role::User, SUMMARIZE.to_owned() + &wanted(&wish)));
+                    options.thinking = Thinking::Off;
+                    options.temperature = 0.3;
+                    options.sampling = Sampling { max_tokens: LONGEST_SUMMARY, ..Default::default() };
+                    (history, Some(summary))
+                }
+                None if w.compact.is_some() => continue,
+                None => {
+                    let history = chat.sent().to_vec();
+                    chat.messages.push(Message::new(Role::Assistant, String::new()));
+                    (history, None)
+                }
+            };
             self.next_id += 1;
             self.active = Some(Active {
                 id: self.next_id,
-                chat: id,
+                chat: w.chat.clone(),
                 _request: Request::start(self.next_id, options, history, self.events.clone()),
                 sent: Instant::now(),
                 first: None,
                 tokens: 0,
+                summary,
             });
+            if full && self.is_compacting(&w.chat) {
+                self.waiting.push_front(w);
+            }
             return;
         }
     }
 
+    /// Lets the model summarize the older messages of the open chat, to make room.
+    fn compact(&mut self, wish: String) {
+        let ctx = self.snapshot.ctx;
+        if self.current_chat().is_none_or(|c| coverable(c, ctx).is_none()) {
+            self.problem = Some("there is nothing to compact yet".into());
+            return;
+        }
+        let Some(chat) = self.current.clone().filter(|_| self.can_send()) else { return };
+        self.view.follow = true;
+        self.waiting.push_back(Waiting { chat, compact: Some(wish) });
+        self.next();
+    }
+
+    fn compacting(&mut self, u: Update) {
+        let Some(a) = &mut self.active else { return };
+        let Some(s) = &mut a.summary else { return };
+        let failed = match u {
+            Update::Text(t) => {
+                s.text += &t;
+                a.tokens += 1;
+                return;
+            }
+            Update::Thinking(_) => return,
+            Update::Failed(e) => Some(e),
+            Update::Done(_) if s.text.trim().is_empty() => Some("the summary is empty".into()),
+            Update::Done(_) => None,
+        };
+        let (id, from, summary) = (a.chat.clone(), s.from, s.text.trim().to_owned());
+        self.active = None;
+        if let Some(e) = failed {
+            self.problem = Some(format!("compacting failed: {e}"));
+            // Ask without a summary then, instead of trying again and again.
+            if let Some(i) = self.waiting.iter().position(|w| w.chat == id)
+                && let Some(m) = self.chat_mut(&id).and_then(|c| c.messages.pop())
+            {
+                self.waiting.remove(i);
+                let draft = self.drafts.entry(Some(id.clone())).or_default();
+                *draft = if draft.is_empty() { m.text } else { format!("{}\n{draft}", m.text) };
+                self.attached.entry(Some(id.clone())).or_default().extend(m.files);
+                self.touch(&id);
+            }
+        } else if let Some(i) = self.chats.iter().position(|c| c.id == id) {
+            let c = &mut self.chats[i];
+            let kept: u64 = c.messages[from..].iter().map(Message::estimate).sum();
+            let context = (self.config.system_prompt.len() + summary.len()) as u64 / 4 + kept;
+            let seen = c.messages.len();
+            c.compact = Some(Compact { summary, from, seen, context });
+            self.disk.save(c);
+            self.view.follow = true;
+        }
+        self.next();
+    }
+
     fn reply(&mut self, u: Update) {
+        if self.active.as_ref().is_some_and(|a| a.summary.is_some()) {
+            return self.compacting(u);
+        }
         let Some(a) = &mut self.active else { return };
         let Some(m) = self.chats.iter_mut().find(|c| c.id == a.chat).and_then(|c| c.messages.last_mut()) else { return };
         if matches!(u, Update::Text(_) | Update::Thinking(_)) {
@@ -461,6 +574,7 @@ impl App {
     /// The running reply ended, whatever the reason.
     fn finish(&mut self) {
         let Some(a) = self.active.take() else { return };
+        let ended = self.chat_mut(&a.chat).map_or((0, false), |c| c.context());
         if let Some(chat) = self.chat_mut(&a.chat)
             && let Some((m, earlier)) = chat.messages.split_last_mut()
         {
@@ -469,9 +583,7 @@ impl App {
             }
             if m.context == 0 && m.tokens > 0 {
                 // The server reports this only at the end, so estimate it here.
-                let before = earlier.iter().rev().find(|m| m.context > 0).map_or(0, |m| m.context);
-                let asked = earlier.last().map_or(0, |m| m.text.chars().count() as u64 / 4);
-                m.context = before + asked + m.tokens;
+                m.context = ended.0 + earlier.last().map_or(0, Message::estimate) + m.tokens;
             }
             if let Some(first) = a.first {
                 let s = first.elapsed().as_secs_f32();
@@ -491,13 +603,21 @@ impl App {
     fn stop(&mut self) {
         let Some(id) = self.current.clone() else { return };
         self.view.focus_input = true;
+        if self.is_compacting(&id) {
+            // A question that waited for it goes back into the message box below.
+            self.active = None;
+        }
         if self.is_active(&id) {
             if let Some(m) = self.chat_mut(&id).and_then(|c| c.messages.last_mut()) {
                 m.stopped = true;
             }
             self.finish();
         } else if self.is_waiting(&id) {
-            self.waiting.retain(|w| *w != id);
+            let question = self.waiting.iter().any(|w| w.chat == id && w.compact.is_none());
+            self.waiting.retain(|w| w.chat != id);
+            if !question {
+                return;
+            }
             let Some(chat) = self.chat_mut(&id) else { return };
             let Some(m) = chat.messages.pop() else { return };
             if chat.messages.is_empty() {
@@ -511,6 +631,7 @@ impl App {
             }
             self.attached.entry(self.current.clone()).or_default().extend(m.files);
         }
+        self.next();
     }
 
     /// Moves a chat to the top of the list and saves it.
@@ -532,7 +653,7 @@ impl App {
     }
 
     fn delete(&mut self, id: &str) {
-        self.waiting.retain(|w| w != id);
+        self.waiting.retain(|w| w.chat != id);
         let draft = Some(id.to_owned());
         let mut files = self.attached.remove(&draft).unwrap_or_default();
         if let Some(i) = self.chats.iter().position(|c| c.id == id) {
@@ -611,10 +732,41 @@ impl App {
     }
 }
 
+/// Asks for a summary, as the last message of the conversation.
+const SUMMARIZE: &str = "Summarize our conversation so far, so that you can continue it with the summary alone. \
+    Keep what I asked for, facts, names, numbers, decisions, code and file contents that still matter, \
+    and what is still open. Leave out greetings and dead ends. Write only the summary, in the language of \
+    our conversation.";
+const LONGEST_SUMMARY: u32 = 2048;
+
+fn wanted(wish: &str) -> String {
+    if wish.is_empty() { String::new() } else { format!("\n\nMost important for the summary: {wish}") }
+}
+
+/// Whether the last question of a chat would fill the context beyond this share.
+fn full(chat: &Chat, percent: u32, ctx: u64) -> bool {
+    let asked = chat.messages.last().map_or(0, Message::estimate);
+    percent > 0 && ctx > 0 && (chat.context().0 + asked) * 100 >= ctx * percent as u64
+}
+
+/// The message up to which a summary would help, if any. The last exchange stays as it is,
+/// unless it is large itself.
+fn coverable(chat: &Chat, ctx: u64) -> Option<usize> {
+    let start = chat.compact.as_ref().map_or(0, |c| c.from);
+    let end = chat.messages.iter().rposition(|m| m.role == Role::Assistant && !m.text.is_empty())? + 1;
+    let last = chat.messages[..end].iter().rposition(|m| m.role == Role::User)?;
+    let large = chat.messages[last..end].iter().map(Message::estimate).sum::<u64>() > ctx / 5;
+    let from = if last > start && !large { last } else { end };
+    (from > start).then_some(from)
+}
+
 impl Drop for App {
     /// Keeps what was written so far when the window closes.
     fn drop(&mut self) {
         self.waiting.clear();
+        if let Some(a) = self.active.take_if(|a| a.summary.is_some()) {
+            drop(a);
+        }
         if let Some(a) = &self.active {
             let id = a.chat.clone();
             if let Some(m) = self.chat_mut(&id).and_then(|c| c.messages.last_mut()) {

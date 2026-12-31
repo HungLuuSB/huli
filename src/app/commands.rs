@@ -2,7 +2,7 @@
 
 use super::{App, Mode};
 use crate::server::State;
-use crate::store::{Role, Thinking};
+use crate::store::{Corners, Preset, Role, Thinking};
 use crate::theme;
 use eframe::egui;
 
@@ -13,6 +13,11 @@ enum Action {
     Level(Thinking),
     Themes,
     Theme(&'static str),
+    Layouts,
+    Layout(Preset),
+    Compact,
+    AutoCompacts,
+    AutoCompact(u32),
     Add,
     Retry,
     Copy,
@@ -22,12 +27,15 @@ enum Action {
     Skill(String),
 }
 
-const ALL: [(&str, &str, Action); 9] = [
+const ALL: [(&str, &str, Action); 12] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/thinking", "choose how long the model thinks", Action::Think),
     ("/theme", "choose the colors", Action::Themes),
+    ("/layout", "choose where things are", Action::Layouts),
     ("/add", "add files or pictures", Action::Add),
+    ("/compact", "summarize the older messages, to make room", Action::Compact),
+    ("/autocompact", "do that by itself when the context is this full", Action::AutoCompacts),
     ("/retry", "ask for the last reply again", Action::Retry),
     ("/copy", "copy the last reply", Action::Copy),
     ("/unload", "free the video memory", Action::Unload),
@@ -42,6 +50,26 @@ pub struct Command {
     /// Whether it can be used right now.
     pub ready: bool,
     action: Action,
+}
+
+/// The choices for compacting by itself, in percent of the context. 0 is never.
+pub const AUTO_COMPACT: [u32; 6] = [0, 50, 60, 70, 80, 90];
+
+pub fn percent(p: u32) -> String {
+    if p == 0 { "off".into() } else { p.to_string() + "%" }
+}
+
+pub fn about_layout(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Normal => "chats on the left",
+        Preset::Focus => "only the conversation",
+        Preset::Full => "everything, with an info panel",
+        Preset::Tiles => "separate panels with gaps",
+        Preset::Terminal => "tabs on top, dense lines",
+        Preset::Soft => "round panels and bubbles",
+        Preset::Mirror => "message box on top, chats right",
+        Preset::Notebook => "tabs on top, a narrow page",
+    }
 }
 
 pub fn about(level: Thinking) -> &'static str {
@@ -86,6 +114,31 @@ impl App {
                 })
                 .collect();
         }
+        if let Some(name) = typed.strip_prefix("/layout ") {
+            let now = self.config.layout.preset();
+            let fits = Preset::ALL.iter().filter(|p| p.name().starts_with(name.trim()));
+            return fits
+                .map(|p| Command {
+                    name: format!("/layout {}", p.name()),
+                    about: about_layout(*p).into(),
+                    note: if Some(*p) == now { "now".into() } else { String::new() },
+                    ready: true,
+                    action: Action::Layout(*p),
+                })
+                .collect();
+        }
+        if let Some(share) = typed.strip_prefix("/autocompact ") {
+            let fits = AUTO_COMPACT.iter().map(|p| (*p, percent(*p))).filter(|(_, name)| name.starts_with(share.trim()));
+            return fits
+                .map(|(p, name)| Command {
+                    name: format!("/autocompact {name}"),
+                    about: if p == 0 { "only with /compact".into() } else { format!("when {p}% of the context is used") },
+                    note: if p == self.config.auto_compact { "now".into() } else { String::new() },
+                    ready: true,
+                    action: Action::AutoCompact(p),
+                })
+                .collect();
+        }
         let own = ALL.iter().map(|(name, about, action)| Command {
             name: (*name).into(),
             about: (*about).into(),
@@ -125,6 +178,7 @@ impl App {
         match action {
             Action::Retry => self.can_send() && self.current_chat().is_some_and(|c| !c.messages.is_empty()),
             Action::Copy => self.last_reply().is_some(),
+            Action::Compact => self.can_send() && self.current_chat().is_some_and(|c| super::coverable(c, self.snapshot.ctx).is_some()),
             Action::Unload => self.can_unload(),
             _ => true,
         }
@@ -138,6 +192,8 @@ impl App {
         let start = match &command.action {
             Action::Think => Some("/thinking ".to_owned()),
             Action::Themes => Some("/theme ".to_owned()),
+            Action::Layouts => Some("/layout ".to_owned()),
+            Action::AutoCompacts => Some("/autocompact ".to_owned()),
             Action::Skill(name) => Some(format!("/{name} ")),
             _ => None,
         };
@@ -154,6 +210,13 @@ impl App {
             }
             Action::Level(level) => self.set_thinking(level),
             Action::Theme(name) => self.set_theme(ctx, name),
+            Action::Layout(p) => self.set_layout(ctx, self.config.layout.with(p)),
+            Action::Compact => self.compact(String::new()),
+            Action::AutoCompact(p) => {
+                let mut config = self.config.clone();
+                config.auto_compact = p;
+                self.set_config(config);
+            }
             Action::Add => self.choose_files(),
             Action::Retry => self.retry(),
             Action::Copy => {
@@ -163,7 +226,7 @@ impl App {
             }
             Action::Unload => self.unload(),
             Action::Settings => self.view.settings = Some(self.config.clone()),
-            Action::Think | Action::Themes | Action::Skill(_) => {}
+            Action::Think | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) => {}
         }
     }
 
@@ -174,10 +237,18 @@ impl App {
         self.recolor(ctx);
     }
 
+    pub fn set_layout(&mut self, ctx: &egui::Context, layout: crate::store::Layout) {
+        let mut config = self.config.clone();
+        config.layout = layout;
+        self.set_config(config);
+        self.recolor(ctx);
+        self.view.rearranged();
+    }
+
     /// Applies the theme and the changes to it.
     pub fn recolor(&mut self, ctx: &egui::Context) {
         let changes = self.config.colors.get(&self.config.theme).cloned().unwrap_or_default();
-        if let Some(p) = theme::select(ctx, &self.config.theme, &changes) {
+        if let Some(p) = theme::select(ctx, &self.config.theme, &changes, self.config.layout.corners == Corners::Round) {
             self.problem = Some(p);
         }
     }

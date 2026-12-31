@@ -54,6 +54,13 @@ impl Default for Message {
 }
 
 impl Message {
+    /// About how much context it takes.
+    pub fn estimate(&self) -> u64 {
+        let text = if self.prompt.is_empty() { &self.text } else { &self.prompt };
+        let files: u64 = self.files.iter().map(|f| if f.tokens > 0 { f.tokens } else { 1000 }).sum();
+        (text.chars().count() + self.thinking.chars().count()) as u64 / 4 + files
+    }
+
     pub fn new(role: Role, text: String) -> Self {
         Self {
             role,
@@ -80,6 +87,20 @@ pub struct Chat {
     pub title: String,
     pub updated: i64,
     pub messages: Vec<Message>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compact: Option<Compact>,
+}
+
+/// A summary that is sent instead of the first messages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Compact {
+    pub summary: String,
+    /// The first message that is still sent as it is.
+    pub from: usize,
+    /// How many messages there were when it was made.
+    pub seen: usize,
+    /// About how much context the chat took afterwards.
+    pub context: u64,
 }
 
 impl Chat {
@@ -90,6 +111,31 @@ impl Chat {
             title: title(first),
             updated: now.timestamp(),
             messages: Vec::new(),
+            compact: None,
+        }
+    }
+
+    /// The messages that are sent as they are.
+    pub fn sent(&self) -> &[Message] {
+        &self.messages[self.compact.as_ref().map_or(0, |c| c.from).min(self.messages.len())..]
+    }
+
+    /// The context the chat takes, and whether that is only an estimate.
+    pub fn context(&self) -> (u64, bool) {
+        let seen = self.compact.as_ref().map_or(0, |c| c.seen).min(self.messages.len());
+        match (self.messages[seen..].iter().rev().find(|m| m.context > 0), &self.compact) {
+            (Some(m), _) => (m.context, m.stopped || m.error.is_some()),
+            (None, Some(c)) => (c.context, true),
+            _ => (0, false),
+        }
+    }
+
+    /// Messages from this one on change or go away. A summary that covers them goes too.
+    pub fn changed(&mut self, from: usize) {
+        match &mut self.compact {
+            Some(c) if from < c.from => self.compact = None,
+            Some(c) => c.seen = c.seen.min(from),
+            None => {}
         }
     }
 }
@@ -116,6 +162,8 @@ pub struct Config {
     pub thinking: Thinking,
     /// Thinking tokens at most. 0 leaves the server's own limit.
     pub thinking_budget: u32,
+    /// How full the context gets, in percent, before older messages are summarized. 0 is never.
+    pub auto_compact: u32,
     /// The name of the color theme.
     pub theme: String,
     pub sampling: Sampling,
@@ -144,8 +192,16 @@ pub struct Sampling {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
-    pub sidebar: Sidebar,
+    /// Where the chats are.
+    #[serde(alias = "sidebar")]
+    pub chats: Chats,
+    /// A panel with numbers about the chat and the model.
+    pub info: Info,
+    /// Where the message box is.
+    pub input: Input,
     pub messages: Messages,
+    pub panels: Panels,
+    pub corners: Corners,
     pub width: Width,
     pub status: Status,
     /// Size of everything, in percent.
@@ -155,8 +211,12 @@ pub struct Layout {
 impl Default for Layout {
     fn default() -> Self {
         Self {
-            sidebar: Sidebar::Left,
+            chats: Chats::Left,
+            info: Info::Hidden,
+            input: Input::Bottom,
             messages: Messages::Plain,
+            panels: Panels::Lines,
+            corners: Corners::Square,
             width: Width::Normal,
             status: Status::Short,
             size: 100,
@@ -165,16 +225,44 @@ impl Default for Layout {
 }
 
 impl Layout {
-    /// This layout with a preset applied. Message style and size stay, and so does
-    /// the side of a visible sidebar.
+    /// This layout with a preset applied. Only the size stays.
     pub fn with(&self, preset: Preset) -> Self {
-        let side = if self.sidebar == Sidebar::Right { Sidebar::Right } else { Sidebar::Left };
-        let (sidebar, width, status) = match preset {
-            Preset::Focus => (Sidebar::Hidden, Width::Narrow, Status::Hidden),
-            Preset::Normal => (side, Width::Normal, Status::Short),
-            Preset::Full => (side, Width::Wide, Status::Full),
-        };
-        Self { sidebar, width, status, ..self.clone() }
+        let normal = Self { size: self.size, ..Self::default() };
+        match preset {
+            Preset::Normal => normal,
+            Preset::Focus => Self {
+                chats: Chats::Hidden,
+                input: Input::Center,
+                panels: Panels::Flat,
+                width: Width::Narrow,
+                status: Status::Hidden,
+                ..normal
+            },
+            Preset::Full => {
+                Self { info: Info::Right, messages: Messages::Boxes, width: Width::Wide, status: Status::Full, ..normal }
+            }
+            Preset::Tiles => Self { info: Info::Right, input: Input::Center, panels: Panels::Tiles, ..normal },
+            Preset::Terminal => Self { chats: Chats::Top, messages: Messages::Compact, width: Width::Full, ..normal },
+            Preset::Soft => Self {
+                input: Input::Center,
+                messages: Messages::Bubbles,
+                panels: Panels::Tiles,
+                corners: Corners::Round,
+                status: Status::Hidden,
+                ..normal
+            },
+            Preset::Mirror => {
+                Self { chats: Chats::Right, info: Info::Left, input: Input::Top, panels: Panels::Flat, ..normal }
+            }
+            Preset::Notebook => Self {
+                chats: Chats::Top,
+                messages: Messages::Boxes,
+                corners: Corners::Round,
+                panels: Panels::Flat,
+                width: Width::Narrow,
+                ..normal
+            },
+        }
     }
 
     /// The preset that looks like this, if any.
@@ -202,10 +290,14 @@ macro_rules! choice {
 // How long the model reasons before it answers. The server treats any other name
 // like "high".
 choice!(Thinking: Off, Low, High, Xhigh);
-choice!(Preset: Focus, Normal, Full);
-choice!(Sidebar: Left, Right, Hidden);
-choice!(Messages: Plain, Boxes);
-choice!(Width: Narrow, Normal, Wide);
+choice!(Preset: Normal, Focus, Full, Tiles, Terminal, Soft, Mirror, Notebook);
+choice!(Chats: Left, Right, Top, Hidden);
+choice!(Info: Left, Right, Hidden);
+choice!(Input: Bottom, Center, Top);
+choice!(Messages: Plain, Boxes, Bubbles, Compact);
+choice!(Panels: Lines, Flat, Tiles);
+choice!(Corners: Square, Round);
+choice!(Width: Narrow, Normal, Wide, Full);
 choice!(Status: Short, Full, Hidden);
 
 impl Default for Config {
@@ -217,6 +309,7 @@ impl Default for Config {
             temperature: 0.7,
             thinking: Thinking::Off,
             thinking_budget: 0,
+            auto_compact: 80,
             theme: theme::NAMES[0].into(),
             sampling: Sampling::default(),
             layout: Layout::default(),
@@ -427,21 +520,39 @@ mod tests {
     #[test]
     fn settings_survive_a_round_trip_and_missing_keys() {
         let mut c = Config::default();
-        c.layout.sidebar = Sidebar::Right;
+        c.layout.chats = Chats::Right;
         c.colors.entry("nord".into()).or_default().insert("accent".into(), "#ffffff".into());
         assert_eq!(toml::from_str::<Config>(&toml::to_string_pretty(&c).unwrap()).unwrap(), c);
-        let c: Config = toml::from_str("port = 9\n[layout]\nwidth = \"wide\"").unwrap();
+        let c: Config = toml::from_str("port = 9\n[layout]\nsidebar = \"right\"\nwidth = \"wide\"").unwrap();
         assert_eq!((c.port, c.layout.width, c.layout.status), (9, Width::Wide, Status::Short));
+        assert_eq!(c.layout.chats, Chats::Right, "its name in older files");
     }
 
     #[test]
-    fn presets_keep_message_style_size_and_side() {
-        let own = Layout { messages: Messages::Boxes, size: 125, sidebar: Sidebar::Right, ..Default::default() };
-        assert_eq!(own.preset(), Some(Preset::Normal));
-        let full = own.with(Preset::Full);
-        assert_eq!((full.messages, full.size, full.sidebar, full.width), (Messages::Boxes, 125, Sidebar::Right, Width::Wide));
-        assert_eq!(full.preset(), Some(Preset::Full));
-        assert_eq!(Layout { width: Width::Narrow, ..own }.preset(), None);
+    fn presets_differ_and_keep_the_size() {
+        let own = Layout { size: 125, messages: Messages::Compact, ..Default::default() };
+        assert_eq!(own.preset(), None);
+        for p in Preset::ALL {
+            let l = own.with(*p);
+            assert_eq!((l.preset(), l.size), (Some(*p), 125), "two presets may not be the same");
+        }
+    }
+
+    #[test]
+    fn a_summary_replaces_messages_until_they_change() {
+        let mut c = Chat::new("a");
+        for i in 0..6 {
+            let mut m = Message::new(if i % 2 == 0 { Role::User } else { Role::Assistant }, i.to_string());
+            m.context = if i % 2 == 0 { 0 } else { 1000 * i };
+            c.messages.push(m);
+        }
+        assert_eq!((c.sent().len(), c.context()), (6, (5000, false)));
+        c.compact = Some(Compact { summary: "s".into(), from: 4, seen: 6, context: 300 });
+        assert_eq!((c.sent()[0].text.as_str(), c.context()), ("4", (300, true)));
+        c.changed(4);
+        assert!(c.compact.is_some(), "only sent messages changed");
+        c.changed(2);
+        assert_eq!((c.compact.is_none(), c.sent().len()), (true, 6));
     }
 
     #[test]

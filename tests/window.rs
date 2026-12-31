@@ -109,7 +109,7 @@ fn stream(c: &mut TcpStream, last: &str) -> std::io::Result<()> {
     }
     delta("content", &format!("echo: {last}"))?;
     write!(c, "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": {}, "finish_reason": "stop"}],
-        "usage": {"completion_tokens": 7, "total_tokens": 1234}, "timings": {"predicted_per_second": 42.5}}))
+        "usage": {"completion_tokens": 7, "total_tokens": if last.contains("huge") { 60000 } else { 1234 }}, "timings": {"predicted_per_second": 42.5}}))
 }
 
 struct Window {
@@ -129,7 +129,7 @@ impl Window {
         let paths = Paths { config: dir.join("config"), data: dir.join("data") };
         let config = Config { port, server_command: command.into(), ..Default::default() };
         let mut app = None;
-        let h = Harness::builder().with_size([1200.0, 800.0]).with_context_setup(theme::apply).build_ui(move |ui| {
+        let h = Harness::builder().with_size([1200.0, 800.0]).allow_missing_glyphs().with_context_setup(theme::apply).build_ui(move |ui| {
             let app = app.get_or_insert_with(|| App::new(ui.ctx(), paths.clone(), config.clone(), None));
             app.update();
             app.draw(ui);
@@ -361,14 +361,22 @@ fn layout_choices_apply_at_once_and_are_kept() {
     w.see("ready");
     assert!(!w.shows("vram"));
     w.click("settings");
-    w.h.get_all_by_label("full").last().unwrap().click(); // the status bar's
-    w.h.run_steps(3);
+    // The row's own choice, because the names repeat.
+    let choose = |w: &mut Window, row: &str, choice: &str| {
+        w.h.get_by_label(row).scroll_to_me();
+        w.h.run_steps(4);
+        let y = w.h.get_by_label(row).rect().center().y;
+        w.h.get_all_by_label(choice).find(|n| (n.rect().center().y - y).abs() < 8.0).expect("the choice").click();
+        w.h.run_steps(4);
+    };
+    choose(&mut w, "status bar", "full");
     w.see("vram 4.7 GB");
     let x = |w: &Window| w.h.get_by_label("huli").rect().left();
     assert!(x(&w) < 100.0);
-    w.click("right");
-    w.h.run_steps(2);
+    choose(&mut w, "chats", "right");
     assert!(x(&w) > 900.0);
+    choose(&mut w, "info panel", "left");
+    w.see("vram: 4.7 of 5.6 GB");
     w.h.key_press_modifiers(Modifiers::CTRL, Key::B);
     w.h.run_steps(3);
     assert!(w.h.query_by_label("huli").is_none());
@@ -376,21 +384,87 @@ fn layout_choices_apply_at_once_and_are_kept() {
     w.see("no chats yet");
     let file = w.dir.join("config/config.toml");
     drop(w);
-    assert!(std::fs::read_to_string(file).unwrap().contains("status = \"full\""));
+    let saved = std::fs::read_to_string(file).unwrap();
+    assert!(saved.contains("status = \"full\"") && saved.contains("info = \"left\""), "{saved}");
 }
 
 #[test]
-fn layout_presets_change_several_options() {
+fn a_chat_works_in_every_layout() {
     let (port, _) = fake_server();
-    let mut w = Window::open("presets", port, "none");
+    let mut w = Window::open("layouts", port, "none");
     w.see("ready");
-    w.click("settings");
-    w.click("focus");
+    for (i, name) in ["normal", "focus", "full", "tiles", "terminal", "soft", "mirror", "notebook"].into_iter().enumerate() {
+        w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+        w.write(&format!("/layout {name}"));
+        w.h.key_press(Key::Enter);
+        w.h.run_steps(4);
+        // Without a status bar there is no "ready".
+        w.write(&format!("question {i}"));
+        w.click("send");
+        w.see(&format!("echo: question {i}"));
+        w.see("42.5 tok/s · ttft");
+        let input = w.h.get_all_by_role(eframe::egui::accesskit::Role::MultilineTextInput).next().unwrap().rect();
+        assert_eq!(input.center().y < 200.0, name == "mirror", "{name}: {input:?}");
+        w.h.get_by_label(&format!("echo: question {i}")).hover();
+        w.h.run_steps(2);
+    }
+    // Tabs switch chats, and the menu next to them has the whole list.
+    w.click("question 2");
+    w.see("echo: question 2");
+    w.click("all chats");
+    w.until("the list", |h| h.query_all_by_label("question 2").count() >= 2);
+}
+
+#[test]
+fn older_messages_can_be_summarized() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("compact", port, "none");
+    w.write("/compact");
+    w.see("/compact");
     w.h.run_steps(2);
-    assert!(w.h.query_by_label("huli").is_none() && !w.shows("ctx 0/"));
-    w.h.get_all_by_label("full").next().unwrap().click(); // the preset
+    assert!(w.h.get_by_label("/compact").accesskit_node().is_disabled(), "nothing to compact yet");
+    w.h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    w.h.run_steps(2);
+    for q in ["one", "two"] {
+        w.say(q);
+        w.see(&format!("echo: {q}"));
+    }
+    w.say("/compact the names");
+    w.see("the messages above are summarized");
+    w.see("ready");
+    let sent = seen.chats.lock().unwrap()[2]["messages"].as_array().unwrap().clone();
+    assert_eq!(sent.len(), 6, "system, both exchanges, the wish");
+    assert!(sent[5]["content"].as_str().unwrap().starts_with("Summarize") && sent[5]["content"].as_str().unwrap().ends_with("the names"));
+    assert!(w.shows("echo: one"), "the chat stays visible");
+
+    // From now on the summary replaces the first exchange.
+    w.say("three is huge");
+    w.see("echo: three is huge");
+    w.see("ready");
+    let sent = seen.chats.lock().unwrap()[3]["messages"].as_array().unwrap().clone();
+    assert!(sent[0]["content"].as_str().unwrap().contains("Summary of the conversation so far:\necho: Summarize"));
+    assert_eq!(sent.iter().skip(1).map(|m| m["content"].as_str().unwrap()).collect::<Vec<_>>(), ["two", "echo: two", "three is huge"]);
+
+    // That filled the context, so the next question makes a summary first by itself.
+    w.say("four");
+    w.see("echo: four");
+    w.see("ready");
+    let chats = seen.chats.lock().unwrap().clone();
+    assert_eq!(chats.len(), 6);
+    let last = |i: usize| chats[i]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
+    assert!(last(4).starts_with("Summarize"));
+    assert_eq!((last(5).as_str(), chats[5]["messages"].as_array().unwrap().len()), ("four", 4));
+    assert_eq!(seen.most_at_once.load(SeqCst), 1);
+
+    w.write("/autocompact o");
+    w.h.key_press(Key::Enter);
     w.h.run_steps(3);
-    assert!(w.shows("vram 4.7 GB") && w.h.query_by_label("huli").is_some());
+    let dir = w.dir.clone();
+    drop(w);
+    assert!(std::fs::read_to_string(dir.join("config/config.toml")).unwrap().contains("auto_compact = 0"));
+    let w = Window::reopen(dir, port, "none");
+    let chat = &w.saved()[0];
+    assert_eq!((chat["messages"].as_array().unwrap().len(), &chat["compact"]["from"]), (8, &json!(4)));
 }
 
 #[test]
@@ -399,7 +473,7 @@ fn commands_are_listed_and_run() {
     let mut w = Window::open("commands", port, "none");
     w.see("ready");
     w.write("/");
-    for name in ["/new", "/clear", "/thinking", "/retry", "/copy", "/unload", "/settings"] {
+    for name in ["/new", "/clear", "/thinking", "/theme", "/layout", "/add", "/compact", "/autocompact", "/retry", "/copy", "/unload", "/settings"] {
         w.see(name);
     }
     assert!(w.h.get_by_label("/retry").accesskit_node().is_disabled(), "nothing to retry yet");
@@ -605,9 +679,13 @@ fn parameters_theme_and_mtp_can_be_set() {
     w.see("ready");
     w.click("settings");
     w.see("text, pictures, video");
+    w.h.get_by_label("mtp").scroll_to_me();
+    w.h.run_steps(4);
     w.click("2");
     w.until("the model to load", |_| seen.mtp.load(SeqCst) == 2);
     w.until("the new value", |h| h.get_by_label("2").accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True));
+    w.h.get_by_label("paper").scroll_to_me();
+    w.h.run_steps(4);
     w.click("paper");
     w.h.get_by_label("stop at").scroll_to_me();
     w.h.run_steps(4);
@@ -700,4 +778,18 @@ fn talks_to_a_real_server() {
     w.write("Which color is this picture? Answer with one lowercase word.");
     w.h.key_press(Key::Enter);
     w.until("the color", |h| h.query_all_by_label_contains("red").next().is_some() && h.query_by_label("send").is_some());
+
+    // After compacting, the model knows an old fact only from the summary.
+    w.click("new chat");
+    for q in ["My cat is called Pancake and I live in Oslo. Just say ok.", "Say ok again.", "/compact"] {
+        w.write(q);
+        w.h.key_press(Key::Enter);
+        w.h.run_steps(3);
+        w.until("the end", |h| h.query_by_label("send").is_some() && h.query_all_by_label_contains("compacting:").next().is_none());
+    }
+    w.see("the messages above are summarized");
+    w.write("What is my cat called, and in which city do I live? Answer in capital letters.");
+    w.h.key_press(Key::Enter);
+    w.see("PANCAKE");
+    w.see("OSLO");
 }

@@ -11,7 +11,10 @@ without any web engine.
 - Pictures, videos, text files and PDFs can be added to a message: with `+`, or paste a picture
 - Settings for the model: temperature, top p, top k, min p, penalties, limits and MTP
 - 17 color themes, such as tokyo-night, ethereal, catppuccin, gruvbox and nord, each with
-  colors you can change, and layout presets
+  colors you can change
+- 8 layouts to start from: chats at a side or as tabs, an info panel, the message box at the
+  bottom, center or top, bubbles or dense lines, tiles, round corners
+- Long chats are summarized before the context is full, by itself or with `/compact`
 - Chats are saved locally, and can be renamed, deleted and found by title
 - One request at a time: a second chat waits for the first
 - Starts and stops the model server, and frees the video memory on request
@@ -71,6 +74,9 @@ Huli only stops a server it started itself, and does so when it closes.
 | `/new`, `/clear` | start a new chat with an empty context, the old one stays in the list |
 | `/thinking low` | set the thinking: `off`, `low`, `high` or `xhigh` |
 | `/theme nord` | change the colors, with a list of all themes |
+| `/layout tiles` | change the layout, with a list of all presets |
+| `/compact` | summarize the older messages to make room. `/compact the code` says what matters most |
+| `/autocompact 80` | do that by itself at 50 to 90% of the context, or `off` |
 | `/add` | add files or pictures |
 | `/retry` | ask for the last reply again |
 | `/copy` | copy the last reply |

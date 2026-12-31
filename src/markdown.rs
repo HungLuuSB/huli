@@ -369,7 +369,7 @@ fn table(ui: &mut Ui, i: usize, head: &[Line], rows: &[Vec<Line>]) {
             let height = heights.fold(0.0, f32::max) + pad.y * 2.0;
             let whole = Rect::from_min_size(pos2(origin.x, y), vec2(width, height));
             if n == 0 {
-                ui.painter().rect_filled(whole, 0.0, t.surface);
+                ui.painter().rect_filled(whole, t.radius, t.surface);
             } else {
                 ui.painter().hline(whole.x_range(), y, line);
             }
@@ -386,7 +386,7 @@ fn table(ui: &mut Ui, i: usize, head: &[Line], rows: &[Vec<Line>]) {
             y += height;
         }
         let whole = Rect::from_min_max(origin, pos2(origin.x + width, y));
-        ui.painter().rect_stroke(whole, 0.0, line, egui::StrokeKind::Inside);
+        ui.painter().rect_stroke(whole, t.radius, line, egui::StrokeKind::Inside);
         ui.allocate_rect(whole, Sense::hover());
     });
 }
