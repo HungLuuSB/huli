@@ -7,9 +7,10 @@ use crate::diff;
 use crate::files::{File, Kind as FileKind, Source};
 use crate::git::Git;
 use crate::markdown::{self, Block};
+use crate::process;
 use crate::server::State;
 use crate::store::{
-    self, Access, Chat, Chats, Config, Corners, Info, Input, Message, Messages, Panels, Preset, Role, Sampling, Status, Thinking, Tool, Width,
+    self, Access, Chat, Chats, Config, Corners, Info, Input, Message, Messages, Panels, Preset, Role, SERVER, Sampling, Status, Thinking, Tool, Width,
 };
 use crate::theme::{self, bold, regular, t};
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
@@ -1553,9 +1554,22 @@ impl App {
                         self.model_settings(ui);
                         divider(ui);
                         heading(ui, "server");
-                        field(ui, "program", "starts the server when none runs", &mut |ui, w| {
-                            input(ui, &mut c.server_command, "~/.local/bin/qwenrs", w);
+                        field(ui, "program", "starts the server when none runs: rustingstrata, or your own script", &mut |ui, w| {
+                            input(ui, &mut c.server_command, SERVER, w);
                         });
+                        if process::takes_model(&c) {
+                            let mut choose = false;
+                            field(ui, "model file", "a gguf file, for the next start. the first part, if it has several", &mut |ui, w| {
+                                input(ui, &mut c.model_file, "none yet", w - 86.0);
+                                choose = button("choose").kind(Kind::Small).enabled(!self.choosing).show(ui).clicked();
+                            });
+                            if choose {
+                                self.choose_model(false);
+                            }
+                            field(ui, "context", "tokens the model can see at once. more needs more memory", &mut |ui, _| {
+                                ui.add_sized(vec2(90.0, 24.0), egui::DragValue::new(&mut c.model_ctx).range(4096..=1 << 20).speed(256));
+                            });
+                        }
                         field(ui, "port", "of the server on this computer", &mut |ui, _| {
                             ui.add_sized(vec2(90.0, 24.0), egui::DragValue::new(&mut c.port).range(1..=65535));
                         });

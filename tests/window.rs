@@ -472,6 +472,55 @@ fn only_its_own_server_is_stopped() {
 }
 
 #[test]
+fn starts_the_server_with_the_chosen_model() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("strata");
+    let _ = std::fs::remove_dir_all(&dir); // from an earlier run
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str| {
+        let (program, args) = (dir.join(name), dir.join(format!("{name}.args")));
+        std::fs::write(&program, format!("#!/bin/sh\necho \"start $@\" > {}\nexec sleep 60\n", args.display())).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (program.to_str().unwrap().to_owned(), args)
+    };
+    let started = |w: &mut Window, args: &Path| {
+        w.until("the program", |_| std::fs::read_to_string(args).is_ok_and(|a| a.ends_with('\n')));
+        std::fs::read_to_string(args).unwrap()
+    };
+    let (program, args) = write("rustingstrata");
+    let model = dir.join("my fox.gguf");
+    let config = Config { port, server_command: program, model_file: model.display().to_string(), notify: false, ..Default::default() };
+    let mut w = Window::with_config(dir.join("a"), config.clone());
+    w.click("start server");
+    w.see("my fox.gguf is not there. choose another one");
+    assert!(!args.exists());
+    std::fs::write(&model, "").unwrap();
+    w.click("start server");
+    let want = format!("start serve --gpu --addr 127.0.0.1:{port} --ctx 32768 --model {}\n", model.display());
+    assert_eq!(started(&mut w, &args), want);
+    w.click("settings");
+    w.click("server settings");
+    w.see("model file");
+    drop(w);
+
+    // A script knows its model, so nothing is asked or added.
+    let (script, args) = write("serve");
+    let mut w = Window::with_config(dir.join("b"), Config { server_command: script, model_file: String::new(), ..config.clone() });
+    w.click("start server");
+    assert_eq!(started(&mut w, &args), "start \n");
+    w.click("settings");
+    w.click("server settings");
+    w.see("program");
+    assert!(!w.shows("model file"));
+    drop(w);
+
+    let gone = dir.join("nowhere/rustingstrata").display().to_string();
+    let mut w = Window::with_config(dir.join("c"), Config { server_command: gone, ..config });
+    w.click("start server");
+    w.see("install it from github.com/RustingStudio/RustingStrata");
+}
+
+#[test]
 fn a_foreign_server_cannot_be_stopped_but_can_unload() {
     let (port, seen) = fake_server();
     let mut w = Window::open("foreign", port, "none");

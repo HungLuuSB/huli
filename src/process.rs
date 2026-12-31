@@ -5,7 +5,10 @@
 
 use crate::app::{Event, Events};
 use crate::http::Conn;
+use crate::store::{Config, SERVER, expand};
+use std::ffi::OsStr;
 use std::fs::File;
+use std::io::ErrorKind;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -15,18 +18,49 @@ use std::time::{Duration, Instant};
 
 const GRACE: Duration = Duration::from_secs(10);
 
+/// What starts the server: a program and its arguments.
+pub struct Start {
+    program: PathBuf,
+    model: Option<PathBuf>,
+    args: Vec<String>,
+}
+
+impl Start {
+    pub fn new(c: &Config) -> Self {
+        let program = expand(c.server_command.trim());
+        if !takes_model(c) {
+            return Self { program, model: None, args: Vec::new() };
+        }
+        let model = expand(c.model_file.trim());
+        let args = ["serve", "--gpu", "--addr", &format!("127.0.0.1:{}", c.port), "--ctx", &c.model_ctx.to_string(), "--model"];
+        Self { program, model: Some(model), args: args.map(str::to_owned).to_vec() }
+    }
+}
+
+/// Whether Huli tells the program which model to load. A script knows it by itself.
+pub fn takes_model(c: &Config) -> bool {
+    Path::new(c.server_command.trim()).file_name().is_some_and(|n| n == SERVER)
+}
+
+/// The program, also from the user's own folder, which the desktop does not always search.
+fn find(program: &Path, path: &OsStr, own: &Path) -> PathBuf {
+    let own = own.join(program);
+    let known = std::env::split_paths(path).any(|d| d.join(program).is_file());
+    if program.components().count() == 1 && !known && own.is_file() { own } else { program.to_owned() }
+}
+
 pub struct Server {
     stop: Sender<()>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Server {
-    /// Starts `command`, with its output in `log`. A failure arrives as
+    /// Starts the server, with its output in `log`. A failure arrives as
     /// `Event::ServerExited`.
-    pub fn start(command: PathBuf, port: u16, log: PathBuf, events: Events) -> Self {
+    pub fn start(start: Start, port: u16, log: PathBuf, events: Events) -> Self {
         let (stop, stopped): (Sender<()>, Receiver<()>) = channel();
         let thread = std::thread::spawn(move || {
-            let mut child = match spawn(&command, port, &log) {
+            let mut child = match spawn(&start, port, &log) {
                 Ok(child) => child,
                 Err(e) => return events.send(Event::ServerExited(Some(e))),
             };
@@ -84,25 +118,57 @@ impl Drop for Server {
     }
 }
 
-fn spawn(command: &Path, port: u16, log: &Path) -> Result<Child, String> {
+fn spawn(start: &Start, port: u16, log: &Path) -> Result<Child, String> {
     if Conn::open(port, None).is_ok() {
         return Err(format!("a server already runs on port {port}"));
+    }
+    if let Some(m) = start.model.as_ref().filter(|m| !m.is_file()) {
+        return Err(format!("the model {} is not there. choose another one in the server settings", m.display()));
     }
     if let Some(dir) = log.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     }
     let out = File::create(log).map_err(|e| format!("cannot write {}: {e}", log.display()))?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
-    Command::new(command)
+    let program = find(&start.program, &std::env::var_os("PATH").unwrap_or_default(), &expand("~/.local/bin"));
+    Command::new(&program)
+        .args(&start.args)
+        .args(&start.model)
         .stdin(Stdio::null())
         .stdout(out)
         .stderr(err)
         .spawn()
-        .map_err(|e| format!("cannot start {}: {e}", command.display()))
+        .map_err(|e| match e.kind() {
+            ErrorKind::NotFound if start.model.is_some() => {
+                format!("cannot find {}. install it from github.com/RustingStudio/RustingStrata", program.display())
+            }
+            _ => format!("cannot start {}: {e}", program.display()),
+        })
 }
 
 fn last_line(log: &Path) -> String {
     let text = std::fs::read(log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let line = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no output").trim();
     line.chars().take(200).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_programs_outside_the_path() {
+        let dir = std::env::temp_dir().join(format!("huli-find-{}", std::process::id()));
+        let (path, own) = (dir.join("path"), dir.join("own"));
+        for f in [path.join("both"), own.join("both"), own.join("mine")] {
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "").unwrap();
+        }
+        let find = |p: &str| find(Path::new(p), path.as_os_str(), &own);
+        assert_eq!(find("mine"), own.join("mine"));
+        assert_eq!(find("both"), Path::new("both"), "the path comes first");
+        assert_eq!(find("none"), Path::new("none"));
+        assert_eq!(find("/x/mine"), Path::new("/x/mine"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

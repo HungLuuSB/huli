@@ -30,6 +30,8 @@ pub enum Event {
     Reloaded(Option<String>),
     /// The file dialog closed, for this chat's draft.
     Chosen(Draft, Vec<PathBuf>),
+    /// The model that was chosen, and whether the server waits for it to start.
+    Model(Option<PathBuf>, bool),
     /// A file is ready to be sent, or cannot be used.
     Added(Draft, Result<File, String>),
     /// A small version of a kept picture.
@@ -300,6 +302,19 @@ impl App {
                     self.view.focus_input = true;
                     for p in paths {
                         self.add(draft.clone(), Source::Path(p));
+                    }
+                }
+                Event::Model(file, start) => {
+                    self.choosing = false;
+                    let Some(file) = file else { continue };
+                    let mut config = self.config.clone();
+                    config.model_file = file.display().to_string();
+                    if let Some(open) = &mut self.view.settings {
+                        open.model_file = config.model_file.clone();
+                    }
+                    self.set_config(config);
+                    if start {
+                        self.start_server();
                     }
                 }
                 Event::Added(draft, file) => {
@@ -597,6 +612,21 @@ impl App {
         if !self.chats.iter().flat_map(|c| &c.messages).any(|m| m.files.contains(file)) {
             self.disk.remove(std::slice::from_ref(file));
         }
+    }
+
+    fn choose_model(&mut self, start: bool) {
+        if std::mem::replace(&mut self.choosing, true) {
+            return;
+        }
+        let (now, events) = (expand(self.config.model_file.trim()), self.events.clone());
+        std::thread::spawn(move || {
+            let mut dialog = rfd::FileDialog::new().set_title("choose a model").add_filter("models (gguf)", &["gguf"]);
+            let folders = [now.parent().map(PathBuf::from), Some(expand("~/.local/share/rusting_strata/models"))];
+            if let Some(f) = folders.into_iter().flatten().find(|f| f.is_absolute() && f.is_dir()) {
+                dialog = dialog.set_directory(f);
+            }
+            events.send(Event::Model(dialog.pick_file(), start));
+        });
     }
 
     fn choose_files(&mut self) {
@@ -1445,11 +1475,15 @@ impl App {
         self.check_git();
     }
 
+    /// Starts the server. The first time, it asks for the model.
     fn start_server(&mut self) {
         if self.server.is_none() && !self.snapshot.online() {
             self.problem = None;
+            if process::takes_model(&self.config) && self.config.model_file.trim().is_empty() {
+                return self.choose_model(true);
+            }
             self.server = Some(process::Server::start(
-                expand(&self.config.server_command),
+                process::Start::new(&self.config),
                 self.config.port,
                 self.paths.data.join("server.log"),
                 self.events.clone(),

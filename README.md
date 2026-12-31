@@ -136,13 +136,13 @@ cd huli
 ./install.sh
 ```
 
-**3. Start the model server**, then open Huli from the app launcher or with `huli`:
+**3. Open Huli** from the app launcher or with `huli`, click "start server" and choose your model.
+
+You can also start the server yourself, and Huli finds it:
 
 ```sh
-rustingstrata serve --gpu --addr 127.0.0.1:8080 --model /path/to/model.gguf
+rustingstrata serve --gpu --addr 127.0.0.1:8080 --ctx 32768 --model /path/to/model.gguf
 ```
-
-Huli can also start the server for you: see [the model server](#the-model-server).
 
 To update, run `git pull` and `./install.sh` again. To uninstall:
 
@@ -166,9 +166,13 @@ Your settings and chats stay in `~/.config/huli` and `~/.local/share/huli` until
 
 ### The model server
 
-Huli looks for a server on port 8080. If none runs, "start server" runs the
-program set in the settings, `~/.local/bin/qwenrs` by default. That program has
-to stay in the foreground: a script should end with `exec rustingstrata serve …`.
+Huli looks for a server on port 8080. If none runs, "start server" starts `rustingstrata`. The first time, Huli asks
+for your model, a GGUF file. You can change the model file and the size of the context on the "server" page of the
+settings.
+
+For more options, set your own script as the program on that page. It has to stay in the foreground, so end it with
+`exec rustingstrata serve …`. Huli then adds nothing to it.
+
 Huli only stops a server it started itself, and does so when it closes.
 
 ### Code mode

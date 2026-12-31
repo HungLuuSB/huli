@@ -186,8 +186,11 @@ pub fn title(text: &str) -> String {
 pub struct Config {
     /// Port of the model server on this computer.
     pub port: u16,
-    /// Program that starts the model server.
+    /// Program that starts the model server: RustingStrata, or a script.
     pub server_command: String,
+    /// The model and the context RustingStrata starts with. A script has its own.
+    pub model_file: String,
+    pub model_ctx: u32,
     /// The agent for Code mode.
     pub agent_command: String,
     pub access: Access,
@@ -363,11 +366,18 @@ impl Thinking {
     }
 }
 
+/// The model server's own program.
+pub const SERVER: &str = "rustingstrata";
+/// The script that older versions of Huli started when nothing else was set.
+const OLD_SERVER: &str = "~/.local/bin/qwenrs";
+
 impl Default for Config {
     fn default() -> Self {
         Self {
             port: 8080,
-            server_command: "~/.local/bin/qwenrs".into(),
+            server_command: SERVER.into(),
+            model_file: String::new(),
+            model_ctx: 32768,
             agent_command: "pi".into(),
             access: Access::Ask,
             ask_first: "rm, rmdir, mv, shred, truncate, sudo, dd".into(),
@@ -449,8 +459,13 @@ pub fn expand(path: &str) -> PathBuf {
 /// Reads the settings. A broken file gives the defaults and a message.
 pub fn load_config(paths: &Paths) -> (Config, Option<String>) {
     match fs::read_to_string(paths.settings()) {
-        Ok(text) => match toml::from_str(&text) {
-            Ok(c) => (c, None),
+        Ok(text) => match toml::from_str::<Config>(&text) {
+            Ok(mut c) => {
+                if c.server_command == OLD_SERVER && !expand(OLD_SERVER).exists() {
+                    c.server_command = SERVER.into();
+                }
+                (c, None)
+            }
             Err(e) => (Config::default(), Some(format!("config.toml: {}", e.message()))),
         },
         Err(e) if e.kind() == io::ErrorKind::NotFound => (Config::default(), None),
