@@ -661,10 +661,11 @@ impl App {
                 let attached = self.attached.get(&self.current).cloned().unwrap_or_default();
                 if !attached.is_empty() {
                     let mut gone = None;
+                    let alone = attached.len() == 1;
                     ui.horizontal_wrapped(|ui| {
                         ui.add_space(9.0);
                         for f in &attached {
-                            if file(ui, f, 64.0, true, &mut self.view.thumbs, &mut self.view.wanted) {
+                            if file(ui, f, alone.then_some(64.0), true, &mut self.view.thumbs, &mut self.view.wanted) {
                                 gone = Some(f);
                             }
                         }
@@ -975,38 +976,41 @@ fn auto(value: egui::DragValue<'_>, decimals: usize) -> egui::DragValue<'_> {
         .custom_parser(|s| if s.trim() == "auto" { Some(0.0) } else { s.trim().parse().ok() })
 }
 
-/// A file of a message: a small picture, or its name. Returns true when it was taken out.
+/// A file of a message: a picture of this height, or a chip with its name. Returns true when
+/// it was taken out.
 fn file(
     ui: &mut Ui,
     f: &File,
-    height: f32,
+    height: Option<f32>,
     removable: bool,
     thumbs: &mut HashMap<String, Option<egui::TextureHandle>>,
     wanted: &mut Vec<String>,
 ) -> bool {
     let t = t();
     let picture = f.kind == FileKind::Image && f.size.0 > 0 && f.size.1 > 0;
+    let large = height.filter(|_| picture);
     let cross = if removable { 22.0 } else { 0.0 };
     let note = if f.tokens > 0 { format!("~{} tok", count(f.tokens.max(1))) } else { String::new() };
     let name = elided(ui, &f.name, regular(t.small), t.ink, 260.0);
     let note = elided(ui, &note, regular(t.small), t.muted, 100.0);
-    let size = match picture {
-        true => vec2((height * f.size.0 as f32 / f.size.1 as f32).clamp(height * 0.4, height * 2.5), height).round(),
-        false => vec2(30.0 + name.size().x + if f.tokens > 0 { 10.0 + note.size().x } else { 0.0 } + 9.0 + cross, 28.0),
+    let size = match large {
+        Some(h) => vec2((h * f.size.0 as f32 / f.size.1 as f32).clamp(h * 0.4, h * 2.5), h).round(),
+        None => vec2(30.0 + name.size().x + if f.tokens > 0 { 10.0 + note.size().x } else { 0.0 } + 9.0 + cross, 28.0),
     };
     let (r, response) = ui.allocate_exact_size(size, Sense::hover());
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, &f.name));
     let p = ui.painter();
     p.rect(r, 0.0, t.bg, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+    let icon = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(13.0, 13.0));
     if picture {
         match thumbs.get(&f.copy) {
             Some(Some(texture)) => {
-                // Very wide or tall pictures are cut, not squeezed.
+                // Cut to the place, not squeezed.
+                let place = if large.is_some() { r.shrink(1.0) } else { icon.expand(2.5) };
                 let have = texture.resolution_vec2();
-                let scale = (r.width() / have.x).max(r.height() / have.y);
-                let part = r.size() / (have * scale);
-                let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
-                p.image(texture.id(), r.shrink(1.0), uv, Color32::WHITE);
+                let scale = (place.width() / have.x).max(place.height() / have.y);
+                let uv = Rect::from_center_size(pos2(0.5, 0.5), place.size() / (have * scale));
+                p.image(texture.id(), place, uv, Color32::WHITE);
             }
             Some(None) => {}
             None => {
@@ -1015,21 +1019,28 @@ fn file(
             }
         }
     } else {
-        let icon = if f.kind == FileKind::Text { Icon::File } else { Icon::Video };
-        icon.paint(p, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(13.0, 13.0)), t.muted);
+        (if f.kind == FileKind::Text { Icon::File } else { Icon::Video }).paint(p, icon, t.muted);
+    }
+    if large.is_none() {
         let y = |g: &egui::Galley| r.center().y - g.size().y / 2.0;
         let after = r.left() + 40.0 + name.size().x;
         p.galley(pos2(r.left() + 30.0, y(&name)).round(), name, t.ink);
         p.galley(pos2(after, y(&note)).round(), note, t.muted);
     }
-    let response = response.on_hover_text(&f.name);
+    let response = match thumbs.get(&f.copy) {
+        // The chip's picture is tiny, so pointing at it shows more.
+        Some(Some(texture)) if large.is_none() => response.on_hover_ui(|ui| {
+            ui.add(egui::Image::new(texture).max_size(vec2(260.0, 260.0)));
+        }),
+        _ => response.on_hover_text(&f.name),
+    };
     if !removable {
         return false;
     }
-    let at = Rect::from_min_size(pos2(r.right() - 21.0, if picture { r.top() + 2.0 } else { r.center().y - 9.5 }), vec2(19.0, 19.0));
+    let at = Rect::from_min_size(pos2(r.right() - 21.0, if large.is_some() { r.top() + 2.0 } else { r.center().y - 9.5 }), vec2(19.0, 19.0));
     let x = ui.interact(at, response.id.with("remove"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
     x.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("remove {}", f.name)));
-    if picture {
+    if large.is_some() {
         ui.painter().rect_filled(at, 0.0, t.bg);
     }
     Icon::Close.paint(ui.painter(), at.shrink(3.5), if x.hovered() { t.ink } else { t.muted });
@@ -1234,9 +1245,10 @@ fn user_message(
     let r = panel(t.surface, line, Margin::symmetric(14, 9)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         if !m.files.is_empty() {
+            let alone = m.files.len() == 1;
             ui.horizontal_wrapped(|ui| {
                 for f in &m.files {
-                    file(ui, f, 130.0, false, thumbs, wanted);
+                    file(ui, f, alone.then_some(130.0), false, thumbs, wanted);
                 }
             });
             ui.add_space(4.0);

@@ -527,6 +527,22 @@ fn pasted_pictures_are_sent_kept_and_deleted() {
     assert_eq!(seen.chats.lock().unwrap()[1]["messages"][1]["content"], sent);
     assert_eq!(copies(&w), 1);
 
+    // One picture is large. With a second one, both become chips.
+    w.click("new chat");
+    w.h.event(picture());
+    w.see("remove picture");
+    w.h.run_steps(2);
+    let heights = |w: &Window| w.h.get_all_by_label("picture").map(|n| n.rect().height()).collect::<Vec<_>>();
+    assert_eq!(heights(&w), [64.0]);
+    w.h.event(picture());
+    w.until("two files", |h| h.query_all_by_label("remove picture").count() == 2);
+    assert_eq!(heights(&w), [28.0, 28.0]);
+    for left in [1, 0] {
+        w.h.run_steps(2);
+        w.h.get_all_by_label("remove picture").next().unwrap().click();
+        w.until("one less", |h| h.query_all_by_label("remove picture").count() == left);
+    }
+
     // A picture alone is a question too.
     w.click("new chat");
     w.h.event(picture());
