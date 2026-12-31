@@ -9,6 +9,7 @@ use crate::diff;
 use crate::files::{self, File};
 use crate::git;
 use crate::server;
+use crate::shell;
 use crate::store::{Sampling, Thinking, Tool, write};
 use crate::web;
 use serde::Deserialize;
@@ -16,7 +17,7 @@ use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -112,6 +113,8 @@ pub enum Update {
     /// The agent may only go on after an answer.
     Ask(Box<Question>),
     Compacting,
+    /// The model has got the next message that the user wrote meanwhile.
+    Steered,
     /// A summary replaced the older messages, or that failed.
     Compacted(Result<(String, u64), String>),
     /// The process has ended.
@@ -223,6 +226,8 @@ impl Question {
 enum In {
     Line(String),
     Answer(String, Answer),
+    /// The user writes while the agent works.
+    Steer(String, Vec<File>),
     /// What a tool of Huli brought.
     Result(String, Result<String, String>),
     Stop,
@@ -252,6 +257,11 @@ impl Agent {
 
     pub fn answer(&self, id: String, answer: Answer) {
         let _ = self.0.send(In::Answer(id, answer));
+    }
+
+    /// Gives the model a message before its next step. [`Update::Steered`] tells when it has it.
+    pub fn steer(&self, text: String, files: Vec<File>) {
+        let _ = self.0.send(In::Steer(text, files));
     }
 
     /// Hands over what a tool for the web brought.
@@ -381,7 +391,7 @@ fn find(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|p| p.is_file())
 }
 
-fn spawn(job: &Job, log: &std::path::Path, scope: Option<&str>) -> Result<Child, String> {
+fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
     if !job.folder.is_dir() {
         return Err(format!("the folder {} is not there", job.folder.display()));
     }
@@ -402,7 +412,7 @@ fn spawn(job: &Job, log: &std::path::Path, scope: Option<&str>) -> Result<Child,
     };
     let (mut tools, mut prompt) = match job.helper {
         true => (HELPER_TOOLS.to_owned(), HELPER_PROMPT.to_owned()),
-        false => (format!("{TOOLS},{HELPER}"), PROMPT.to_owned()),
+        false => (format!("{TOOLS},{HELPER}"), format!("{PROMPT}\n\n{}", python(&job.folder))),
     };
     if job.web {
         tools += &format!(",{},{}", web::SEARCH, web::READ);
@@ -441,6 +451,8 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
     let mut deadline = Some(Instant::now() + START);
     let mut stopping = false;
     let mut end = Ok(());
+    // Messages for the agent wait until it has begun with the question.
+    let (mut begun, mut early) = (false, Vec::new());
     loop {
         let wait = deadline.map_or(Duration::from_secs(3600), |d| d.saturating_duration_since(Instant::now()));
         let line = match rx.recv_timeout(wait) {
@@ -451,7 +463,16 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
             Ok(In::Stop) => {
                 stopping = true;
                 deadline = Some(Instant::now() + END);
+                tell(json!({"type": "clear_queue"}))?;
                 tell(json!({"type": "abort"}))?;
+                continue;
+            }
+            Ok(In::Steer(text, files)) => {
+                let message = message("steer", &text, &files, "", job);
+                match begun {
+                    true => tell(message)?,
+                    false => early.push(message),
+                }
                 continue;
             }
             Ok(In::Answer(id, answer)) => {
@@ -497,6 +518,11 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
                 Some(q) => send(Update::Ask(Box::new(q))),
                 None => tell(json!({"type": "extension_ui_response", "id": r.id, "cancelled": true}))?,
             },
+            "message_start" if r.message.role == "user" && !begun => {
+                begun = true;
+                std::mem::take(&mut early).into_iter().try_for_each(&mut tell)?;
+            }
+            "message_start" if r.message.role == "user" => send(Update::Steered),
             "extension_error" => return Err(format!("the guard of the agent failed: {}", r.error)),
             "response" if !r.success && r.command == "compact" => {
                 send(Update::Compacted(Err(r.error)));
@@ -510,16 +536,33 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
     }
 }
 
+fn message(kind: &str, text: &str, files: &[File], more: &str, job: &Job) -> Value {
+    let (text, media) = files::read_all(text, files, &job.files);
+    let images: Vec<Value> =
+        media.into_iter().map(|(mime, data)| json!({"type": "image", "data": data, "mimeType": mime})).collect();
+    json!({"type": kind, "message": text + more, "images": images})
+}
+
+/// What the model has to know about Python in this project. The guard makes the commands use it.
+fn python(folder: &Path) -> String {
+    let Some(env) = shell::venv(folder) else {
+        return "When a task needs Python packages, or the user wants an environment for them, make it in the project \
+            with python -m venv .venv. Every command after that uses it. Never install packages outside of it."
+            .into();
+    };
+    let install = if env.join("bin/pip").exists() { "pip" } else { "uv pip" };
+    let name = env.strip_prefix(folder).unwrap_or(&env).display();
+    format!(
+        "The Python environment in {name} is active in every command, so python is the one of it. Install packages with \
+        {install} install, and never outside of it."
+    )
+}
+
 fn ask(job: &Job) -> Value {
     match &job.task {
         Task::Ask { text, files } => {
-            let (mut text, media) = files::read_all(text, files, &job.files);
-            if job.changes {
-                text += &format!("\n\n{}", git::changes(&job.folder));
-            }
-            let images: Vec<Value> =
-                media.into_iter().map(|(mime, data)| json!({"type": "image", "data": data, "mimeType": mime})).collect();
-            json!({"type": "prompt", "message": text, "images": images})
+            let changes = if job.changes { format!("\n\n{}", git::changes(&job.folder)) } else { String::new() };
+            message("prompt", text, files, &changes, job)
         }
         Task::Compact(wish) if wish.is_empty() => json!({"type": "compact"}),
         Task::Compact(wish) => json!({"type": "compact", "customInstructions": wish}),

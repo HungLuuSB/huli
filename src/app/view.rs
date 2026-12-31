@@ -987,6 +987,7 @@ impl App {
         let mut edit = false;
         let mut retry = false;
         let mut share = None;
+        let steers = self.active.as_ref().filter(|a| a.chat == id).map_or(Vec::new(), |a| a.steers.iter().cloned().collect());
         let follow = std::mem::take(&mut self.view.follow);
         let shape = self.config.layout.messages;
         let column = self.column();
@@ -1052,6 +1053,13 @@ impl App {
                     let n = if n > 0 { format!(" {n} tokens") } else { String::new() };
                     text(ui, format!("compacting: summarizing the older messages…{n}"), t.small, t.muted);
                 }
+                for (i, m) in steers.iter().enumerate() {
+                    ui.push_id(("steer", i), |ui| user_message(ui, m, shape, false, &mut view.thumbs, &mut view.wanted));
+                }
+                if !steers.is_empty() {
+                    ui.spacing_mut().item_spacing.y = gap;
+                    text(ui, "waiting: the model reads this before its next step", t.small, t.muted);
+                }
                 if waiting {
                     let who = ahead.map_or_else(|| "another reply".to_owned(), |a| format!("“{a}”"));
                     text(ui, format!("waiting for {who} to finish…"), t.small, t.muted);
@@ -1094,6 +1102,7 @@ impl App {
         let hint = match self.view.mode {
             Mode::Chat => "message, or / for commands",
             Mode::Code if self.plan_open() => "write to change the plan",
+            Mode::Code if self.can_steer() => "write to the model while it works",
             Mode::Code => "ask about the project, @ file, / command, ! terminal",
         };
         let mut run = self.command_keys(ui, commands.len(), focused);
@@ -1180,13 +1189,18 @@ impl App {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let empty = self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty())
+                            && self.attached.get(&self.current).is_none_or(Vec::is_empty);
+                        let steer = !terminal && !empty && self.can_steer();
                         if busy {
                             if icon_button(Icon::Stop, "stop").kind(Kind::Normal).show(ui).clicked() {
                                 self.stop();
                             }
+                            if steer {
+                                ui.add_space(4.0);
+                                send |= icon_button(Icon::Send, "send").kind(Kind::Primary).show(ui).clicked();
+                            }
                         } else {
-                            let empty = self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty())
-                                && self.attached.get(&self.current).is_none_or(Vec::is_empty);
                             let b = icon_button(Icon::Send, "send").kind(Kind::Primary).enabled(if own.is_some() { self.project().is_some() } else { self.can_send() && !empty });
                             send |= b.show(ui).clicked();
                         }
@@ -1195,7 +1209,9 @@ impl App {
                             _ if self.adding > 0 => "reading the file…",
                             _ if self.editing.is_some() => "editing: send replaces the last reply, esc cancels",
                             _ if terminal && self.project().is_none() => "choose a folder first",
+                            _ if terminal && busy => "commands can run when this is done",
                             _ if terminal => "",
+                            _ if steer => "the model reads this before its next step",
                             (false, _) => "start the server to send",
                             _ if self.view.mode == Mode::Code && self.project().is_none() => "choose a folder first",
                             (_, true) => "another reply is being written, this one will wait",

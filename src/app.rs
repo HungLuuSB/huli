@@ -120,6 +120,8 @@ struct Active {
     helper: Option<Helper>,
     /// Tasks for the helpers after it. The server answers one request at a time.
     tasks: VecDeque<Question>,
+    /// What the user wrote meanwhile, and the model has not got yet.
+    steers: VecDeque<Message>,
 }
 
 /// A second agent, which works on one task of the first one.
@@ -702,6 +704,9 @@ impl App {
         if self.own_command().is_some() {
             return self.run_command();
         }
+        if self.can_steer() {
+            return self.steer();
+        }
         let text = self.drafts.get(&self.current).map(|d| d.trim().to_owned()).unwrap_or_default();
         let attached = self.attached.get(&self.current).cloned().unwrap_or_default();
         if text.is_empty() && attached.is_empty() || !self.can_send() {
@@ -754,6 +759,51 @@ impl App {
         }
         self.touch(&id);
         self.ask(id, if planning { Part::Planning } else { Part::None });
+    }
+
+    /// Whether the agent of the open session works and can get another message.
+    fn can_steer(&self) -> bool {
+        let working = |a: &Active| matches!(a.work, Work::Agent(_)) && !a.stopping && a.summary.is_none();
+        self.adding == 0 && self.active.as_ref().is_some_and(|a| Some(&a.chat) == self.current.as_ref() && working(a))
+    }
+
+    /// Gives the draft to the agent while it works.
+    fn steer(&mut self) {
+        let text = self.drafts.get(&self.current).map(|d| d.trim().to_owned()).unwrap_or_default();
+        let files = self.attached.get(&self.current).cloned().unwrap_or_default();
+        if text.is_empty() && files.is_empty() {
+            return;
+        }
+        let first = text.split_whitespace().next().unwrap_or_default();
+        self.problem = match first {
+            "/plan" | "/compact" => Some(format!("{first} has to wait until the model is done")),
+            _ if files.iter().any(|f| f.kind == files::Kind::Video) => Some("videos work only in chats".into()),
+            _ => None,
+        };
+        if self.problem.is_some() {
+            return;
+        }
+        self.drafts.remove(&self.current);
+        self.attached.remove(&self.current);
+        let mut message = Message::new(Role::User, text);
+        message.prompt = self.skill_call(&message.text).unwrap_or_default();
+        message.files = files;
+        let Some(a) = &mut self.active else { return };
+        let Work::Agent(agent) = &a.work else { return };
+        let sent = if message.prompt.is_empty() { &message.text } else { &message.prompt };
+        agent.steer(sent.clone(), message.files.clone());
+        a.steers.push_back(message);
+        self.view.follow = true;
+        self.view.focus_input = true;
+    }
+
+    /// Puts messages that the model did not get back into the message box, before what is there.
+    fn give_back(&mut self, id: &str, messages: VecDeque<Message>) {
+        for m in messages.into_iter().rev() {
+            let draft = self.drafts.entry(Some(id.to_owned())).or_default();
+            *draft = if draft.is_empty() { m.text } else { format!("{}\n{draft}", m.text) };
+            self.attached.entry(Some(id.to_owned())).or_default().extend(m.files);
+        }
     }
 
     /// Puts the last question back into the message box. Nothing changes until it is sent.
@@ -943,6 +993,7 @@ impl App {
                 web: Vec::new(),
                 helper: None,
                 tasks: VecDeque::new(),
+                steers: VecDeque::new(),
             });
             if full && self.is_compacting(&w.chat) {
                 self.waiting.push_front(w);
@@ -981,6 +1032,7 @@ impl App {
             web: Vec::new(),
             helper: None,
             tasks: VecDeque::new(),
+            steers: VecDeque::new(),
         });
     }
 
@@ -1139,6 +1191,14 @@ impl App {
                 a.questions.push_back(*q);
                 self.decide();
             }
+            (U::Steered, _) => {
+                if let Some(m) = a.steers.pop_front() {
+                    chat.messages.push(m);
+                    chat.messages.push(Message::new(Role::Assistant, String::new()));
+                    a.sent = Instant::now();
+                    self.disk.save(chat);
+                }
+            }
             (U::Compacting, _) => a.summary = Some(Summary { text: String::new(), from: 0 }),
             (U::Compacted(result), last) => {
                 a.summary = None;
@@ -1160,7 +1220,8 @@ impl App {
 
     /// The agent has ended.
     fn settled(&mut self, problem: Option<String>) {
-        let Some(a) = self.active.take() else { return };
+        let Some(mut a) = self.active.take() else { return };
+        let steers = std::mem::take(&mut a.steers);
         let Some(chat) = self.chat_mut(&a.chat) else { return self.next() };
         let mut lost = None;
         if let Some(m) = chat.messages.last_mut().filter(|m| m.role == Role::Assistant) {
@@ -1180,8 +1241,25 @@ impl App {
         if lost.is_some() {
             self.problem = lost;
         }
-        if !self.go_on(&a) {
-            self.tell(&a);
+        let well = self.chat_mut(&a.chat).and_then(|c| c.messages.last()).is_some_and(|m| m.error.is_none() && !m.stopped);
+        if well && a.part == Part::None && !steers.is_empty() {
+            // The model was done before it could read this, so it is the next question.
+            let all = steers.into_iter().reduce(|mut all, m| {
+                all.text = format!("{}\n\n{}", all.text, m.text);
+                all.prompt.clear();
+                all.files.extend(m.files);
+                all
+            });
+            if let Some(chat) = self.chat_mut(&a.chat) {
+                chat.messages.extend(all);
+            }
+            self.touch(&a.chat);
+            self.waiting.push_front(Waiting { chat: a.chat.clone(), compact: None, part: Part::None });
+        } else {
+            self.give_back(&a.chat, steers);
+            if !self.go_on(&a) {
+                self.tell(&a);
+            }
         }
         self.next();
     }
@@ -1586,6 +1664,8 @@ impl App {
             a.web.clear();
             a.tasks.clear();
             a.helper = None;
+            let steers = std::mem::take(&mut a.steers);
+            self.give_back(&id, steers);
             return;
         }
         if self.is_compacting(&id) {
@@ -1646,6 +1726,9 @@ impl App {
         let mut files = self.attached.remove(&draft).unwrap_or_default();
         if let Some(i) = self.chats.iter().position(|c| c.id == id) {
             files.extend(self.chats.remove(i).messages.into_iter().flat_map(|m| m.files));
+        }
+        if let Some(a) = self.active.as_mut().filter(|a| a.chat == id) {
+            files.extend(a.steers.drain(..).flat_map(|m| m.files));
         }
         self.disk.delete(id);
         self.disk.remove(&files);

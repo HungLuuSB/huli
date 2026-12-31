@@ -217,6 +217,12 @@ or "let a helper review my changes". A helper starts without the conversation, o
 a short answer, so the context stays small. It knows the changes that are not committed when it reviews.
 Helpers work one after the other, because the server answers one request at a time: they save context, not time.
 
+You can write to the model while it works, such as "no, use the other file". It reads that before its next step. If you
+stop it first, your text goes back into the message box.
+
+Python packages stay in the project: the commands of the model use its `.venv` or `venv`. If there is none, the model
+is told to make a `.venv` when you ask for one or when it needs packages.
+
 Stop ends the model's work, its helper, and every command it started.
 
 Huli warns when the folder has no git repository, or changes that are not committed. The output

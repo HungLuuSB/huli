@@ -89,6 +89,15 @@ function huli(pi: ExtensionAPI, name: string, description: string, parameters: R
   });
 }
 
+/** Commands use the Python environment of the project, also one that was made a moment ago. */
+function activate() {
+  const env = [".venv", "venv"].map((name) => join(project, name)).find((e) => existsSync(join(e, "bin/python")));
+  if (!env || process.env.VIRTUAL_ENV === env) return;
+  process.env.VIRTUAL_ENV = env;
+  process.env.PATH = `${join(env, "bin")}:${process.env.PATH ?? ""}`;
+  delete process.env.PYTHONHOME;
+}
+
 const block = (reason: string) => ({ block: true, reason });
 
 /** A step is one use of a tool. After this many equal results, or uses in total, it is not done again. */
@@ -128,7 +137,14 @@ export default function (pi: ExtensionAPI) {
     url: Type.String({ description: "the full address, usually from a search" }),
     offset: Type.Optional(Type.Integer({ description: "the character to go on from, for a long page" })),
   }));
+  pi.on("message_start", async (event) => {
+    // The user may want something done again.
+    if (event.message.role !== "user") return;
+    steps.clear();
+    refused = 0;
+  });
   pi.on("tool_call", async (event, ctx) => {
+    if (event.toolName === "bash") activate();
     // Before anything changes the input.
     const step = JSON.stringify([event.toolName, event.input]);
     const old = steps.get(step);

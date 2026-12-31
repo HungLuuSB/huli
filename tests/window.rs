@@ -162,6 +162,19 @@ while read -r line; do
   case "$line" in
     *'"type":"abort"'*) say '{"type":"message_end","message":{"role":"assistant","stopReason":"aborted","usage":{}}}'
       say '{"type":"agent_settled","aborted":true}' ;;
+    *'"type":"clear_queue"'*) ;;
+    *'"type":"steer"'*)
+      printf '%s\n' "$line" >> "$0.log"
+      case "$line" in *'too late'*)
+        say '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{}}}'
+        say '{"type":"agent_settled","aborted":false}'
+        continue ;; esac
+      say '{"type":"tool_execution_end","toolCallId":"t1","toolName":"read","result":{"content":[{"type":"text","text":"fn den() {}"}]},"isError":false}'
+      say '{"type":"message_start","message":{"role":"user"}}'
+      say '{"type":"message_start","message":{"role":"assistant"}}'
+      say '{"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"the other den then"}}'
+      say '{"type":"message_end","message":{"role":"assistant","stopReason":"stop","usage":{"output":7,"totalTokens":1500}}}'
+      say '{"type":"agent_settled","aborted":false}' ;;
     *'"type":"compact"'*) say '{"type":"compaction_start","reason":"manual"}'
       say '{"type":"compaction_end","reason":"manual","result":{"summary":"all about foxes","estimatedTokensAfter":321}}'
       say '{"type":"response","command":"compact","success":true}' ;;
@@ -174,6 +187,7 @@ while read -r line; do
         *'Only make a plan'*) answer='I read it.\n\n1. **dig** a den\n2. fly to the moon\n3. line it' ;;
         *'Do step 2 now'*moon*) answer='stuck: foxes cannot fly' ;;
       esac
+      say '{"type":"message_start","message":{"role":"user"}}'
       say '{"type":"message_start","message":{"role":"assistant"}}'
       say '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"where is it"}}'
       say '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","usage":{"output":5,"totalTokens":100}}}'
@@ -1228,6 +1242,96 @@ fn a_repeated_step_is_refused_and_then_the_agent_is_stopped() {
     // The next question starts fresh.
     w.say("hello fox");
     w.see("echo: hello fox");
+}
+
+#[test]
+fn the_user_can_write_while_the_agent_works() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("steer", port, None);
+    let log = |w: &Window| std::fs::read_to_string(w.dir.join("pi.log")).unwrap_or_default();
+    let texts = |w: &Window| -> Vec<String> { session(w).iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect() };
+    w.say("a slow search");
+    w.see("read src/den.rs");
+    // Some things have to wait.
+    w.write("/plan more");
+    w.h.key_press(Key::Enter);
+    w.see("/plan has to wait until the model is done");
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.write("no, the other one");
+    w.see("the model reads this before its next step");
+    w.click("send");
+    w.see("the other den then");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    let (dir, all) = (w.dir.clone(), ["a slow search", "", "no, the other one", "the other den then"]);
+    w.until("the session on the disk", |_| Window::saved_in(&dir)[0]["messages"].as_array().is_some_and(|m| m.len() == 4));
+    assert_eq!(texts(&w), all);
+    assert!(log(&w).contains(r#""message":"no, the other one","type":"steer""#), "{}", log(&w));
+
+    // Too late for the running question, so it is the next one.
+    w.say("a slow walk");
+    w.see("read src/den.rs");
+    w.write("this is too late");
+    w.h.key_press(Key::Enter);
+    let file = dir.join("pi.log");
+    w.until("the question", |_| std::fs::read_to_string(&file).unwrap().contains(r#""message":"this is too late","type":"prompt""#));
+    w.see("it is in the den");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+}
+
+#[test]
+#[ignore = "needs the pi coding agent and bubblewrap"]
+fn the_real_agent_gets_messages_while_it_works_and_uses_the_venv() {
+    let (port, seen) = fake_server();
+    let w = Window::project("real-steer", port, Some("pi"));
+    let dir = w.dir.clone();
+    drop(w);
+    let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Full, ..Default::default() };
+    let mut w = Window::with_config(dir, config);
+    w.patience = Duration::from_secs(20);
+    w.say(&format!("use bash {}", json!({"command": "echo on; sleep 2"})));
+    w.see("bash echo on");
+    w.write("look here instead");
+    w.h.key_press(Key::Enter);
+    w.see("waiting: the model reads this before its next step");
+    w.see("echo: look here instead");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    assert!(!w.shows("waiting: "));
+    let last = seen.chats.lock().unwrap().last().unwrap()["messages"].as_array().unwrap().clone();
+    let roles: Vec<_> = last.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["system", "user", "assistant", "tool", "user"]);
+    assert!(last[0]["content"].to_string().contains("python -m venv .venv"));
+
+    // Stop before that gives the text back.
+    w.say(&format!("use bash {}", json!({"command": "echo again; sleep 20"})));
+    w.see("bash echo again");
+    w.write("keep this");
+    w.h.key_press(Key::Enter);
+    w.see("waiting: ");
+    w.click("stop");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    assert_eq!(draft(&w), "keep this");
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+
+    // An environment made by one command is used by the next one.
+    let make = "mkdir -p .venv/bin; printf '#!/bin/sh\\necho the fox python' > .venv/bin/python; chmod +x .venv/bin/python";
+    let turns = [make, "python; echo $VIRTUAL_ENV"].map(|c| format!("bash {}", json!({"command": c})));
+    w.say(&format!("turns 2\n{}", turns.join("\n")));
+    w.see("echo: the fox python");
+    w.see("real-steer/den/.venv");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    w.say("hello");
+    w.see("echo: hello");
+    let last = seen.chats.lock().unwrap().last().unwrap()["messages"][0]["content"].to_string();
+    assert!(last.contains("The Python environment in .venv is active"), "{last}");
+    // Also in the sandbox.
+    let dir = w.dir.clone();
+    drop(w);
+    let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Auto, ..Default::default() };
+    let mut w = Window::with_config(dir, config);
+    w.patience = Duration::from_secs(20);
+    w.say(&format!("use bash {}", json!({"command": "python; touch /usr/no 2>&1"})));
+    w.see("the fox python");
+    w.see("Read-only file system");
 }
 
 /// Programs that got this folder as an argument.
