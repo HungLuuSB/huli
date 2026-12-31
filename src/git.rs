@@ -70,6 +70,11 @@ fn changed(status: &str, top: &str) -> Vec<Change> {
     all
 }
 
+/// A file as it is in the last commit.
+pub fn before(folder: &Path, path: &str) -> Option<String> {
+    String::from_utf8(git(folder, &["cat-file", "blob", &format!("HEAD:./{path}")])?).ok()
+}
+
 /// Characters of changes that are worth reading at once.
 const LONGEST: usize = 30_000;
 

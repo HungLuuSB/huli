@@ -15,7 +15,7 @@ use crate::store::{
     self, Access, Chat, Chats, Config, Corners, Files, Input, Message, Messages, Panels, Preset, Role, SERVER, Sampling, Status, Thinking, Tool, Width,
 };
 use crate::theme::{self, bold, regular, t};
-use crate::tree::{self, Page as FilePage};
+use crate::tree;
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
 use crate::web;
 use chrono::{Local, TimeZone};
@@ -55,6 +55,30 @@ pub struct Completion {
     pub draft: String,
 }
 
+/// A file of the project that is open.
+pub enum Shown {
+    Text(tree::Page),
+    Picture {
+        texture: egui::TextureHandle,
+        size: (u32, u32),
+        /// Whether something behind it shows through.
+        clear: bool,
+        bytes: u64,
+    },
+}
+
+/// Looking for words in the open file.
+#[derive(Default)]
+pub struct Find {
+    words: String,
+    /// Line and place of each. Nothing before it was looked for.
+    pub found: Option<Vec<(usize, std::ops::Range<usize>)>>,
+    /// The marked one.
+    at: usize,
+    /// The box for the words has to get the cursor.
+    begin: bool,
+}
+
 pub struct ViewState {
     pub mode: Mode,
     search: String,
@@ -69,11 +93,20 @@ pub struct ViewState {
     pub dismissed: Option<String>,
     pub cursor_to_end: bool,
     pub completion: Option<Completion>,
+    /// Whether an open picture has its real size.
+    pub full: bool,
+    pub find: Option<Find>,
+    /// Whether the open file shows only what has changed in it.
+    pub compared: bool,
+    /// The lines of the open file that are in sight.
+    in_sight: std::ops::Range<usize>,
+    /// Something was typed that is not saved yet.
+    pub typed: bool,
     /// The lines of the files, until something in them changes, and the folders that are open.
     pub tree: Option<Vec<tree::Row>>,
     folders_open: HashSet<String>,
     /// The file that is shown instead of the conversation. Nothing before it was read.
-    pub page_of: Option<(String, Option<Result<FilePage, String>>)>,
+    pub page_of: Option<(String, Option<Result<Shown, String>>)>,
     /// An earlier command in the message box: its place from the end, what was typed before, and
     /// the text it belongs to.
     pub recalled: Option<(usize, String, String)>,
@@ -126,6 +159,11 @@ impl Default for ViewState {
             tree: None,
             folders_open: HashSet::new(),
             page_of: None,
+            full: false,
+            find: None,
+            compared: false,
+            in_sight: 0..0,
+            typed: false,
             recalled: None,
             focus_input: true,
             follow: false,
@@ -241,6 +279,10 @@ impl App {
         if focused != self.focused || self.compared.elapsed() >= Duration::from_secs(2) {
             self.keep_unsent();
         }
+        if self.view.typed {
+            // Nothing else may draw the window until then.
+            ui.ctx().request_repaint_after(Duration::from_secs(2));
+        }
         self.set_polling(focused);
         let zoom = self.config.layout.size.clamp(50, 300) as f32 / 100.0;
         if ui.ctx().zoom_factor() != zoom {
@@ -250,11 +292,12 @@ impl App {
             let texture = ui.ctx().load_texture(&copy, image, egui::TextureOptions::LINEAR);
             self.view.thumbs.insert(copy, Some(texture));
         }
-        let (new, side, files, escape) = ui.input_mut(|i| {
+        let (new, side, files, find, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::CTRL, Key::N),
                 i.consume_key(Modifiers::CTRL, Key::B),
                 i.consume_key(Modifiers::CTRL, Key::E),
+                i.consume_key(Modifiers::CTRL, Key::F),
                 i.key_pressed(Key::Escape),
             )
         });
@@ -267,10 +310,14 @@ impl App {
         if files && self.view.mode == Mode::Code {
             self.toggle_files();
         }
+        if find && self.view.settings.is_none() && matches!(self.view.page_of, Some((_, Some(Ok(Shown::Text(_)))))) {
+            self.view.find.get_or_insert_default().begin = true;
+            self.view.compared = false;
+        }
         if escape && !self.commands().is_empty() && self.view.settings.is_none() {
             self.view.dismissed = self.drafts.get(&self.current).cloned();
             self.view.focus_input = true;
-        } else if escape && self.view.settings.is_none() && self.view.completion.take().is_some() {
+        } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some()) {
             self.view.focus_input = true;
         } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && self.view.page_of.take().is_none() && !self.cancel_edit() {
             self.stop();
@@ -639,43 +686,93 @@ impl App {
     fn page(&mut self, ui: &mut Ui) {
         let t = t();
         let Some((path, page)) = &self.view.page_of else { return };
-        let (mut close, mut mention) = (false, false);
+        let (mut close, mut mention, mut full) = (false, false, self.view.full);
+        let mut find = self.view.find.take();
+        let mut compared = self.view.compared;
+        // How many further the mark moves, and whether it has to be in sight again.
+        let mut step = None;
+        let sight = self.view.in_sight.clone();
+        let mut in_sight = 0..0;
         let around = Frame::new().inner_margin(Margin { left: 20, right: 20, top: 4, bottom: 4 });
         around.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::right_to_left(Align::Center), |ui| {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), |ui| {
                 close = icon_button(Icon::Close, "close file").show(ui).clicked();
                 mention = button("mention").icon(Icon::Plus).kind(Kind::Quiet).show(ui).on_hover_text("name this file in your message").clicked();
-                if let Some(Ok(p)) = page {
-                    markdown::copy_button(ui, &p.text);
-                }
-                let lines = match page {
-                    Some(Ok(p)) if p.lines.len() != 1 => format!("{} lines", p.lines.len()),
-                    Some(Ok(_)) => "1 line".into(),
+                let facts = match page {
+                    Some(Ok(Shown::Text(p))) => {
+                        markdown::copy_button(ui, &p.text);
+                        match &mut find {
+                            Some(f) => step = find_box(ui, f, p, sight.start),
+                            None if button("find").kind(Kind::Quiet).show(ui).on_hover_text("ctrl+f").clicked() => {
+                                find = Some(Find { begin: true, ..Default::default() });
+                                compared = false;
+                            }
+                            None => {}
+                        }
+                        let changed = |sign| p.changes.iter().filter(|l| l.0 == sign).count();
+                        if !p.changes.is_empty() {
+                            let label = format!("changes +{} -{}", changed('+'), changed('-'));
+                            let b = button(&label).kind(if compared { Kind::On } else { Kind::Quiet });
+                            if b.show(ui).on_hover_text("what is different from the last commit").clicked() {
+                                compared = !compared;
+                                find = None;
+                            }
+                        }
+                        if p.lines.len() == 1 { "1 line".into() } else { format!("{} lines", p.lines.len()) }
+                    }
+                    Some(Ok(Shown::Picture { size: (w, h), bytes, .. })) => format!("{w} × {h} · {}", weight(*bytes)),
                     _ => String::new(),
                 };
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    let galley = elided(ui, path, regular(t.text), t.ink, ui.available_width() - 100.0);
+                    let width = facts.chars().count() as f32 * t.small * 0.62 + 16.0;
+                    let galley = elided(ui, path, regular(t.text), t.ink, ui.available_width() - width);
                     ui.add(Label::new(galley).selectable(false));
-                    ui.add(Label::new(RichText::new(lines).size(t.small).color(t.muted)).selectable(false));
+                    ui.add(Label::new(RichText::new(facts).size(t.small).color(t.muted)).selectable(false).truncate());
                 });
             });
             let p = match page {
-                Some(Ok(p)) => p,
+                Some(Ok(Shown::Text(p))) => p,
+                Some(Ok(Shown::Picture { texture, size, clear, .. })) => {
+                    picture(ui, path, texture, *size, *clear, &mut full);
+                    return;
+                }
                 Some(Err(e)) => {
                     text(ui, e, t.text, t.muted);
                     return;
                 }
                 None => return,
             };
+            if compared && !p.changes.is_empty() {
+                let height = ui.available_height() - 2.0;
+                ui.scope(|ui| {
+                    show_scroll_bars(ui);
+                    markdown::diff_box(ui, &p.changes, height);
+                });
+                return;
+            }
+            let found = find.as_ref().and_then(|f| f.found.as_deref()).unwrap_or_default();
+            let marked = find.as_ref().map_or(0, |f| f.at);
             panel(t.surface, t.line, Margin::same(1)).show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                show_scroll_bars(ui);
                 let (height, letter) = ((t.text * t.line_height).round(), t.text * 0.6);
                 let digits = p.lines.len().to_string().len();
                 let width = (digits + 3 + p.width) as f32 * letter + 24.0;
-                ScrollArea::both().id_salt(("page", path)).auto_shrink(false).show_rows(ui, height, p.lines.len(), |ui, range| {
+                let mut area = ScrollArea::both().id_salt(("page", path)).auto_shrink(false);
+                if let Some((line, place)) = found.get(marked).filter(|_| step.is_some()) {
+                    let room = ui.available_size();
+                    if !(sight.start..sight.end.saturating_sub(2)).contains(line) {
+                        area = area.vertical_scroll_offset((*line as f32 * height - room.y / 2.0).max(0.0));
+                    }
+                    let start = p.text[..place.start].rfind('\n').map_or(0, |i| i + 1);
+                    let x = (digits + 2 + p.text[start..place.end].chars().count()) as f32 * letter + 12.0;
+                    area = area.horizontal_scroll_offset(if x > room.x - 40.0 { x - room.x / 2.0 } else { 0.0 });
+                }
+                area.show_rows(ui, height, p.lines.len(), |ui, range| {
+                    in_sight = range.clone();
                     ui.set_min_width(width);
                     for i in range {
                         ui.horizontal(|ui| {
@@ -683,18 +780,21 @@ impl App {
                             ui.add_space(12.0);
                             let number = RichText::new(format!("{:>digits$}  ", i + 1)).font(regular(t.text)).color(t.muted);
                             ui.add(Label::new(number).selectable(false));
-                            let mut job = egui::text::LayoutJob::default();
-                            for (range, token) in &p.lines[i] {
-                                let look = egui::TextFormat::simple(regular(t.text), markdown::color(*token));
-                                job.append(&p.text[range.clone()], 0.0, look);
-                            }
-                            ui.add(Label::new(job).extend());
+                            let first = found.partition_point(|(line, _)| *line < i);
+                            let here = found[first..].iter().take_while(|(line, _)| *line == i).enumerate();
+                            let here: Vec<_> = here.map(|(n, (_, r))| (r.clone(), first + n == marked)).collect();
+                            ui.add(Label::new(line_job(p, i, &here)).extend());
                         });
                     }
                 });
             });
         });
+        self.view.find = find;
+        self.view.compared = compared;
+        self.view.in_sight = in_sight;
+        self.view.full = full;
         if mention {
+            let Some((path, _)) = &self.view.page_of else { return };
             let path = path.clone();
             self.mention(&path);
         }
@@ -1411,6 +1511,7 @@ impl App {
                             .show(ui)
                             .response
                             .response;
+                        self.view.typed |= r.changed();
                         if std::mem::take(&mut self.view.focus_input) {
                             r.request_focus();
                         }
@@ -3028,6 +3129,139 @@ fn progress_line(ui: &mut Ui, p: &Progress) {
     }
     // The clock goes on also when nothing else changes.
     ui.ctx().request_repaint_after(Duration::from_secs(1));
+}
+
+/// Always there, and wide enough to drag.
+fn show_scroll_bars(ui: &mut Ui) {
+    let t = t();
+    let scroll = &mut ui.spacing_mut().scroll;
+    *scroll = egui::style::ScrollStyle { bar_width: 10.0, bar_inner_margin: 0.0, handle_min_length: 28.0, ..egui::style::ScrollStyle::solid() };
+    scroll.fade.strength = 0.0;
+    let v = ui.visuals_mut();
+    v.extreme_bg_color = t.raised;
+    v.widgets.inactive.bg_fill = t.muted.gamma_multiply(0.45);
+    v.widgets.hovered.bg_fill = t.muted;
+    v.widgets.active.bg_fill = t.accent;
+}
+
+/// A line of a file in its colors. The words that were found have another background.
+fn line_job(p: &tree::Page, line: usize, found: &[(std::ops::Range<usize>, bool)]) -> egui::text::LayoutJob {
+    let t = t();
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |range: std::ops::Range<usize>, color, background| {
+        if !range.is_empty() {
+            let look = egui::TextFormat { background, ..egui::TextFormat::simple(regular(t.text), color) };
+            job.append(&p.text[range], 0.0, look);
+        }
+    };
+    for (range, token) in &p.lines[line] {
+        let (mut from, color) = (range.start, markdown::color(*token));
+        for (f, marked) in found.iter().filter(|(f, _)| f.start < range.end && f.end > range.start) {
+            let (start, end) = (f.start.max(range.start), f.end.min(range.end));
+            add(from..start, color, Color32::TRANSPARENT);
+            match marked {
+                true => add(start..end, t.accent_ink, t.accent),
+                false => add(start..end, color, t.accent.gamma_multiply(0.35)),
+            }
+            from = end;
+        }
+        add(from..range.end, color, Color32::TRANSPARENT);
+    }
+    job
+}
+
+/// The box to find words in a file, drawn from the right. Returns something when the mark has moved.
+fn find_box(ui: &mut Ui, f: &mut Find, p: &tree::Page, top: usize) -> Option<()> {
+    let t = t();
+    let next = icon_button(Icon::Down, "next").show(ui).clicked();
+    let count = f.found.as_ref().map_or(0, Vec::len);
+    let label = match count {
+        _ if f.words.is_empty() => String::new(),
+        0 => "not found".into(),
+        n => format!("{} of {n}", f.at + 1),
+    };
+    ui.add(Label::new(RichText::new(label).size(t.small).color(t.muted)).selectable(false));
+    let r = input(ui, &mut f.words, "find in this file", 200.0);
+    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let back = enter && ui.input(|i| i.modifiers.shift);
+    if std::mem::take(&mut f.begin) || enter || next {
+        r.request_focus();
+    }
+    if r.changed() || f.found.is_none() {
+        let found = p.find(&f.words);
+        // The first one from here on, or the same one when only the file has changed.
+        f.at = match r.changed() {
+            true => found.iter().position(|(line, _)| *line >= top).unwrap_or(0),
+            false => f.at.min(found.len().saturating_sub(1)),
+        };
+        f.found = Some(found);
+        return r.changed().then_some(());
+    }
+    if count == 0 || !(enter || next) {
+        return None;
+    }
+    f.at = (f.at + if back { count - 1 } else { 1 }) % count;
+    Some(())
+}
+
+fn weight(bytes: u64) -> String {
+    match bytes {
+        0..1024 => format!("{bytes} bytes"),
+        1024..1_048_576 => format!("{} KB", bytes.div_ceil(1024)),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
+/// A picture that fits into the window. A click on a larger one shows it in its real size, or not any more.
+fn picture(ui: &mut Ui, path: &str, texture: &egui::TextureHandle, (w, h): (u32, u32), clear: bool, full: &mut bool) {
+    let t = t();
+    panel(t.surface, t.line, Margin::same(1)).show(ui, |ui| {
+        let room = ui.available_size();
+        ui.set_min_size(room);
+        // One pixel of it on one pixel of the screen.
+        let real = vec2(w as f32, h as f32) / ui.ctx().pixels_per_point();
+        let share = ((room.x - 24.0) / real.x).min((room.y - 24.0) / real.y);
+        let larger = share < 1.0;
+        show_scroll_bars(ui);
+        let size = if larger && !*full { real * share.max(0.01) } else { real };
+        ScrollArea::both().id_salt(("picture", path)).auto_shrink(false).show(ui, |ui| {
+            let (place, _) = ui.allocate_exact_size(size.max(room - vec2(1.0, 1.0)), Sense::hover());
+            let r = Rect::from_center_size(place.center(), size);
+            let response = ui.interact(r, ui.scope_id().with("picture"), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, path));
+            let seen = r.intersect(ui.clip_rect());
+            if clear && seen.is_positive() {
+                checks(ui, r, seen);
+            }
+            ui.painter().image(texture.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            if larger {
+                let (cursor, about) = match *full {
+                    true => (CursorIcon::ZoomOut, "click to see all of it"),
+                    false => (CursorIcon::ZoomIn, "click for its real size"),
+                };
+                if response.on_hover_cursor(cursor).on_hover_text(about).clicked() {
+                    *full = !*full;
+                }
+            }
+        });
+    });
+}
+
+/// Gray squares behind a picture, so that dark and light parts of it both show.
+fn checks(ui: &Ui, all: Rect, seen: Rect) {
+    const SIDE: f32 = 10.0;
+    ui.painter().rect_filled(seen, 0.0, Color32::from_gray(150));
+    let mut mesh = egui::Mesh::default();
+    let count = |from: f32, to: f32| (((from) / SIDE).floor() as i32, (to / SIDE).ceil() as i32);
+    let (top, bottom) = count(seen.top() - all.top(), seen.bottom() - all.top());
+    let (left, right) = count(seen.left() - all.left(), seen.right() - all.left());
+    for y in top..bottom {
+        for x in (left..right).filter(|x| (x + y) % 2 == 0) {
+            let at = all.min + vec2(x as f32, y as f32) * SIDE;
+            mesh.add_colored_rect(Rect::from_min_size(at, vec2(SIDE, SIDE)).intersect(seen), Color32::from_gray(110));
+        }
+    }
+    ui.painter().add(mesh);
 }
 
 /// Whether the model gets the result of the user's own command.

@@ -944,6 +944,21 @@ fn git_and_the_context_are_watched() {
     w.say("where is the den?");
     w.see("it is in the den");
     w.see("context 3%");
+    // What has changed in a file, and that it is the same again.
+    w.click("src");
+    w.click("src/den.rs");
+    w.see("2 lines");
+    assert!(!w.shows("changes +"));
+    std::fs::write(den.join("src/den.rs"), "fn den() {}\nfn tail() {}\nfn nose() {}\n").unwrap();
+    w.click("close file");
+    w.click("src/den.rs");
+    w.click("changes +2 -1");
+    w.see("- fn paw() {}");
+    w.click("changes +2 -1");
+    w.h.run_steps(3);
+    assert!(!w.shows("- fn paw() {}") && w.shows("fn nose() {}"));
+    w.click("close file");
+    git(&["checkout", "-q", "."]);
     w.until("the clean state", |h| h.query_all_by_label_contains("not committed").next().is_none());
     std::fs::write(den.join("new.txt"), "x").unwrap();
     w.say("and now?");
@@ -1190,7 +1205,47 @@ fn the_files_of_the_project_can_be_read() {
     w.h.run_steps(3);
     assert!(!w.shows("fn tail() {}"));
     w.click("paw.bin");
-    w.see("This is not a text file.");
+    w.see("This is not a text file or a picture.");
+    // A picture that is larger than the window, and its real size.
+    let png = image::RgbaImage::from_pixel(3000, 300, image::Rgba([200, 30, 30, 120]));
+    png.save(den.join("wide.png")).unwrap();
+    std::fs::write(den.join("cars.txt"), "BMW and others").unwrap();
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.click("wide.png");
+    w.see("3000 × 300 · ");
+    let wide = |w: &Window| w.h.get_by_role_and_label(egui::accesskit::Role::Image, "wide.png").rect().width();
+    assert!(wide(&w) < 1000.0, "{}", wide(&w));
+    w.h.get_by_role_and_label(egui::accesskit::Role::Image, "wide.png").click();
+    w.h.run_steps(3);
+    assert!(wide(&w) >= 2999.0, "{}", wide(&w));
+    w.click("cars.txt");
+    w.see("BMW and others");
+    // Words in it, from the first one in sight, and around.
+    std::fs::write(den.join("long.txt"), (1..=400).map(|i| format!("{}\n", if i % 150 == 0 { "a Fox" } else { "grass" })).collect::<String>()).unwrap();
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.click("long.txt");
+    w.see("400 lines");
+    assert!(!w.shows("a Fox"));
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::F);
+    w.h.run_steps(3);
+    w.write("fox");
+    w.see("1 of 2");
+    w.see("a Fox");
+    w.see("150");
+    w.h.key_press(Key::Enter);
+    w.see("2 of 2");
+    w.see("300");
+    w.click("next");
+    w.see("1 of 2");
+    w.write("es");
+    w.see("not found");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(!w.shows("not found") && w.shows("400 lines"), "only the search ends");
+    w.click("look at @src/den.rs");
+    w.click("paw.bin");
     w.click("close file");
     w.see("it is in the den");
     // A click closes the folder, and the key all of it.
@@ -1370,6 +1425,8 @@ fn a_repeated_step_is_refused_and_then_the_agent_is_stopped() {
         w.say(&text);
         w.see(end);
         w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+        let dir = w.dir.clone();
+        w.until("the end on the disk", |_| Window::saved_in(&dir).iter().any(|c| c.to_string().contains(end)));
         let uses: usize = session(&w).iter().map(|m| m["tools"].as_array().map_or(0, Vec::len)).sum();
         uses
     };

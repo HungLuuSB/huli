@@ -1,5 +1,7 @@
 //! The files of a project as a tree, and one of them to read.
 
+use crate::diff;
+use crate::files::{self, LARGEST_FILE, Look};
 use crate::highlight::{self, Token};
 use crate::markdown::visible;
 use std::collections::HashSet;
@@ -52,8 +54,14 @@ fn add(files: &[String], start: usize, depth: usize, open: &HashSet<String>, row
     rows.extend(here.into_iter().map(|f| Row { path: f.clone(), depth, folder: false, open: false }));
 }
 
-/// A larger file is not shown.
+/// A larger text is not shown.
 const LARGEST: u64 = 2 << 20;
+
+/// What a file holds.
+pub enum Content {
+    Text(Page),
+    Picture(Look, u64),
+}
 
 /// The text of a file, split into lines and colored parts.
 #[derive(Debug, Default)]
@@ -62,21 +70,76 @@ pub struct Page {
     pub lines: Vec<Vec<(Range<usize>, Token)>>,
     /// Characters of the longest line.
     pub width: usize,
+    /// What is different from the last commit.
+    pub changes: Vec<diff::Line>,
 }
 
-pub fn read(file: &Path) -> Result<Page, String> {
-    let info = std::fs::metadata(file).map_err(|e| format!("This file cannot be read: {e}"))?;
-    if !info.is_file() || info.len() > LARGEST {
-        return Err(format!("This file is larger than {} MB, too large to show here.", LARGEST >> 20));
+/// Reads a file, and a picture at most this wide and high.
+pub fn read(file: &Path, side: u32) -> Result<Content, String> {
+    let bad = |e: std::io::Error| format!("This file cannot be read: {e}");
+    let info = std::fs::metadata(file).map_err(bad)?;
+    let too_large = |most: u64| format!("This file is larger than {} MB, too large to show here.", most >> 20);
+    if !info.is_file() {
+        return Err("This is not a file.".into());
     }
-    let bytes = std::fs::read(file).map_err(|e| format!("This file cannot be read: {e}"))?;
-    let text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0')).ok_or("This is not a text file.")?;
+    if info.len() > LARGEST_FILE {
+        return Err(too_large(LARGEST_FILE));
+    }
+    let bytes = std::fs::read(file).map_err(bad)?;
+    let picture = image::guess_format(&bytes).is_ok();
+    // A text can begin like a picture.
+    if picture && let Ok(look) = files::look(&bytes, side) {
+        return Ok(Content::Picture(look, info.len()));
+    }
+    if info.len() > LARGEST {
+        return Err(too_large(LARGEST));
+    }
+    let text = String::from_utf8(bytes).ok().filter(|t| !t.contains('\0')).ok_or(match picture {
+        true => "This picture is broken, or of a kind that Huli does not know.",
+        false => "This is not a text file or a picture.",
+    })?;
     let extension = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    Ok(page(&extension, &text))
+    Ok(Content::Text(page(&extension, &text)))
+}
+
+/// More changed lines are not shown.
+const MOST: usize = 5000;
+
+impl Page {
+    /// Compares it with an earlier text.
+    pub fn compare(&mut self, before: &str) {
+        self.changes = diff::lines(&clean(before), &self.text);
+        self.changes.truncate(MOST);
+    }
+
+    /// Where these words are, in small or large letters: the line, and the place in the text.
+    pub fn find(&self, words: &str) -> Vec<(usize, Range<usize>)> {
+        let small = |c: char| c.to_lowercase().next().unwrap_or(c);
+        let words: Vec<char> = words.chars().map(small).collect();
+        let mut found = Vec::new();
+        let mut start = 0;
+        for (i, line) in self.text.split('\n').enumerate().filter(|_| !words.is_empty()) {
+            let mut after = 0;
+            for (at, _) in line.char_indices() {
+                let mut rest = line[at..].char_indices();
+                if at >= after && words.iter().all(|w| rest.next().is_some_and(|(_, c)| small(c) == *w)) {
+                    after = at + rest.next().map_or(line.len() - at, |(n, _)| n);
+                    found.push((i, start + at..start + after));
+                }
+            }
+            start += line.len() + 1;
+        }
+        found
+    }
+}
+
+/// The lines, with signs that could hide something made visible.
+fn clean(text: &str) -> String {
+    text.lines().map(visible).collect::<Vec<_>>().join("\n")
 }
 
 fn page(language: &str, text: &str) -> Page {
-    let text = text.lines().map(visible).collect::<Vec<_>>().join("\n");
+    let text = clean(text);
     let mut lines = vec![Vec::new()];
     for (range, token) in highlight::tokens(language, &text) {
         let mut from = range.start;
@@ -93,7 +156,7 @@ fn page(language: &str, text: &str) -> Page {
         }
     }
     let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-    Page { text, lines, width }
+    Page { text, lines, width, changes: Vec::new() }
 }
 
 #[cfg(test)]
@@ -122,6 +185,11 @@ mod tests {
         let line = |i: usize| p.lines[i].iter().map(|(r, _)| &p.text[r.clone()]).collect::<String>();
         assert_eq!((0..p.lines.len()).map(line).collect::<Vec<_>>(), ["fn den() {", "", "    /* two", "    lines */", "}"]);
         assert_eq!(p.width, 12);
+        let found = |what: &str| p.find(what).into_iter().map(|(i, r)| (i, &p.text[r])).collect::<Vec<_>>();
+        assert_eq!(found("DEN("), [(0, "den(")]);
+        assert_eq!(found("  "), [(2, "  "), (2, "  "), (3, "  "), (3, "  ")]);
+        assert!(found("").is_empty() && found("den()x").is_empty());
+        assert_eq!(page("", "Đường ĐƯỜNG").find("đường").len(), 2);
         assert!(page("", "a\u{202e}b").text.contains("u{202e}"), "nothing hides");
     }
 }

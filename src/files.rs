@@ -25,7 +25,7 @@ const LARGE_PICTURE: usize = 1024 * 1024;
 const LARGEST_VIDEO: u64 = 5 * 1024 * 1024;
 /// More text than this does not fit into the context.
 const LARGEST_TEXT: usize = 256 * 1024;
-const LARGEST_FILE: u64 = 64 * 1024 * 1024;
+pub const LARGEST_FILE: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -181,6 +181,28 @@ pub fn thumbnail(path: &Path, side: u32) -> Option<ColorImage> {
     let image = image::load_from_memory(&fs::read(path).ok()?).ok()?;
     let small = if image.width().max(image.height()) > side { image.thumbnail(side, side) } else { image }.to_rgba8();
     Some(ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], &small))
+}
+
+/// A picture of a project, to look at it.
+pub struct Look {
+    pub image: ColorImage,
+    /// Its real width and height. The image is smaller when that is more than fits.
+    pub size: (u32, u32),
+    /// Whether something behind it shows through.
+    pub clear: bool,
+}
+
+/// Reads a picture, at most this wide and high.
+pub fn look(bytes: &[u8], side: u32) -> image::ImageResult<Look> {
+    let mut decoder = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?.into_decoder()?;
+    let turn = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let mut image = DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(turn);
+    let size = (image.width(), image.height());
+    let image = if size.0.max(size.1) > side { image.thumbnail(side, side) } else { image }.to_rgba8();
+    let clear = image.pixels().any(|p| p[3] < 255);
+    let image = ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], &image);
+    Ok(Look { image, size, clear })
 }
 
 /// The text of a message with its text files, and its pictures and videos with their type

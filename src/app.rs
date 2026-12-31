@@ -15,7 +15,7 @@ use crate::shell::{self, Shell};
 use crate::skills::Skill;
 use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, Paths, Role, Sampling, Thinking, Tool, Unsent, expand, last_mode, list, title};
 use crate::theme;
-use crate::tree::{self, Page};
+use crate::tree;
 use crate::web;
 use eframe::egui;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -50,7 +50,7 @@ pub enum Event {
     /// What git knows about a project.
     Git(PathBuf, Git, Vec<Change>),
     /// A file of a project, to read it.
-    Page(PathBuf, String, Result<Page, String>),
+    Page(PathBuf, String, Result<view::Shown, String>),
     /// The virtual environment of a project.
     Venv(PathBuf, Option<PathBuf>),
     /// What the end of this command can become.
@@ -429,6 +429,9 @@ impl App {
                     let here = self.project() == Some(&folder);
                     if let Some((_, shown)) = self.view.page_of.as_mut().filter(|(p, _)| here && *p == path) {
                         *shown = Some(page);
+                        if let Some(f) = &mut self.view.find {
+                            f.found = None;
+                        }
                     }
                 }
                 Event::Venv(folder, venv) => self.venv = venv.map(|v| (folder, v)),
@@ -464,6 +467,7 @@ impl App {
     /// Saves what is written in the message boxes, if it has changed.
     fn keep_unsent(&mut self) {
         self.compared = Instant::now();
+        self.view.typed = false;
         let Some(saved) = &self.unsent else { return };
         let chats: HashSet<&Draft> = self.drafts.keys().chain(self.attached.keys()).collect();
         // A message that is being changed is in its chat, and not something new.
@@ -602,6 +606,9 @@ impl App {
     /// Shows a file of the project instead of the conversation.
     fn show_file(&mut self, path: String) {
         self.view.page_of = Some((path.clone(), None));
+        self.view.full = false;
+        self.view.find = None;
+        self.view.compared = false;
         self.view.settings = None;
         self.view.focus_input = true;
         self.read_page(path);
@@ -612,7 +619,19 @@ impl App {
         let Some(folder) = self.project().cloned() else { return };
         let events = self.events.clone();
         std::thread::spawn(move || {
-            let page = tree::read(&folder.join(&path));
+            let side = events.ctx.input(|i| i.max_texture_side).min(4096);
+            let page = tree::read(&folder.join(&path), side as u32).map(|c| match c {
+                tree::Content::Text(mut p) => {
+                    if let Some(before) = git::before(&folder, &path) {
+                        p.compare(&before);
+                    }
+                    view::Shown::Text(p)
+                }
+                tree::Content::Picture(look, bytes) => {
+                    let texture = events.ctx.load_texture(&path, look.image, egui::TextureOptions::LINEAR);
+                    view::Shown::Picture { texture, size: look.size, clear: look.clear, bytes }
+                }
+            });
             events.send(Event::Page(folder, path, page));
         });
     }
