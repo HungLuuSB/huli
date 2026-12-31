@@ -68,6 +68,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Replies appear as they are written, and you can stop, retry, copy, or edit your last question
 - A line above the message box shows what the model does: how much of your message it has read and about how long that
   still takes, how much of its thinking limit is used, the speed, and the time
+- A dot in the list marks a chat whose reply was ready while you were in another one
+- What you typed and did not send is still there after you close Huli
 - Markdown, tables, and code blocks with highlighting and a copy button
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
 - Web search, off until you switch it on, with [Exa](https://exa.ai) or your own [SearXNG](https://docs.searxng.org)

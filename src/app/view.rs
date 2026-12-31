@@ -29,6 +29,9 @@ use std::time::{Duration, Instant};
 /// Width of the info panel.
 const INFO: f32 = 240.0;
 
+/// How far above its end a chat shows the button to go there.
+const FAR: f32 = 160.0;
+
 /// The pages of the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Page {
@@ -222,6 +225,9 @@ impl App {
     pub fn draw(&mut self, ui: &mut Ui) {
         let t = t();
         let focused = ui.input(|i| i.focused);
+        if focused != self.focused || self.compared.elapsed() >= Duration::from_secs(2) {
+            self.keep_unsent();
+        }
         self.set_polling(focused);
         let zoom = self.config.layout.size.clamp(50, 300) as f32 / 100.0;
         if ui.ctx().zoom_factor() != zoom {
@@ -611,6 +617,9 @@ impl App {
             if on {
                 ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.ink));
             }
+            if !on && self.chats.iter().any(|c| c.unread && c.folder.is_some() == (mode == Mode::Code)) {
+                ui.painter().circle_filled(pos2(r.right() + 5.0, r.top() + 6.0), 2.5, t.accent);
+            }
             if response.clicked() {
                 self.set_mode(mode);
             }
@@ -706,8 +715,9 @@ impl App {
             (_, true) => "waiting",
             _ => "",
         };
-        let buttons = if confirm { 108.0 } else if hot { 52.0 } else { state.chars().count() as f32 * 7.5 };
-        let color = if on || hot { t.ink } else { t.muted };
+        let unread = state.is_empty() && !on && self.chats.iter().any(|c| c.id == id && c.unread);
+        let buttons = if confirm { 108.0 } else if hot { 52.0 } else if unread { 16.0 } else { state.chars().count() as f32 * 7.5 };
+        let color = if on || hot || unread { t.ink } else { t.muted };
         let galley = elided(ui, title, regular(t.text), color, row.width() - 16.0 - buttons);
         ui.painter().galley(pos2(row.left() + 9.0, row.center().y - galley.size().y / 2.0).round(), galley, color);
         let mut side = ui.new_child(
@@ -734,6 +744,10 @@ impl App {
             }
         } else if !state.is_empty() {
             side.add(Label::new(RichText::new(state).size(t.label).color(t.muted)).selectable(false));
+        } else if unread {
+            let (r, dot) = side.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
+            dot.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, "new reply"));
+            side.painter().circle_filled(r.center(), 3.0, t.accent);
         }
         if response.clicked() {
             self.open(Some(id.to_owned()));
@@ -986,6 +1000,9 @@ impl App {
         let t = t();
         let Some(id) = self.current.clone() else { return };
         let Some(index) = self.chats.iter().position(|c| c.id == id) else { return };
+        if std::mem::take(&mut self.chats[index].unread) {
+            self.disk.save(&self.chats[index]);
+        }
         let compacting = self.is_compacting(&id);
         let active = self.is_active(&id) && !compacting;
         let waiting = self.is_waiting(&id) && !compacting;
@@ -1011,7 +1028,7 @@ impl App {
         let compact = self.chats[index].compact.as_ref();
         let folder = self.chats[index].folder.as_deref();
         let question = messages.iter().rposition(|m| m.role == Role::User);
-        ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
+        let shown = ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
             centered(ui, column, |ui| {
                 let gap = if shape == Messages::Compact { 8.0 } else { 18.0 };
                 ui.spacing_mut().item_spacing.y = gap;
@@ -1087,6 +1104,15 @@ impl App {
                 }
             });
         });
+        let below = shown.content_size.y - shown.inner_rect.height() - shown.state.clamped_offset().y;
+        if !follow && below > FAR {
+            let at = Rect::from_center_size(shown.inner_rect.center_bottom() - vec2(0.0, 24.0), vec2(24.0, 24.0));
+            let mut over = ui.new_child(egui::UiBuilder::new().id_salt("end").max_rect(at));
+            if icon_button(Icon::Down, "go to the end").kind(Kind::Normal).show(&mut over).clicked() {
+                self.view.follow = true;
+                self.view.focus_input = true;
+            }
+        }
         if let Some(i) = share {
             self.share(i);
         }

@@ -373,16 +373,24 @@ fn a_new_question_is_followed_from_anywhere() {
     w.say("tall second");
     w.see("echo: tall second");
     w.h.hover_at(egui::pos2(700.0, 300.0));
-    w.h.event(Event::MouseWheel {
+    assert!(!w.shows("go to the end"));
+    let up = || Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
         delta: egui::vec2(0.0, 500.0),
         phase: egui::TouchPhase::Move,
         modifiers: Modifiers::NONE,
         source: egui::MouseWheelSource::Unknown,
-    });
+    };
+    w.h.event(up());
     w.h.run_steps(30);
     let bottom = |w: &Window, text: &str| w.h.get_by_label(text).rect().bottom();
     assert!(bottom(&w, "echo: tall second") > 800.0, "scrolled up");
+    w.click("go to the end");
+    w.h.run_steps(3);
+    assert!(bottom(&w, "echo: tall second") < 750.0 && !w.shows("go to the end"));
+    w.h.hover_at(egui::pos2(700.0, 300.0));
+    w.h.event(up());
+    w.h.run_steps(30);
     w.say("tall third");
     w.see("echo: tall third");
     w.h.run_steps(10);
@@ -440,6 +448,41 @@ fn the_last_mode_opens_again() {
 }
 
 #[test]
+fn what_was_not_sent_is_there_again() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("unsent", port, "none");
+    w.say("a fox");
+    w.see("echo: a fox");
+    w.write("more about it");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.write("something new");
+    w.h.event(picture());
+    w.see("remove picture");
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::reopen(dir.clone(), port, "none");
+    w.see("remove picture");
+    assert_eq!(draft(&w), "something new");
+    w.click("a fox");
+    assert_eq!(draft(&w), "more about it");
+    // A message that is sent is gone, and one that is being changed is not a new one.
+    w.h.key_press(Key::Enter);
+    w.see("echo: more about it");
+    w.see("ready");
+    w.h.get_all_by_label("more about it").last().unwrap().hover();
+    w.h.run_steps(3);
+    w.click("edit message");
+    assert_eq!(draft(&w), "more about it");
+    let kept = || serde_json::from_slice::<Value>(&std::fs::read(dir.join("data/unsent.json")).unwrap()).unwrap();
+    // It is saved while Huli runs, not only at the end.
+    w.until("the file", |_| kept().as_array().unwrap().len() == 1);
+    drop(w);
+    let kept = kept();
+    assert!(kept.as_array().unwrap().len() == 1 && kept[0]["text"] == "something new", "{kept}");
+}
+
+#[test]
 fn a_second_chat_waits_for_the_first() {
     let (port, seen) = fake_server();
     let mut w = Window::open("queue", port, "none");
@@ -451,7 +494,18 @@ fn a_second_chat_waits_for_the_first() {
     w.see("waiting for “slow one” to finish");
     w.see("1 waiting");
     assert_eq!(seen.chats.lock().unwrap().len(), 1);
+    assert!(!w.shows("new reply"));
     w.see("echo: second");
+    w.see("ready");
+    // The first one was ready while the second one was open, also for the next start.
+    assert_eq!(w.h.query_all_by_label("new reply").count(), 1);
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::reopen(dir, port, "none");
+    w.see("new reply");
+    w.click("slow one");
+    w.see("echo: slow one");
+    assert!(!w.shows("new reply"));
     assert_eq!(seen.most_at_once.load(SeqCst), 1);
 }
 
@@ -2027,7 +2081,8 @@ fn pasted_pictures_are_sent_kept_and_deleted() {
     drop(w);
     let mut w = Window::reopen(dir, port, "none");
     w.see("what is this?");
-    assert_eq!(copies(&w), 2, "the unsent one is gone");
+    w.click("remove picture");
+    w.until("the picture that was not sent to go", |_| std::fs::read_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("pictures/data/files")).unwrap().count() == 2);
     w.h.get_by_label("what is this?").hover();
     w.h.run_steps(3);
     w.click("delete chat");

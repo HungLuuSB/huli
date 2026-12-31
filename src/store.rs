@@ -129,6 +129,20 @@ pub struct Chat {
     pub compact: Option<Compact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
+    /// Its last reply was complete while something else was open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+}
+
+/// What is written in a message box and not sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unsent {
+    /// Its chat. Nothing for a new chat, and an empty id for a new session.
+    #[serde(default)]
+    pub chat: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub files: Vec<File>,
 }
 
 /// A summary that is sent instead of the first messages.
@@ -154,6 +168,7 @@ impl Chat {
             folder: None,
             compact: None,
             plan: None,
+            unread: false,
         }
     }
 
@@ -456,6 +471,10 @@ impl Paths {
         self.config.join("theme.toml")
     }
 
+    fn unsent(&self) -> PathBuf {
+        self.data.join("unsent.json")
+    }
+
     fn mode(&self) -> PathBuf {
         self.data.join("mode")
     }
@@ -519,6 +538,7 @@ enum Job {
     Remove(Vec<String>),
     Config(Box<Config>),
     Mode(Mode),
+    Unsent(Vec<Unsent>),
     Skills,
     /// The files of a project.
     List(PathBuf),
@@ -536,6 +556,7 @@ impl Disk {
         let thread = std::thread::spawn(move || {
             let (chats, problems) = load_chats(&paths.chats());
             events.send(Event::ChatsLoaded(chats));
+            events.send(Event::Unsent(load_unsent(&paths)));
             if let Some(p) = problems {
                 events.send(Event::Problem(p));
             }
@@ -560,11 +581,15 @@ impl Disk {
                     Job::Config(c) => toml::to_string_pretty(c)
                         .map_err(io::Error::other)
                         .and_then(|s| write(&paths.settings(), s.as_bytes())),
+                    Job::Unsent(all) => {
+                        serde_json::to_vec_pretty(all).map_err(io::Error::other).and_then(|b| write(&paths.unsent(), &b))
+                    }
                     Job::Mode(m) => write(&paths.mode(), if *m == Mode::Code { b"code\n" } else { b"chat\n" }),
                 };
                 if let Err(e) = result {
                     let what = match job {
                         Job::Save(_) => "save the chat",
+                        Job::Unsent(_) => "save the text that is not sent",
                         Job::Delete(_) => "delete the chat",
                         Job::Remove(_) => "delete the copy of a file",
                         Job::Config(_) | Job::Mode(_) => "save the settings",
@@ -608,6 +633,10 @@ impl Disk {
 
     pub fn save_config(&self, config: &Config) {
         self.send(Job::Config(Box::new(config.clone())));
+    }
+
+    pub fn save_unsent(&self, all: Vec<Unsent>) {
+        self.send(Job::Unsent(all));
     }
 
     pub fn save_mode(&self, mode: Mode) {
@@ -654,6 +683,14 @@ pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     f.write_all(bytes)?;
     f.sync_all()?;
     fs::rename(tmp, path)
+}
+
+/// What was not sent when Huli closed, with the files that are still there.
+fn load_unsent(paths: &Paths) -> Vec<Unsent> {
+    let saved = fs::read(paths.unsent()).ok().and_then(|b| serde_json::from_slice::<Vec<Unsent>>(&b).ok());
+    let mut all = saved.unwrap_or_default();
+    all.iter_mut().for_each(|u| u.files.retain(|f| paths.files().join(&f.copy).is_file()));
+    all
 }
 
 fn load_chats(dir: &Path) -> (Vec<Chat>, Option<String>) {

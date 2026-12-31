@@ -13,7 +13,7 @@ use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::shell::{self, Shell};
 use crate::skills::Skill;
-use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, Paths, Role, Sampling, Thinking, Tool, expand, last_mode, title};
+use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, Paths, Role, Sampling, Thinking, Tool, Unsent, expand, last_mode, title};
 use crate::theme;
 use crate::web;
 use eframe::egui;
@@ -55,6 +55,8 @@ pub enum Event {
     /// The dialog for a project folder closed.
     Folder(Option<PathBuf>),
     ChatsLoaded(Vec<Chat>),
+    /// What was in the message boxes when Huli closed.
+    Unsent(Vec<Unsent>),
     Skills(Vec<Skill>),
     Problem(String),
     /// What a command of the user puts out: its chat, its number there, and the output.
@@ -237,6 +239,9 @@ pub struct App {
     drafts: HashMap<Draft, String>,
     /// Files to send with the drafts.
     attached: HashMap<Draft, Vec<File>>,
+    /// What the disk has of the drafts, once it was read, and when that was last compared.
+    unsent: Option<Vec<Unsent>>,
+    compared: Instant,
     /// Files being read.
     adding: usize,
     choosing: bool,
@@ -291,6 +296,8 @@ impl App {
             focused: true,
             drafts: HashMap::new(),
             attached: HashMap::new(),
+            unsent: None,
+            compared: Instant::now(),
             adding: 0,
             choosing: false,
             editing: None,
@@ -373,6 +380,7 @@ impl App {
                         self.folder = self.chats.iter().find_map(|c| c.folder.clone());
                     }
                 }
+                Event::Unsent(all) => self.restore(all),
                 Event::Shell(chat, tool, output) => self.ran(&chat, &tool, output),
                 Event::Skills(s) => self.skills = s,
                 Event::Problem(p) => self.problem = Some(p),
@@ -408,6 +416,46 @@ impl App {
                     self.view.focus_input = true;
                 }
             }
+        }
+    }
+
+    /// Puts back what was not sent when Huli closed.
+    fn restore(&mut self, all: Vec<Unsent>) {
+        for u in &all {
+            let known = |id: &String| id.is_empty() || self.chats.iter().any(|c| c.id == *id);
+            if !u.chat.as_ref().is_none_or(known) {
+                self.disk.remove(&u.files);
+                continue;
+            }
+            // Something may have been typed already.
+            let draft = self.drafts.entry(u.chat.clone()).or_default();
+            *draft = if draft.is_empty() { u.text.clone() } else { format!("{}\n{draft}", u.text) };
+            self.attached.entry(u.chat.clone()).or_default().extend(u.files.iter().cloned());
+            self.view.cursor_to_end |= u.chat == self.current;
+        }
+        self.unsent = Some(all);
+    }
+
+    /// Saves what is written in the message boxes, if it has changed.
+    fn keep_unsent(&mut self) {
+        self.compared = Instant::now();
+        let Some(saved) = &self.unsent else { return };
+        let chats: HashSet<&Draft> = self.drafts.keys().chain(self.attached.keys()).collect();
+        // A message that is being changed is in its chat, and not something new.
+        let mut all: Vec<Unsent> = chats
+            .into_iter()
+            .filter(|c| self.editing.is_none() || **c != self.current)
+            .map(|c| Unsent {
+                chat: c.clone(),
+                text: self.drafts.get(c).cloned().unwrap_or_default(),
+                files: self.attached.get(c).cloned().unwrap_or_default(),
+            })
+            .filter(|u| !u.text.trim().is_empty() || !u.files.is_empty())
+            .collect();
+        all.sort_by(|a, b| a.chat.cmp(&b.chat));
+        if all != *saved {
+            self.disk.save_unsent(all.clone());
+            self.unsent = Some(all);
         }
     }
 
@@ -1266,6 +1314,7 @@ impl App {
             // It only made a summary.
             lost = problem;
         }
+        self.mark(&a.chat);
         self.touch(&a.chat);
         self.check_git();
         if lost.is_some() {
@@ -1369,6 +1418,14 @@ impl App {
             self.disk.save(chat);
         }
         self.view.focus_input = true;
+    }
+
+    /// Remembers that this chat has a new reply, unless it is open.
+    fn mark(&mut self, id: &str) {
+        let open = self.current.as_deref() == Some(id);
+        if let Some(c) = self.chat_mut(id) {
+            c.unread = !open && c.messages.last().is_some_and(|m| m.role == Role::Assistant && !m.stopped);
+        }
     }
 
     /// Tells the desktop that a long reply is ready, when the window is not in use.
@@ -1678,6 +1735,7 @@ impl App {
         if let Some(m) = self.chat_mut(&a.chat).and_then(|c| c.messages.last_mut()) {
             end_tools(m);
         }
+        self.mark(&a.chat);
         self.touch(&a.chat);
         self.tell(&a);
         self.next();
@@ -2041,9 +2099,7 @@ impl Drop for App {
             self.finish();
         }
         self.cancel_edit();
-        for f in std::mem::take(&mut self.attached).into_values() {
-            self.disk.remove(&f);
-        }
+        self.keep_unsent();
     }
 }
 
