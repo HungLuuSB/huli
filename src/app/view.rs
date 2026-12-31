@@ -1,10 +1,11 @@
 //! Drawing the window.
 
-use super::commands::about;
+use super::commands::{about, about_theme};
 use super::{App, Mode};
+use crate::files::{File, Kind as FileKind, Source};
 use crate::markdown::{self, Block};
 use crate::server::State;
-use crate::store::{Config, Message, Messages, Preset, Role, Sidebar, Status, Thinking, Width};
+use crate::store::{Config, Look, Message, Messages, Preset, Role, Sampling, Sidebar, Status, Thinking, Width};
 use crate::theme::{bold, regular, t};
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
 use chrono::{Local, TimeZone};
@@ -36,6 +37,13 @@ pub struct ViewState {
     /// Parsed replies of the open chat, with the text length they were made from.
     parsed: HashMap<usize, (usize, Vec<Block>)>,
     thinking_open: HashMap<usize, bool>,
+    /// Small versions of the open chat's pictures. `None` while one is loading or broken.
+    thumbs: HashMap<String, Option<egui::TextureHandle>>,
+    loaded: Vec<(String, egui::ColorImage)>,
+    /// Pictures to load after this frame.
+    pub wanted: Vec<String>,
+    /// Whether the programs for a screenshot are installed.
+    screenshots: bool,
 }
 
 impl Default for ViewState {
@@ -55,16 +63,36 @@ impl Default for ViewState {
             heights: Vec::new(),
             parsed: HashMap::new(),
             thinking_open: HashMap::new(),
+            thumbs: HashMap::new(),
+            loaded: Vec::new(),
+            wanted: Vec::new(),
+            screenshots: installed("slurp") && installed("grim"),
         }
     }
 }
 
+fn installed(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(program).is_file()))
+}
+
 impl ViewState {
+    pub fn thumbnail(&mut self, copy: String, image: Option<egui::ColorImage>) {
+        self.loaded.extend(image.map(|i| (copy, i)));
+    }
+
+    /// The messages from this one on have changed.
+    pub fn forget(&mut self, from: usize) {
+        self.heights.truncate(from);
+        self.parsed.retain(|i, _| *i < from);
+        self.thinking_open.retain(|i, _| *i < from);
+    }
+
     /// Another chat was opened.
     pub fn opened(&mut self) {
         self.heights.clear();
         self.parsed.clear();
         self.thinking_open.clear();
+        self.thumbs.clear();
         self.settings = None;
         self.confirm = None;
         self.focus_input = true;
@@ -107,6 +135,10 @@ impl App {
         if ui.ctx().zoom_factor() != zoom {
             ui.ctx().set_zoom_factor(zoom);
         }
+        for (copy, image) in std::mem::take(&mut self.view.loaded) {
+            let texture = ui.ctx().load_texture(&copy, image, egui::TextureOptions::LINEAR);
+            self.view.thumbs.insert(copy, Some(texture));
+        }
         let (new, side, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::CTRL, Key::N),
@@ -124,7 +156,7 @@ impl App {
         if escape && !self.commands().is_empty() && self.view.settings.is_none() {
             self.view.dismissed = self.drafts.get(&self.current).cloned();
             self.view.focus_input = true;
-        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() {
+        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && !self.cancel_edit() {
             self.stop();
         }
 
@@ -163,6 +195,7 @@ impl App {
                 welcome(ui, "start a chat", "Nothing you type leaves this computer.");
             }
         });
+        self.load_thumbnails();
     }
 
     /// The width of the text column.
@@ -405,6 +438,7 @@ impl App {
             (_, State::Offline) if self.stopping => ("stopping the server…".into(), false),
             (_, State::Offline) if self.server.is_some() => ("starting the server…".into(), false),
             (_, State::Offline) => ("the server is off".into(), true),
+            _ if self.reloading => ("loading the model…".into(), false),
             (_, State::Loading) => ("loading the model…".into(), false),
             _ => return,
         };
@@ -437,11 +471,15 @@ impl App {
                 facts.push(format!("{:.1} GB", s.model_size as f64 / 1024f64.powi(3)));
             }
             facts.push(format!("context {}", count(s.ctx)));
+            if let Some(n) = s.mtp.filter(|n| *n > 0) {
+                facts.push(format!("mtp {n}"));
+            }
             if s.state == State::Unloaded {
                 facts.push("not in memory".into());
             }
             Frame::new().inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
                 text(ui, facts.join(" · "), t.small, t.muted);
+                text(ui, format!("reads {}", inputs(s.images)), t.small, t.muted);
             });
             let idle = self.can_unload();
             let label = match s.state {
@@ -539,12 +577,15 @@ impl App {
             .and_then(|a| self.chats.iter().find(|c| c.id == a.chat))
             .map(|c| c.title.clone());
         let can_retry = self.can_send();
+        let can_edit = self.can_edit();
+        let mut edit = false;
         let mut retry = false;
         let follow = std::mem::take(&mut self.view.follow);
         let boxes = self.config.layout.messages == Messages::Boxes;
         let column = self.column();
         let view = &mut self.view;
         let messages = &self.chats[index].messages;
+        let question = messages.iter().rposition(|m| m.role == Role::User);
         ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(true).show(ui, |ui| {
             centered(ui, column, |ui| {
                 ui.spacing_mut().item_spacing.y = 18.0;
@@ -562,7 +603,10 @@ impl App {
                     }
                     let live = active && last;
                     let r = ui.push_id(i, |ui| match m.role {
-                        Role::User => user_message(ui, m, boxes),
+                        Role::User => {
+                            let can_edit = can_edit && question == Some(i);
+                            edit |= user_message(ui, m, boxes, can_edit, &mut view.thumbs, &mut view.wanted);
+                        }
                         Role::Assistant => {
                             let open = view.thinking_open.entry(i).or_insert(false);
                             let blocks = view.parsed.entry(i).or_default();
@@ -586,6 +630,8 @@ impl App {
         });
         if retry {
             self.retry();
+        } else if edit {
+            self.edit();
         }
     }
 
@@ -597,6 +643,14 @@ impl App {
         let mut send = false;
         let key = Id::unique("message");
         let focused = ui.memory(|m| m.has_focus(key));
+        let elsewhere = !focused && ui.memory(|m| m.focused().is_some());
+        for e in ui.input(|i| i.events.clone()) {
+            if let egui::Event::PasteImage(image) = e
+                && !elsewhere
+            {
+                self.add(self.current.clone(), Source::Pixels(image));
+            }
+        }
         let commands = self.commands();
         let mut run = self.command_keys(ui, commands.len(), focused);
         centered(ui, self.column(), |ui| {
@@ -604,6 +658,22 @@ impl App {
             let frame = panel(t.raised, line, Margin { left: 5, right: 9, top: 11, bottom: 8 });
             let area = frame.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
+                let attached = self.attached.get(&self.current).cloned().unwrap_or_default();
+                if !attached.is_empty() {
+                    let mut gone = None;
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add_space(9.0);
+                        for f in &attached {
+                            if file(ui, f, 64.0, true, &mut self.view.thumbs, &mut self.view.wanted) {
+                                gone = Some(f);
+                            }
+                        }
+                    });
+                    if let Some(f) = gone {
+                        self.detach(f);
+                        self.view.focus_input = true;
+                    }
+                }
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.add_space(9.0);
@@ -640,6 +710,8 @@ impl App {
                 });
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_height(28.0);
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    self.add_menu(ui);
                     self.thinking_menu(ui);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if busy {
@@ -647,11 +719,15 @@ impl App {
                                 self.stop();
                             }
                         } else {
-                            let empty = self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty());
-                            let b = icon_button(Icon::Send, "send").kind(Kind::Primary).enabled(online && !empty);
+                            let empty = self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty())
+                                && self.attached.get(&self.current).is_none_or(Vec::is_empty);
+                            let b = icon_button(Icon::Send, "send").kind(Kind::Primary).enabled(self.can_send() && !empty);
                             send |= b.show(ui).clicked();
                         }
+                        ui.add_space(6.0);
                         let hint = match (online, self.active.is_some() && !busy) {
+                            _ if self.adding > 0 => "reading the file…",
+                            _ if self.editing.is_some() => "editing: send replaces the last reply, esc cancels",
                             (false, _) => "start the server to send",
                             (_, true) => "another chat is being answered, this one will wait",
                             _ => "",
@@ -701,6 +777,38 @@ impl App {
         picked
     }
 
+    fn add_menu(&mut self, ui: &mut Ui) {
+        let t = t();
+        let r = icon_button(Icon::Plus, "add").show(ui);
+        egui::Popup::menu(&r).gap(4.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut row = |name: &str, about: &str, ready: bool| {
+                let clicked = line(ui, [name, about, ""], 130.0, 440.0, false, ready).clicked();
+                if clicked {
+                    ui.close();
+                }
+                clicked
+            };
+            if row("files", "pictures, videos, text, code, pdf", !self.choosing) {
+                self.choose_files();
+            }
+            if row("copied picture", "the last picture you copied", true) {
+                self.add_clipboard();
+            }
+            if self.view.screenshots && row("screenshot", "mark a part of the screen", true) {
+                self.add_screenshot();
+            }
+            if row("command", "the same as typing /", true) {
+                let draft = self.drafts.entry(self.current.clone()).or_default();
+                if draft.is_empty() {
+                    draft.push('/');
+                }
+                self.view.cursor_to_end = true;
+            }
+            self.view.focus_input |= ui.should_close();
+        });
+    }
+
     fn thinking_menu(&mut self, ui: &mut Ui) {
         let t = t();
         let now = self.config.thinking;
@@ -726,12 +834,38 @@ impl App {
         let t = t();
         let Some(mut c) = self.view.settings.take() else { return };
         let mut keep = true;
+        Panel::bottom("settings_foot")
+            .exact_size(50.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(t.bg).inner_margin(Margin::symmetric(0, 10)))
+            .show(ui, |ui| {
+                centered(ui, t.empty, |ui| {
+                    ui.horizontal(|ui| {
+                        let changed = c != self.config;
+                        if button("save").icon(Icon::Check).enabled(changed).show(ui).clicked() {
+                            self.set_config(c.clone());
+                        }
+                        if button("close").show(ui).clicked() {
+                            keep = false;
+                        }
+                        if changed {
+                            ui.add_space(6.0);
+                            ui.add(Label::new(RichText::new("not saved yet").size(t.small).color(t.muted)).selectable(false));
+                        }
+                    });
+                });
+            });
         ScrollArea::vertical().id_salt("settings").auto_shrink(false).show(ui, |ui| {
             centered(ui, t.empty, |ui| {
                 ui.add_space(14.0);
-                heading(ui, "layout");
+                heading(ui, "display");
                 self.layout_settings(ui);
                 c.layout = self.config.layout.clone();
+                c.theme = self.config.theme;
+                ui.add_space(18.0);
+                heading(ui, "model");
+                self.model_settings(ui);
                 ui.add_space(18.0);
                 heading(ui, "replies");
                 let width = ui.available_width();
@@ -749,33 +883,157 @@ impl App {
                         .show(ui);
                 });
                 let number = |ui: &mut Ui, w: egui::DragValue<'_>| ui.add_sized(vec2(110.0, 26.0), w);
-                label(ui, "temperature: 0 is predictable, higher is more varied");
-                number(ui, egui::DragValue::new(&mut c.temperature).range(0.0..=2.0).speed(0.01).fixed_decimals(2));
-                label(ui, "longest thinking, in tokens. 0 uses the server's own limit");
-                number(ui, egui::DragValue::new(&mut c.thinking_budget).range(0..=32_768).speed(16));
+                ui.add_space(18.0);
+                heading(ui, "parameters");
+                label(ui, "drag a number, or click to type. auto leaves it to the server");
+                parameters(ui, &mut c);
+                let d = Config::default();
+                let own = (d.temperature, d.thinking_budget, d.sampling);
+                let same = (c.temperature, c.thinking_budget, c.sampling.clone()) == own;
+                if button("reset parameters").icon(Icon::Retry).kind(Kind::Small).enabled(!same).show(ui).clicked() {
+                    (c.temperature, c.thinking_budget, c.sampling) = own;
+                }
                 ui.add_space(18.0);
                 heading(ui, "server");
                 label(ui, "program that starts the server");
                 input(ui, &mut c.server_command, "~/.local/bin/qwenrs", width);
                 label(ui, "port of the server on this computer");
                 number(ui, egui::DragValue::new(&mut c.port).range(1..=65535));
-                label(ui, "colors and sizes can be changed in this file");
+                label(ui, "single colors, the font and sizes can be changed in this file");
                 text(ui, self.paths.theme().display().to_string(), t.small, t.ink);
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    if button("save").icon(Icon::Check).enabled(c != self.config).show(ui).clicked() {
-                        self.set_config(c.clone());
-                    }
-                    if button("close").show(ui).clicked() {
-                        keep = false;
-                    }
-                });
+                ui.add_space(14.0);
             });
         });
         if keep {
             self.view.settings = Some(c);
+        } else {
+            self.view.focus_input = true;
         }
     }
+}
+
+/// What the model reads. The server ignores sound without saying so, so it is not offered.
+fn inputs(images: bool) -> &'static str {
+    if images { "text, pictures, video" } else { "text" }
+}
+
+/// A row of the settings: a name and its control.
+fn setting(ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)) {
+    let t = t();
+    ui.horizontal(|ui| {
+        let (r, response) = ui.allocate_exact_size(vec2(130.0, 24.0), Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, name));
+        ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, name, regular(t.small), t.muted);
+        add(ui);
+    });
+}
+
+fn parameters(ui: &mut Ui, c: &mut Config) {
+    let t = t();
+    let about = |ui: &mut Ui, s: &str| {
+        ui.add_space(6.0);
+        ui.add(Label::new(RichText::new(s).size(t.small).color(t.muted)).selectable(false).truncate());
+    };
+    let size = vec2(90.0, 24.0);
+    setting(ui, "temperature", &mut |ui| {
+        ui.add_sized(size, egui::DragValue::new(&mut c.temperature).range(0.0..=2.0).speed(0.01).fixed_decimals(2));
+        about(ui, "0 is predictable, higher is more varied");
+    });
+    let Sampling { top_p, top_k, min_p, repeat_penalty, presence_penalty, frequency_penalty, dry_multiplier, max_tokens, stop } =
+        &mut c.sampling;
+    let share = |ui: &mut Ui, name: &str, value: &mut f32, most: f32, note: &str| {
+        setting(ui, name, &mut |ui| {
+            ui.add_sized(size, auto(egui::DragValue::new(value).range(0.0..=most).speed(0.01), 2));
+            about(ui, note);
+        });
+    };
+    let number = |ui: &mut Ui, name: &str, value: &mut u32, most: u32, speed: f32, note: &str| {
+        setting(ui, name, &mut |ui| {
+            ui.add_sized(size, auto(egui::DragValue::new(value).range(0..=most).speed(speed), 0));
+            about(ui, note);
+        });
+    };
+    share(ui, "top p", top_p, 1.0, "only the likeliest words, up to this share together");
+    number(ui, "top k", top_k, 1000, 0.2, "only this many of the likeliest words");
+    share(ui, "min p", min_p, 1.0, "no words below this share of the likeliest one");
+    share(ui, "repeat penalty", repeat_penalty, 2.0, "above 1 avoids recent words, 1.1 is usual");
+    share(ui, "presence penalty", presence_penalty, 2.0, "avoids words that were used, 1.5 helps against loops");
+    share(ui, "frequency penalty", frequency_penalty, 2.0, "avoids words more, the more often they were used");
+    share(ui, "dry", dry_multiplier, 2.0, "avoids repeating whole passages, 0.8 is usual");
+    number(ui, "longest reply", max_tokens, 65_536, 16.0, "in tokens, with the thinking");
+    number(ui, "longest thinking", &mut c.thinking_budget, 32_768, 16.0, "in tokens");
+    setting(ui, "stop at", &mut |ui| {
+        input(ui, stop, "none", 90.0 + 60.0);
+        about(ui, "ends the reply before this text");
+    });
+}
+
+/// Shows 0 as "auto".
+fn auto(value: egui::DragValue<'_>, decimals: usize) -> egui::DragValue<'_> {
+    value
+        .custom_formatter(move |v, _| if v == 0.0 { "auto".into() } else { format!("{v:.decimals$}") })
+        .custom_parser(|s| if s.trim() == "auto" { Some(0.0) } else { s.trim().parse().ok() })
+}
+
+/// A file of a message: a small picture, or its name. Returns true when it was taken out.
+fn file(
+    ui: &mut Ui,
+    f: &File,
+    height: f32,
+    removable: bool,
+    thumbs: &mut HashMap<String, Option<egui::TextureHandle>>,
+    wanted: &mut Vec<String>,
+) -> bool {
+    let t = t();
+    let picture = f.kind == FileKind::Image && f.size.0 > 0 && f.size.1 > 0;
+    let cross = if removable { 22.0 } else { 0.0 };
+    let note = if f.tokens > 0 { format!("~{} tok", count(f.tokens.max(1))) } else { String::new() };
+    let name = elided(ui, &f.name, regular(t.small), t.ink, 260.0);
+    let note = elided(ui, &note, regular(t.small), t.muted, 100.0);
+    let size = match picture {
+        true => vec2((height * f.size.0 as f32 / f.size.1 as f32).clamp(height * 0.4, height * 2.5), height).round(),
+        false => vec2(30.0 + name.size().x + if f.tokens > 0 { 10.0 + note.size().x } else { 0.0 } + 9.0 + cross, 28.0),
+    };
+    let (r, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, &f.name));
+    let p = ui.painter();
+    p.rect(r, 0.0, t.bg, Stroke::new(1.0, t.line), egui::StrokeKind::Inside);
+    if picture {
+        match thumbs.get(&f.copy) {
+            Some(Some(texture)) => {
+                // Very wide or tall pictures are cut, not squeezed.
+                let have = texture.resolution_vec2();
+                let scale = (r.width() / have.x).max(r.height() / have.y);
+                let part = r.size() / (have * scale);
+                let uv = Rect::from_center_size(pos2(0.5, 0.5), part);
+                p.image(texture.id(), r.shrink(1.0), uv, Color32::WHITE);
+            }
+            Some(None) => {}
+            None => {
+                thumbs.insert(f.copy.clone(), None);
+                wanted.push(f.copy.clone());
+            }
+        }
+    } else {
+        let icon = if f.kind == FileKind::Text { Icon::File } else { Icon::Video };
+        icon.paint(p, Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), vec2(13.0, 13.0)), t.muted);
+        let y = |g: &egui::Galley| r.center().y - g.size().y / 2.0;
+        let after = r.left() + 40.0 + name.size().x;
+        p.galley(pos2(r.left() + 30.0, y(&name)).round(), name, t.ink);
+        p.galley(pos2(after, y(&note)).round(), note, t.muted);
+    }
+    let response = response.on_hover_text(&f.name);
+    if !removable {
+        return false;
+    }
+    let at = Rect::from_min_size(pos2(r.right() - 21.0, if picture { r.top() + 2.0 } else { r.center().y - 9.5 }), vec2(19.0, 19.0));
+    let x = ui.interact(at, response.id.with("remove"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+    x.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("remove {}", f.name)));
+    if picture {
+        ui.painter().rect_filled(at, 0.0, t.bg);
+    }
+    Icon::Close.paint(ui.painter(), at.shrink(3.5), if x.hovered() { t.ink } else { t.muted });
+    x.clicked()
 }
 
 /// A line of a menu: a name, what it does, and a note at the right end.
@@ -843,19 +1101,21 @@ fn command_list(area: &egui::Response, commands: &[super::commands::Command], ma
 impl App {
     /// These apply at once.
     fn layout_settings(&mut self, ui: &mut Ui) {
-        let t = t();
+        setting(ui, "theme", &mut |ui| {
+            let all: Vec<_> = Look::ALL.iter().map(|l| (*l, l.name())).collect();
+            if let Some(look) = choices(ui, self.config.theme, &all) {
+                let ctx = ui.ctx().clone();
+                self.set_theme(&ctx, look);
+            }
+            ui.add_space(6.0);
+            ui.add(Label::new(RichText::new(about_theme(self.config.theme)).size(t().small).color(t().muted)));
+        });
         let mut l = self.config.layout.clone();
         let presets: Vec<_> = Preset::ALL.iter().map(|p| (Some(*p), p.name())).collect();
         fn names<T: Copy + std::fmt::Debug>(all: &[T]) -> Vec<(T, String)> {
             all.iter().map(|v| (*v, format!("{v:?}").to_lowercase())).collect()
         }
-        let row = |ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(vec2(110.0, 24.0), Sense::hover());
-                ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, name, regular(t.small), t.muted);
-                add(ui);
-            });
-        };
+        let row = setting;
         row(ui, "preset", &mut |ui| {
             if let Some(Some(p)) = choices(ui, l.preset(), &presets) {
                 l = l.with(p);
@@ -873,6 +1133,46 @@ impl App {
             self.set_config(config);
         }
     }
+}
+
+impl App {
+    /// What the loaded model can do, and how it writes. The server keeps these, not Huli.
+    fn model_settings(&mut self, ui: &mut Ui) {
+        let t = t();
+        let s = self.snapshot.clone();
+        if !s.online() {
+            text(ui, "shown while the server runs", t.small, t.muted);
+            return;
+        }
+        setting(ui, "reads", &mut |ui| {
+            text(ui, inputs(s.images), t.small, t.ink);
+        });
+        let Some(now) = s.mtp.filter(|_| !s.model_id.is_empty()) else { return };
+        setting(ui, "mtp", &mut |ui| {
+            if self.active.is_some() || self.reloading || self.unloading || matches!(s.state, State::Loading | State::Reading | State::Generating) {
+                text(ui, format!("{}, can be changed when the model is free", mtp(now)), t.small, t.muted);
+                return;
+            }
+            let mut options: Vec<_> = (0..=4).map(|n| (n, mtp(n))).collect();
+            if now > 4 {
+                options.push((now, mtp(now)));
+            }
+            if let Some(n) = choices(ui, now, &options).filter(|n| *n != now) {
+                self.set_mtp(n);
+            }
+        });
+        text(
+            ui,
+            "mtp guesses this many tokens ahead, which can make replies faster. a change loads the model again, \
+             and lasts until the server restarts",
+            t.small,
+            t.muted,
+        );
+    }
+}
+
+fn mtp(n: u64) -> String {
+    if n == 0 { "off".into() } else { n.to_string() }
 }
 
 /// A centered column of at most `width`, with room at the sides.
@@ -920,11 +1220,30 @@ fn time(m: &Message) -> String {
     Local.timestamp_opt(m.at, 0).single().map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
 }
 
-fn user_message(ui: &mut Ui, m: &Message, boxes: bool) {
+/// Draws a question. Returns true when "edit" was clicked.
+fn user_message(
+    ui: &mut Ui,
+    m: &Message,
+    boxes: bool,
+    can_edit: bool,
+    thumbs: &mut HashMap<String, Option<egui::TextureHandle>>,
+    wanted: &mut Vec<String>,
+) -> bool {
     let t = t();
     let line = if boxes { t.line } else { t.surface };
     let r = panel(t.surface, line, Margin::symmetric(14, 9)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        if !m.files.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for f in &m.files {
+                    file(ui, f, 130.0, false, thumbs, wanted);
+                }
+            });
+            ui.add_space(4.0);
+        }
+        if m.text.is_empty() {
+            return;
+        }
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let prompt = egui::TextFormat {
@@ -937,7 +1256,25 @@ fn user_message(ui: &mut Ui, m: &Message, boxes: bool) {
             text(ui, m.text.as_str(), t.text, t.ink);
         });
     });
+    let area = r.response.rect;
     r.response.on_hover_text(time(m));
+    if !ui.rect_contains_pointer(area) {
+        return false;
+    }
+    // Over the text at the right end, only while the pointer is here.
+    let mut side = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt("actions")
+            .max_rect(Rect::from_min_max(pos2(area.right() - 64.0, area.top() + 7.0), pos2(area.right() - 7.0, area.top() + 31.0)))
+            .layout(Layout::right_to_left(Align::Center)),
+    );
+    let wide = if can_edit { 50.0 } else { 25.0 };
+    side.painter().rect_filled(Rect::from_min_max(pos2(area.right() - 8.0 - wide, area.top() + 7.0), pos2(area.right() - 7.0, area.top() + 31.0)), 0.0, t.surface);
+    side.spacing_mut().item_spacing.x = 2.0;
+    if !m.text.is_empty() && icon_button(Icon::Copy, "copy message").show(&mut side).clicked() {
+        side.ctx().copy_text(m.text.clone());
+    }
+    can_edit && icon_button(Icon::Edit, "edit message").show(&mut side).clicked()
 }
 
 #[derive(Clone, Copy)]

@@ -2,10 +2,21 @@
 //! from `~/.config/huli/theme.toml`.
 
 use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke};
+use crate::store::Look;
 use serde::Deserialize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 
 const DEFAULTS: &str = include_str!("../assets/theme.toml");
+
+/// What a theme replaces in the defaults.
+fn colors(look: Look) -> &'static str {
+    match look {
+        Look::Night => "",
+        Look::Paper => include_str!("../assets/themes/paper.toml"),
+        Look::Mono => include_str!("../assets/themes/mono.toml"),
+    }
+}
 
 #[derive(Deserialize)]
 struct Raw {
@@ -20,6 +31,8 @@ struct Raw {
     error: String,
     added: String,
     fox: String,
+    fox_cheek: String,
+    fox_eye: String,
     code_keyword: String,
     code_string: String,
     code_number: String,
@@ -47,6 +60,8 @@ pub struct Theme {
     pub error: Color32,
     pub added: Color32,
     pub fox: Color32,
+    pub fox_cheek: Color32,
+    pub fox_eye: Color32,
     pub code_keyword: Color32,
     pub code_string: Color32,
     pub code_number: Color32,
@@ -61,19 +76,26 @@ pub struct Theme {
     pub empty: f32,
 }
 
-static THEME: OnceLock<Theme> = OnceLock::new();
+/// All themes, in the order of [`Look::ALL`].
+static THEMES: OnceLock<Vec<Theme>> = OnceLock::new();
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
 /// The active theme.
 pub fn t() -> &'static Theme {
-    THEME.get_or_init(|| parse(None).expect("the built-in theme is valid"))
+    &THEMES.get_or_init(|| all(None).expect("the built-in themes are valid"))[ACTIVE.load(Ordering::Relaxed)]
+}
+
+fn all(user: Option<&str>) -> Result<Vec<Theme>, String> {
+    Look::ALL.iter().map(|l| parse(*l, user)).collect()
 }
 
 fn color(name: &str, s: &str) -> Result<Color32, String> {
     Color32::from_hex(s).map_err(|_| format!("theme.toml: {name} = \"{s}\" is not a #rrggbb color"))
 }
 
-fn parse(user: Option<&str>) -> Result<Theme, String> {
+fn parse(look: Look, user: Option<&str>) -> Result<Theme, String> {
     let mut table: toml::Table = DEFAULTS.parse().map_err(|e| format!("built-in theme: {e}"))?;
+    table.extend(colors(look).parse::<toml::Table>().map_err(|e| format!("built-in theme: {e}"))?);
     if let Some(user) = user {
         let over: toml::Table = user.parse().map_err(|e| format!("theme.toml: {e}"))?;
         table.extend(over);
@@ -91,6 +113,8 @@ fn parse(user: Option<&str>) -> Result<Theme, String> {
         error: color("error", &r.error)?,
         added: color("added", &r.added)?,
         fox: color("fox", &r.fox)?,
+        fox_cheek: color("fox_cheek", &r.fox_cheek)?,
+        fox_eye: color("fox_eye", &r.fox_eye)?,
         code_keyword: color("code_keyword", &r.code_keyword)?,
         code_string: color("code_string", &r.code_string)?,
         code_number: color("code_number", &r.code_number)?,
@@ -106,13 +130,13 @@ fn parse(user: Option<&str>) -> Result<Theme, String> {
     })
 }
 
-/// Loads the theme. A broken user file gives the built-in theme and a message.
+/// Loads the themes. A broken user file gives the built-in ones and a message.
 pub fn init(user: Option<&str>) -> Option<String> {
-    let (theme, problem) = match parse(user) {
-        Ok(theme) => (theme, None),
-        Err(e) => (parse(None).expect("the built-in theme is valid"), Some(e)),
+    let (themes, problem) = match all(user) {
+        Ok(themes) => (themes, None),
+        Err(e) => (all(None).expect("the built-in themes are valid"), Some(e)),
     };
-    let _ = THEME.set(theme);
+    let _ = THEMES.set(themes);
     problem
 }
 
@@ -133,6 +157,7 @@ fn font_file(family: &str, style: &str) -> Option<Vec<u8>> {
     std::fs::read(String::from_utf8(out.stdout).ok()?).ok()
 }
 
+/// Loads the fonts and applies the active theme.
 pub fn apply(ctx: &egui::Context) {
     let t = t();
     let mut fonts = egui::FontDefinitions::default();
@@ -152,7 +177,17 @@ pub fn apply(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Monospace, normal);
     fonts.families.insert(FontFamily::Name("bold".into()), strong);
     ctx.set_fonts(fonts);
+    style(ctx);
+}
 
+/// Changes the colors of a running window.
+pub fn select(ctx: &egui::Context, look: Look) {
+    ACTIVE.store(look as usize, Ordering::Relaxed);
+    style(ctx);
+}
+
+fn style(ctx: &egui::Context) {
+    let t = t();
     ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|s| {
         for font in s.text_styles.values_mut() {
@@ -165,7 +200,7 @@ pub fn apply(ctx: &egui::Context) {
         s.spacing.scroll.floating_allocated_width = 0.0;
         s.interaction.tooltip_delay = 0.4;
         let v = &mut s.visuals;
-        v.dark_mode = true;
+        v.dark_mode = t.bg.intensity() < 0.5;
         v.panel_fill = t.bg;
         v.window_fill = t.surface;
         v.extreme_bg_color = t.bg;
@@ -208,14 +243,35 @@ mod tests {
 
     #[test]
     fn user_file_replaces_only_its_keys() {
-        let t = parse(Some("accent = \"#112233\"")).unwrap();
+        let t = parse(Look::Night, Some("accent = \"#112233\"")).unwrap();
         assert_eq!(t.accent, Color32::from_rgb(0x11, 0x22, 0x33));
         assert_eq!(t.bg, Color32::from_rgb(0x0b, 0x0d, 0x0c));
     }
 
     #[test]
     fn bad_values_are_reported() {
-        assert!(parse(Some("accent = \"purple\"")).unwrap_err().contains("accent"));
-        assert!(parse(Some("text = \"big\"")).is_err());
+        assert!(parse(Look::Night, Some("accent = \"purple\"")).unwrap_err().contains("accent"));
+        assert!(parse(Look::Night, Some("text = \"big\"")).is_err());
+    }
+
+    /// The usual contrast formula for text on a background.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let light = |c: Color32| {
+            let [r, g, b, _] = egui::Rgba::from(c).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        };
+        light(a).max(light(b)) / light(a).min(light(b))
+    }
+
+    #[test]
+    fn every_theme_is_readable() {
+        for (look, t) in Look::ALL.iter().zip(all(None).unwrap()) {
+            for bg in [t.bg, t.surface, t.raised] {
+                for ink in [t.ink, t.muted, t.accent, t.error, t.code_keyword, t.code_string, t.code_number, t.code_function] {
+                    assert!(contrast(ink, bg) >= 4.5, "{look:?}: {ink:?} on {bg:?} is {:.1}", contrast(ink, bg));
+                }
+            }
+            assert!(contrast(t.accent_ink, t.accent) >= 4.5);
+        }
     }
 }

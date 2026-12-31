@@ -1,8 +1,8 @@
-# Every color, size and font of Huli's window.
+# Every color, size and font of Huli's window, with the colors of the "night" theme.
+# The other themes are in themes/ and replace only colors.
 # To change something, put the same keys in ~/.config/huli/theme.toml and restart.
-# Only the keys you list there are replaced. Example: accent = "#7fd18b"
+# Only the keys you list there are replaced, in every theme. Example: accent = "#7fd18b"
 
-# Values from RustingStrata's page, dark mode, purple tint.
 bg = "#0b0d0c"
 surface = "#121514"
 raised = "#101312"
@@ -17,6 +17,8 @@ accent_ink = "#120a24"
 error = "#f08a80"
 added = "#7fd18b"
 fox = "#7fd18b"
+fox_cheek = "#d6dbd4"
+fox_eye = "#0b0d0c"
 
 # Code blocks. Comments use the muted color.
 code_keyword = "#8fb4e3"

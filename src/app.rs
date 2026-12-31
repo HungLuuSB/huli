@@ -3,12 +3,16 @@
 mod commands;
 mod view;
 
+use crate::files::{self, File, Source};
 use crate::process;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::skills::Skill;
 use crate::store::{Chat, Config, Disk, Message, Paths, Role, expand, title};
+use crate::theme;
 use eframe::egui;
 use std::collections::{HashMap, VecDeque};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -17,11 +21,22 @@ pub enum Event {
     /// The server Huli started has ended, with a message if that was unexpected.
     ServerExited(Option<String>),
     Unloaded(Option<String>),
+    /// The model was loaded again with other options.
+    Reloaded(Option<String>),
+    /// The file dialog closed, for this chat's draft.
+    Chosen(Draft, Vec<PathBuf>),
+    /// A file is ready to be sent, or cannot be used.
+    Added(Draft, Result<File, String>),
+    /// A small version of a kept picture.
+    Thumbnail(String, Option<egui::ColorImage>),
     Chat(u64, Update),
     ChatsLoaded(Vec<Chat>),
     Skills(Vec<Skill>),
     Problem(String),
 }
+
+/// The chat a draft belongs to. `None` is the new chat.
+type Draft = Option<String>;
 
 /// How the background threads reach the window.
 #[derive(Clone)]
@@ -76,12 +91,21 @@ pub struct App {
 
     stopping: bool,
     unloading: bool,
+    /// Loading the model again with other options.
+    reloading: bool,
     next_id: u64,
     /// Chats whose last message waits for the current reply to end.
     waiting: VecDeque<String>,
     chats: Vec<Chat>,
     current: Option<String>,
-    drafts: HashMap<Option<String>, String>,
+    drafts: HashMap<Draft, String>,
+    /// Files to send with the drafts.
+    attached: HashMap<Draft, Vec<File>>,
+    /// Files being read.
+    adding: usize,
+    choosing: bool,
+    /// The message of the open chat that the draft will replace.
+    editing: Option<usize>,
     skills: Vec<Skill>,
     problem: Option<String>,
     view: view::ViewState,
@@ -91,6 +115,7 @@ impl App {
     pub fn new(ctx: &egui::Context, paths: Paths, config: Config, problem: Option<String>) -> Self {
         let (tx, inbox) = channel();
         let events = Events { tx, ctx: ctx.clone() };
+        theme::select(ctx, config.theme);
         Self {
             poller: Poller::start(config.port, events.clone()),
             disk: Disk::start(paths.clone(), events.clone()),
@@ -104,11 +129,16 @@ impl App {
             server: None,
             stopping: false,
             unloading: false,
+            reloading: false,
             next_id: 0,
             waiting: VecDeque::new(),
             chats: Vec::new(),
             current: None,
             drafts: HashMap::new(),
+            attached: HashMap::new(),
+            adding: 0,
+            choosing: false,
+            editing: None,
             skills: Vec::new(),
             problem,
             view: view::ViewState::default(),
@@ -135,6 +165,30 @@ impl App {
                     }
                     self.poll_now();
                 }
+                Event::Reloaded(problem) => {
+                    self.reloading = false;
+                    if let Some(p) = problem {
+                        self.problem = Some(format!("loading the model failed: {p}"));
+                    }
+                    self.poller.refresh();
+                }
+                Event::Chosen(draft, paths) => {
+                    self.choosing = false;
+                    self.view.focus_input = true;
+                    for p in paths {
+                        self.add(draft.clone(), Source::Path(p));
+                    }
+                }
+                Event::Added(draft, file) => {
+                    self.adding -= 1;
+                    let gone = draft.as_ref().is_some_and(|id| self.chats.iter().all(|c| c.id != *id));
+                    match file {
+                        Ok(f) if gone => self.disk.remove(&[f]),
+                        Ok(f) => self.attached.entry(draft).or_default().push(f),
+                        Err(e) => self.problem = Some(e),
+                    }
+                }
+                Event::Thumbnail(copy, image) => self.view.thumbnail(copy, image),
                 Event::ChatsLoaded(saved) => {
                     let known: Vec<_> = self.chats.iter().map(|c| c.id.clone()).collect();
                     self.chats.extend(saved.into_iter().filter(|c| !known.contains(&c.id)));
@@ -153,7 +207,7 @@ impl App {
 
     /// Asks for the status often while something happens, and rarely otherwise.
     fn set_polling(&mut self, focused: bool) {
-        let busy = self.active.is_some() || self.server.is_some() && !self.snapshot.online() || self.unloading;
+        let busy = self.active.is_some() || self.server.is_some() && !self.snapshot.online() || self.unloading || self.reloading;
         let interval = Duration::from_millis(match (busy, focused) {
             (true, _) => 500,
             (_, true) => 2_000,
@@ -188,20 +242,23 @@ impl App {
     }
 
     fn can_send(&self) -> bool {
-        self.snapshot.online() && !self.is_busy()
+        self.snapshot.online() && !self.is_busy() && !self.reloading && self.adding == 0
     }
 
     /// Sends the draft of the open chat, or queues it behind the current reply.
     fn send(&mut self) {
         let text = self.drafts.get(&self.current).map(|d| d.trim().to_owned()).unwrap_or_default();
-        if text.is_empty() || !self.can_send() {
+        let attached = self.attached.get(&self.current).cloned().unwrap_or_default();
+        if text.is_empty() && attached.is_empty() || !self.can_send() {
             return;
         }
         self.drafts.remove(&self.current);
+        self.attached.remove(&self.current);
+        let editing = self.editing.take();
         let id = match self.current_chat() {
             Some(c) => c.id.clone(),
             None => {
-                let c = Chat::new(&text);
+                let c = Chat::new(if text.is_empty() { &attached[0].name } else { &text });
                 let id = c.id.clone();
                 self.chats.insert(0, c);
                 self.current = Some(id.clone());
@@ -210,10 +267,112 @@ impl App {
         };
         let mut message = Message::new(Role::User, text);
         message.prompt = self.with_skill(&message.text).unwrap_or_default();
-        let Some(chat) = self.chat_mut(&id) else { return };
+        message.files = attached;
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
+        if let Some(from) = editing.filter(|i| *i < chat.messages.len()) {
+            let mut old: Vec<File> = chat.messages.drain(from..).flat_map(|m| m.files).collect();
+            old.retain(|f| !message.files.contains(f));
+            self.disk.remove(&old);
+            self.view.forget(from);
+        }
         chat.messages.push(message);
         self.touch(&id);
         self.ask(id);
+    }
+
+    /// Puts the last question back into the message box. Nothing changes until it is sent.
+    fn edit(&mut self) {
+        let Some(chat) = self.current_chat() else { return };
+        let Some(i) = chat.messages.iter().rposition(|m| m.role == Role::User) else { return };
+        let (text, files) = (chat.messages[i].text.clone(), chat.messages[i].files.clone());
+        self.drafts.insert(self.current.clone(), text);
+        self.attached.insert(self.current.clone(), files);
+        self.editing = Some(i);
+        self.view.cursor_to_end = true;
+        self.view.focus_input = true;
+    }
+
+    /// Gives up the edit and leaves the chat as it was.
+    fn cancel_edit(&mut self) -> bool {
+        if self.editing.is_none() {
+            return false;
+        }
+        for f in self.attached.get(&self.current).cloned().unwrap_or_default() {
+            self.detach(&f);
+        }
+        self.attached.remove(&self.current);
+        self.drafts.remove(&self.current);
+        self.editing = None;
+        true
+    }
+
+    fn can_edit(&self) -> bool {
+        let blank = self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty());
+        blank && self.editing.is_none() && !self.is_busy() && self.attached.get(&self.current).is_none_or(Vec::is_empty)
+    }
+
+    /// Prepares a file for a draft.
+    fn add(&mut self, draft: Draft, source: Source) {
+        self.adding += 1;
+        let (folder, events) = (self.paths.files(), self.events.clone());
+        std::thread::spawn(move || events.send(Event::Added(draft, files::add(source, &folder))));
+    }
+
+    /// Takes a file out of the draft. A copy that a message still uses stays.
+    fn detach(&mut self, file: &File) {
+        if let Some(files) = self.attached.get_mut(&self.current) {
+            files.retain(|f| f != file);
+        }
+        if !self.chats.iter().flat_map(|c| &c.messages).any(|m| m.files.contains(file)) {
+            self.disk.remove(std::slice::from_ref(file));
+        }
+    }
+
+    fn choose_files(&mut self) {
+        if std::mem::replace(&mut self.choosing, true) {
+            return;
+        }
+        let (draft, events) = (self.current.clone(), self.events.clone());
+        std::thread::spawn(move || {
+            let paths = rfd::FileDialog::new().set_title("add files").pick_files().unwrap_or_default();
+            events.send(Event::Chosen(draft, paths));
+        });
+    }
+
+    /// Adds the picture that was copied last.
+    fn add_clipboard(&mut self) {
+        self.add_from("there is no picture in the clipboard", || {
+            let p = arboard::Clipboard::new().ok()?.get_image().ok()?;
+            let image = egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.bytes);
+            Some(Source::Pixels(image.into()))
+        });
+    }
+
+    /// Lets the user mark a part of the screen, and adds it as a picture.
+    fn add_screenshot(&mut self) {
+        self.add_from("no part of the screen was marked", || {
+            let area = Command::new("slurp").stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
+            let area = String::from_utf8(area.stdout).ok()?;
+            let shot = Command::new("grim").args(["-g", area.trim(), "-"]).output().ok().filter(|o| o.status.success())?;
+            Some(Source::Bytes(shot.stdout))
+        });
+    }
+
+    fn add_from(&mut self, nothing: &'static str, get: impl FnOnce() -> Option<Source> + Send + 'static) {
+        self.adding += 1;
+        let (draft, folder, events) = (self.current.clone(), self.paths.files(), self.events.clone());
+        std::thread::spawn(move || {
+            let file = get().ok_or_else(|| nothing.to_owned()).and_then(|s| files::add(s, &folder));
+            events.send(Event::Added(draft, file));
+        });
+    }
+
+    /// Asks for the small versions of pictures that are about to be shown.
+    fn load_thumbnails(&mut self) {
+        for copy in std::mem::take(&mut self.view.wanted) {
+            let (path, events) = (self.paths.files().join(&copy), self.events.clone());
+            std::thread::spawn(move || events.send(Event::Thumbnail(copy, files::thumbnail(&path, 480))));
+        }
     }
 
     /// Asks again for the last message, after its reply failed or was stopped.
@@ -248,15 +407,17 @@ impl App {
                 temperature: self.config.temperature,
                 thinking: self.config.thinking,
                 thinking_budget: self.config.thinking_budget,
+                sampling: self.config.sampling.clone(),
+                files: self.paths.files(),
             };
             let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { continue };
-            let body = server::body(&options, &chat.messages).to_string();
+            let history = chat.messages.clone();
             chat.messages.push(Message::new(Role::Assistant, String::new()));
             self.next_id += 1;
             self.active = Some(Active {
                 id: self.next_id,
                 chat: id,
-                _request: Request::start(self.next_id, options.port, body, self.events.clone()),
+                _request: Request::start(self.next_id, options, history, self.events.clone()),
                 sent: Instant::now(),
                 first: None,
                 tokens: 0,
@@ -348,6 +509,7 @@ impl App {
             if draft.trim().is_empty() {
                 *draft = m.text;
             }
+            self.attached.entry(self.current.clone()).or_default().extend(m.files);
         }
     }
 
@@ -371,9 +533,14 @@ impl App {
 
     fn delete(&mut self, id: &str) {
         self.waiting.retain(|w| w != id);
-        self.chats.retain(|c| c.id != id);
+        let draft = Some(id.to_owned());
+        let mut files = self.attached.remove(&draft).unwrap_or_default();
+        if let Some(i) = self.chats.iter().position(|c| c.id == id) {
+            files.extend(self.chats.remove(i).messages.into_iter().flat_map(|m| m.files));
+        }
         self.disk.delete(id);
-        self.drafts.remove(&Some(id.to_owned()));
+        self.disk.remove(&files);
+        self.drafts.remove(&draft);
         if self.current.as_deref() == Some(id) {
             self.open(None);
         }
@@ -384,6 +551,7 @@ impl App {
     }
 
     fn open(&mut self, id: Option<String>) {
+        self.cancel_edit();
         self.current = id;
         self.view.opened();
     }
@@ -412,6 +580,12 @@ impl App {
         server::unload(self.config.port, self.events.clone());
     }
 
+    /// Changes how many tokens the model guesses ahead. This loads it again.
+    fn set_mtp(&mut self, drafts: u64) {
+        self.reloading = true;
+        server::set_mtp(self.config.port, self.snapshot.model_id.clone(), drafts, self.events.clone());
+    }
+
     fn set_config(&mut self, config: Config) {
         if config.port != self.config.port {
             self.poller = Poller::start(config.port, self.events.clone());
@@ -426,6 +600,7 @@ impl App {
     fn progress(&self) -> String {
         let s = &self.snapshot;
         match s.state {
+            _ if self.reloading => "loading the model…".into(),
             State::Loading | State::Unloaded => "loading the model…".into(),
             State::Reading if s.reading.1 > 0 => format!("reading the message, {} of {} tokens…", s.reading.0, s.reading.1),
             State::Generating if self.active.as_ref().is_some_and(|a| a.sent.elapsed().as_secs() >= 2) => {
@@ -447,6 +622,10 @@ impl Drop for App {
             }
             self.finish();
         }
+        self.cancel_edit();
+        for f in std::mem::take(&mut self.attached).into_values() {
+            self.disk.remove(&f);
+        }
     }
 }
 
@@ -454,6 +633,10 @@ impl eframe::App for App {
     /// Also runs while the window is hidden, so replies continue there.
     fn logic(&mut self, _ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.update();
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        theme::t().bg.to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

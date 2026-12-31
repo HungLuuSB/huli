@@ -2,7 +2,7 @@
 
 use super::{App, Mode};
 use crate::server::State;
-use crate::store::{Role, Thinking};
+use crate::store::{Look, Role, Thinking};
 use eframe::egui;
 
 #[derive(Clone, PartialEq)]
@@ -10,6 +10,9 @@ enum Action {
     New,
     Think,
     Level(Thinking),
+    Themes,
+    Theme(Look),
+    Add,
     Retry,
     Copy,
     Unload,
@@ -18,10 +21,12 @@ enum Action {
     Skill(String),
 }
 
-const ALL: [(&str, &str, Action); 7] = [
+const ALL: [(&str, &str, Action); 9] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/thinking", "choose how long the model thinks", Action::Think),
+    ("/theme", "choose the colors", Action::Themes),
+    ("/add", "add files or pictures", Action::Add),
     ("/retry", "ask for the last reply again", Action::Retry),
     ("/copy", "copy the last reply", Action::Copy),
     ("/unload", "free the video memory", Action::Unload),
@@ -36,6 +41,14 @@ pub struct Command {
     /// Whether it can be used right now.
     pub ready: bool,
     action: Action,
+}
+
+pub fn about_theme(look: Look) -> &'static str {
+    match look {
+        Look::Night => "near black with purple",
+        Look::Paper => "light, warm paper",
+        Look::Mono => "black, white and gray",
+    }
 }
 
 pub fn about(level: Thinking) -> &'static str {
@@ -65,6 +78,18 @@ impl App {
                     note: if *l == self.config.thinking { "now".into() } else { String::new() },
                     ready: true,
                     action: Action::Level(*l),
+                })
+                .collect();
+        }
+        if let Some(name) = typed.strip_prefix("/theme ") {
+            let fits = Look::ALL.iter().filter(|l| l.name().starts_with(name.trim()));
+            return fits
+                .map(|l| Command {
+                    name: format!("/theme {}", l.name()),
+                    about: about_theme(*l).into(),
+                    note: if *l == self.config.theme { "now".into() } else { String::new() },
+                    ready: true,
+                    action: Action::Theme(*l),
                 })
                 .collect();
         }
@@ -119,6 +144,7 @@ impl App {
         self.view.focus_input = true;
         let start = match &command.action {
             Action::Think => Some("/thinking ".to_owned()),
+            Action::Themes => Some("/theme ".to_owned()),
             Action::Skill(name) => Some(format!("/{name} ")),
             _ => None,
         };
@@ -134,6 +160,8 @@ impl App {
                 self.open(None);
             }
             Action::Level(level) => self.set_thinking(level),
+            Action::Theme(look) => self.set_theme(ctx, look),
+            Action::Add => self.choose_files(),
             Action::Retry => self.retry(),
             Action::Copy => {
                 if let Some(text) = self.last_reply() {
@@ -142,8 +170,15 @@ impl App {
             }
             Action::Unload => self.unload(),
             Action::Settings => self.view.settings = Some(self.config.clone()),
-            Action::Think | Action::Skill(_) => {}
+            Action::Think | Action::Themes | Action::Skill(_) => {}
         }
+    }
+
+    pub fn set_theme(&mut self, ctx: &egui::Context, look: Look) {
+        crate::theme::select(ctx, look);
+        let mut config = self.config.clone();
+        config.theme = look;
+        self.set_config(config);
     }
 
     pub fn set_thinking(&mut self, level: Thinking) {

@@ -3,9 +3,11 @@
 
 use crate::app::{Event, Events};
 use crate::http::{Closer, Conn};
-use crate::store::{Message, Role, Thinking};
+use crate::files;
+use crate::store::{Message, Role, Sampling, Thinking};
 use serde_json::{Value, json};
 use std::io::BufRead;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -35,6 +37,12 @@ pub struct Snapshot {
     pub device: String,
     pub model: String,
     pub model_size: u64,
+    /// The model's full name on the server, to load it again.
+    pub model_id: String,
+    /// Whether the model reads pictures.
+    pub images: bool,
+    /// Tokens guessed ahead per step, when the server says so.
+    pub mtp: Option<u64>,
     pub last_error: Option<String>,
     /// Prompt tokens read so far and in total, while reading.
     pub reading: (u64, u64),
@@ -59,13 +67,13 @@ fn tenths(bytes: &Value) -> u64 {
     (bytes.as_f64().unwrap_or(0.0) / 1024f64.powi(3) * 10.0).round() as u64
 }
 
-fn snapshot(port: u16, models: &mut Option<(String, u64)>) -> Snapshot {
+fn snapshot(port: u16, models: &mut Option<Model>) -> Snapshot {
     let Some(s) = get(port, "/api/stats") else {
         *models = None;
         return Snapshot { state: State::Offline, ..Default::default() };
     };
     if models.is_none() {
-        *models = get(port, "/api/models").and_then(|m| model_name(&m));
+        *models = get(port, "/api/models").and_then(|m| model(&m));
     }
     let state = match s["state"].as_str() {
         _ if s["loading"] == true => State::Loading,
@@ -77,8 +85,7 @@ fn snapshot(port: u16, models: &mut Option<(String, u64)>) -> Snapshot {
     };
     let experts = (s["experts"][0].as_u64(), s["experts"][1].as_u64());
     let device = [s["backend"].as_str(), s["device"].as_str()];
-    let (model, model_size) =
-        models.clone().unwrap_or_else(|| (s["model"].as_str().unwrap_or("").to_owned(), 0));
+    let m = models.clone().unwrap_or_else(|| Model { name: s["model"].as_str().unwrap_or("").to_owned(), ..Default::default() });
     Snapshot {
         state,
         ctx: s["ctx"].as_u64().unwrap_or(0),
@@ -88,8 +95,11 @@ fn snapshot(port: u16, models: &mut Option<(String, u64)>) -> Snapshot {
             _ => None,
         },
         device: device.into_iter().flatten().collect::<Vec<_>>().join(" · ").to_lowercase(),
-        model,
-        model_size,
+        model: m.name,
+        model_size: m.bytes,
+        model_id: m.id,
+        images: m.images,
+        mtp: m.mtp,
         last_error: s["last_error"].as_str().map(str::to_owned),
         reading: match state {
             State::Reading => (
@@ -101,8 +111,18 @@ fn snapshot(port: u16, models: &mut Option<(String, u64)>) -> Snapshot {
     }
 }
 
-/// The loaded model's file name without the split suffix, and its size.
-fn model_name(models: &Value) -> Option<(String, u64)> {
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Model {
+    /// The file name without folder and split suffix.
+    name: String,
+    id: String,
+    bytes: u64,
+    images: bool,
+    mtp: Option<u64>,
+}
+
+/// The loaded model.
+fn model(models: &Value) -> Option<Model> {
     let list = models["models"].as_array()?;
     let m = list
         .iter()
@@ -116,15 +136,21 @@ fn model_name(models: &Value) -> Option<(String, u64)> {
         }
         _ => name,
     };
-    Some((name.to_owned(), m["bytes"].as_u64().unwrap_or(0)))
+    Some(Model {
+        name: name.to_owned(),
+        id: id.to_owned(),
+        bytes: m["bytes"].as_u64().unwrap_or(0),
+        images: m["image"] == true,
+        mtp: models["options"]["mtp"].as_u64(),
+    })
 }
 
 /// Polls the server's status, and sends a snapshot only when it changed.
-pub struct Poller(Sender<Duration>);
+pub struct Poller(Sender<Option<Duration>>);
 
 impl Poller {
     pub fn start(port: u16, events: Events) -> Self {
-        let (tx, rx): (Sender<Duration>, Receiver<Duration>) = channel();
+        let (tx, rx): (Sender<_>, Receiver<Option<Duration>>) = channel();
         std::thread::spawn(move || {
             let mut every = Duration::from_secs(2);
             let mut last = Snapshot::default();
@@ -136,7 +162,8 @@ impl Poller {
                     events.send(Event::Server(now));
                 }
                 match rx.recv_timeout(every) {
-                    Ok(d) => every = d,
+                    Ok(Some(d)) => every = d,
+                    Ok(None) => models = None,
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
@@ -147,7 +174,12 @@ impl Poller {
 
     /// Polls now, and then at this interval.
     pub fn every(&self, interval: Duration) {
-        let _ = self.0.send(interval);
+        let _ = self.0.send(Some(interval));
+    }
+
+    /// Polls now, and asks again which model is loaded and how.
+    pub fn refresh(&self) {
+        let _ = self.0.send(None);
     }
 }
 
@@ -161,6 +193,18 @@ pub fn unload(port: u16, events: Events) {
     });
 }
 
+/// Loads the model again with another number of tokens to guess ahead (MTP).
+pub fn set_mtp(port: u16, model: String, drafts: u64, events: Events) {
+    std::thread::spawn(move || {
+        let body = json!({"model": model, "options": {"mtp": drafts}}).to_string();
+        let result = Conn::open(port, Some(Duration::from_secs(600)))
+            .and_then(|c| c.send("POST", "/api/load", Some(&body)))
+            .map_err(|e| e.to_string())
+            .and_then(|r| if r.status == 200 { Ok(()) } else { Err(error_text(r.status, &r.text().unwrap_or_default())) });
+        events.send(Event::Reloaded(result.err()));
+    });
+}
+
 #[derive(Clone, Debug)]
 pub struct Options {
     pub port: u16,
@@ -170,6 +214,14 @@ pub struct Options {
     pub thinking: Thinking,
     /// Thinking tokens at most. 0 leaves the server's own limit.
     pub thinking_budget: u32,
+    pub sampling: Sampling,
+    /// Where the files of the messages are.
+    pub files: PathBuf,
+}
+
+/// A setting as the user sees it, without the rounding noise of a 32-bit number.
+fn exact(v: f32) -> f64 {
+    (v as f64 * 1000.0).round() / 1000.0
 }
 
 /// The request body for a conversation.
@@ -182,7 +234,7 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
         match m.role {
             Role::User => {
                 let text = if m.prompt.is_empty() { &m.text } else { &m.prompt };
-                messages.push(json!({"role": "user", "content": text}));
+                messages.push(json!({"role": "user", "content": files::content(text, &m.files, &o.files)}));
             }
             Role::Assistant if m.text.is_empty() => {}
             // The thinking goes back too: the server then finds the same text in its
@@ -198,15 +250,34 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
     if think && o.thinking_budget > 0 {
         kwargs["thinking_budget"] = o.thinking_budget.into();
     }
-    json!({
+    let mut body = json!({
         "model": o.model,
         "stream": true,
         "stream_options": {"include_usage": true},
-        "temperature": (o.temperature as f64 * 100.0).round() / 100.0,
+        "temperature": exact(o.temperature),
         "reasoning_effort": o.thinking.name(),
         "chat_template_kwargs": kwargs,
         "messages": messages,
-    })
+    });
+    let s = &o.sampling;
+    let numbers = [
+        ("top_p", s.top_p),
+        ("min_p", s.min_p),
+        ("repeat_penalty", s.repeat_penalty),
+        ("presence_penalty", s.presence_penalty),
+        ("frequency_penalty", s.frequency_penalty),
+        ("dry_multiplier", s.dry_multiplier),
+    ];
+    for (name, v) in numbers.into_iter().filter(|(_, v)| *v != 0.0) {
+        body[name] = exact(v).into();
+    }
+    for (name, v) in [("top_k", s.top_k), ("max_tokens", s.max_tokens)].into_iter().filter(|(_, v)| *v != 0) {
+        body[name] = v.into();
+    }
+    if !s.stop.is_empty() {
+        body["stop"] = json!([s.stop]);
+    }
+    body
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,7 +305,7 @@ pub struct Request {
 }
 
 impl Request {
-    pub fn start(id: u64, port: u16, body: String, events: Events) -> Self {
+    pub fn start(id: u64, options: Options, history: Vec<Message>, events: Events) -> Self {
         let stopped = Arc::new(AtomicBool::new(false));
         let closer = Arc::new(Mutex::new(None));
         let (s, c) = (stopped.clone(), closer.clone());
@@ -244,7 +315,7 @@ impl Request {
                     events.send(Event::Chat(id, u));
                 }
             };
-            let end = match stream(port, &body, &s, &c, &send) {
+            let end = match stream(&options, &history, &s, &c, &send) {
                 Ok(stats) => Update::Done(stats),
                 Err(e) => Update::Failed(e),
             };
@@ -263,15 +334,24 @@ impl Drop for Request {
     }
 }
 
+/// The server refuses more by default.
+const LARGEST_REQUEST: usize = 8 * 1024 * 1024;
+
 fn stream(
-    port: u16,
-    body: &str,
+    options: &Options,
+    history: &[Message],
     stopped: &AtomicBool,
     closer: &Mutex<Option<Closer>>,
     send: &dyn Fn(Update),
 ) -> Result<Stats, String> {
+    let body = body(options, history).to_string();
+    if body.len() > LARGEST_REQUEST {
+        return Err("the pictures and files of this chat are more than the server takes at once (8 MB). \
+                    Start a new chat for more."
+            .into());
+    }
     // No read timeout: the answer can wait for the model to load.
-    let conn = Conn::open(port, None).map_err(|_| "the server is off".to_owned())?;
+    let conn = Conn::open(options.port, None).map_err(|_| "the server is off".to_owned())?;
     {
         let mut slot = closer.lock().unwrap();
         if stopped.load(Ordering::SeqCst) {
@@ -279,7 +359,7 @@ fn stream(
         }
         *slot = conn.closer().ok();
     }
-    let r = conn.send("POST", "/v1/chat/completions", Some(body)).map_err(|e| format!("request failed: {e}"))?;
+    let r = conn.send("POST", "/v1/chat/completions", Some(&body)).map_err(|e| format!("request failed: {e}"))?;
     if r.status != 200 {
         let status = r.status;
         return Err(error_text(status, &r.text().unwrap_or_default()));
@@ -382,15 +462,25 @@ mod tests {
 
     #[test]
     fn model_names_lose_folder_and_split_suffix() {
-        let m = json!({"models": [{"id": "/m/Fox-35B-IQ3-00001-of-00002.gguf", "bytes": 5, "loaded": true}]});
-        assert_eq!(model_name(&m), Some(("Fox-35B-IQ3".into(), 5)));
+        let m = json!({"models": [{"id": "/m/Fox-35B-IQ3-00001-of-00002.gguf", "bytes": 5, "loaded": true, "image": true}], "options": {"mtp": 1}});
+        let m = model(&m).unwrap();
+        assert_eq!((m.name.as_str(), m.bytes, m.images, m.mtp), ("Fox-35B-IQ3", 5, true, Some(1)));
         let m = json!({"models": [{"id": "/m/tiny.gguf", "bytes": 1, "loaded": false}]});
-        assert_eq!(model_name(&m), Some(("tiny".into(), 1)));
+        assert_eq!(model(&m).unwrap().name, "tiny");
     }
 
     #[test]
     fn history_keeps_thinking_and_skips_empty_replies() {
-        let o = Options { port: 1, model: "m".into(), system: " ".into(), temperature: 0.7, thinking: Thinking::Low, thinking_budget: 0 };
+        let mut o = Options {
+            port: 1,
+            model: "m".into(),
+            system: " ".into(),
+            temperature: 0.7,
+            thinking: Thinking::Low,
+            thinking_budget: 0,
+            sampling: Sampling::default(),
+            files: PathBuf::new(),
+        };
         let mut reply = Message::new(Role::Assistant, "hi".into());
         reply.thinking = "greet".into();
         let h = [Message::new(Role::User, "hey".into()), reply, Message::new(Role::Assistant, String::new())];
@@ -402,5 +492,10 @@ mod tests {
         assert_eq!(b["chat_template_kwargs"], json!({"enable_thinking": true}));
         assert_eq!(b["reasoning_effort"], "low");
         assert_eq!(b["temperature"], json!(0.7));
+        assert!(["top_p", "top_k", "min_p", "max_tokens", "stop"].iter().all(|k| b[k].is_null()), "left to the server");
+        o.sampling = Sampling { top_p: 0.95, top_k: 20, max_tokens: 300, stop: "END".into(), ..Default::default() };
+        let b = body(&o, &h);
+        assert_eq!((&b["top_p"], &b["top_k"], &b["max_tokens"], &b["stop"]), (&json!(0.95), &json!(20), &json!(300), &json!(["END"])));
+        assert!(b["min_p"].is_null());
     }
 }

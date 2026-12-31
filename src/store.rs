@@ -1,6 +1,7 @@
 //! Saved chats and settings. One thread does all disk work.
 
 use crate::app::{Event, Events};
+use crate::files::File;
 use crate::skills;
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -25,6 +26,8 @@ pub struct Message {
     /// What was sent instead of the text, when a skill was used.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub prompt: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<File>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub thinking: String,
     pub think_ms: u64,
@@ -54,6 +57,7 @@ impl Message {
             role,
             text,
             prompt: String::new(),
+            files: Vec::new(),
             thinking: String::new(),
             think_ms: 0,
             at: chrono::Local::now().timestamp(),
@@ -110,7 +114,24 @@ pub struct Config {
     pub thinking: Thinking,
     /// Thinking tokens at most. 0 leaves the server's own limit.
     pub thinking_budget: u32,
+    pub theme: Look,
+    pub sampling: Sampling,
     pub layout: Layout,
+}
+
+/// More parameters for the model. 0 or an empty text leaves the server's own value.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sampling {
+    pub top_p: f32,
+    pub top_k: u32,
+    pub min_p: f32,
+    pub repeat_penalty: f32,
+    pub presence_penalty: f32,
+    pub frequency_penalty: f32,
+    pub dry_multiplier: f32,
+    pub max_tokens: u32,
+    pub stop: String,
 }
 
 /// How the window is arranged.
@@ -175,6 +196,7 @@ macro_rules! choice {
 // How long the model reasons before it answers. The server treats any other name
 // like "high".
 choice!(Thinking: Off, Low, High, Xhigh);
+choice!(Look: Night, Paper, Mono);
 choice!(Preset: Focus, Normal, Full);
 choice!(Sidebar: Left, Right, Hidden);
 choice!(Messages: Plain, Boxes);
@@ -190,6 +212,8 @@ impl Default for Config {
             temperature: 0.7,
             thinking: Thinking::Off,
             thinking_budget: 0,
+            theme: Look::Night,
+            sampling: Sampling::default(),
             layout: Layout::default(),
         }
     }
@@ -226,6 +250,11 @@ impl Paths {
         self.config.join("config.toml")
     }
 
+    /// Copies of the files that were added to messages.
+    pub fn files(&self) -> PathBuf {
+        self.data.join("files")
+    }
+
     fn chats(&self) -> PathBuf {
         self.data.join("chats")
     }
@@ -254,6 +283,8 @@ pub fn load_config(paths: &Paths) -> (Config, Option<String>) {
 enum Job {
     Save(Box<Chat>),
     Delete(String),
+    /// Copies of files that no message needs any more.
+    Remove(Vec<String>),
     Config(Box<Config>),
     Skills,
 }
@@ -283,10 +314,8 @@ impl Disk {
                     Job::Save(c) => serde_json::to_vec_pretty(c)
                         .map_err(io::Error::other)
                         .and_then(|b| write(&paths.chats().join(format!("{}.json", c.id)), &b)),
-                    Job::Delete(id) => match fs::remove_file(paths.chats().join(format!("{id}.json"))) {
-                        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-                        _ => Ok(()),
-                    },
+                    Job::Delete(id) => remove(&paths.chats().join(format!("{id}.json"))),
+                    Job::Remove(copies) => copies.iter().try_for_each(|c| remove(&paths.files().join(c))),
                     Job::Config(c) => toml::to_string_pretty(c)
                         .map_err(io::Error::other)
                         .and_then(|s| write(&paths.settings(), s.as_bytes())),
@@ -295,6 +324,7 @@ impl Disk {
                     let what = match job {
                         Job::Save(_) => "save the chat",
                         Job::Delete(_) => "delete the chat",
+                        Job::Remove(_) => "delete the copy of a file",
                         Job::Config(_) => "save the settings",
                         Job::Skills => "read the skills",
                     };
@@ -319,6 +349,12 @@ impl Disk {
         self.send(Job::Delete(id.to_owned()));
     }
 
+    pub fn remove(&self, files: &[File]) {
+        if !files.is_empty() {
+            self.send(Job::Remove(files.iter().map(|f| f.copy.clone()).collect()));
+        }
+    }
+
     /// Reads the skills again, so that edited ones are up to date.
     pub fn load_skills(&self) {
         self.send(Job::Skills);
@@ -339,8 +375,15 @@ impl Drop for Disk {
     }
 }
 
+fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Writes a private file, replacing the old one only once the new one is complete.
-fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let dir = path.parent().ok_or_else(|| io::Error::other("no folder"))?;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
     let tmp = path.with_extension("tmp");

@@ -8,6 +8,9 @@ without any web engine.
 - Markdown, tables, and code blocks with syntax highlighting and a copy button
 - Thinking off, low, high or xhigh, collapsed in the reply
 - Commands: type `/` for a list
+- Pictures, videos, text files and PDFs can be added to a message: with `+`, or paste a picture
+- Settings for the model: temperature, top p, top k, min p, penalties, limits and MTP
+- Three themes: night, paper and mono
 - Chats are saved locally, and can be renamed, deleted and found by title
 - One request at a time: a second chat waits for the first
 - Starts and stops the model server, and frees the video memory on request
@@ -22,6 +25,8 @@ when you click them.
 - RustingStrata as the model server
 - A recent stable Rust toolchain to build
 - `fontconfig`, and optionally the JetBrainsMono Nerd Font
+- Optional: `poppler` to add PDFs, `grim` and `slurp` to add screenshots, and
+  `ffmpeg` for the server to read videos
 
 ## Install
 
@@ -53,7 +58,8 @@ Huli only stops a server it started itself, and does so when it closes.
 |---|---|
 | Enter | send |
 | Shift+Enter | new line |
-| Esc | stop the reply |
+| Esc | cancel an edit, or stop the reply |
+| Ctrl+V | paste text or a picture |
 | Ctrl+N | new chat |
 | Ctrl+B | show or hide the sidebar |
 
@@ -63,6 +69,8 @@ Huli only stops a server it started itself, and does so when it closes.
 |---|---|
 | `/new`, `/clear` | start a new chat with an empty context, the old one stays in the list |
 | `/thinking low` | set the thinking: `off`, `low`, `high` or `xhigh` |
+| `/theme paper` | change the colors: `night`, `paper` or `mono` |
+| `/add` | add files or pictures |
 | `/retry` | ask for the last reply again |
 | `/copy` | copy the last reply |
 | `/unload` | free the video memory |
@@ -83,6 +91,7 @@ a skill instead of doing them.
 | `~/.config/huli/config.toml` | settings |
 | `~/.config/huli/theme.toml` | your colors and sizes, optional |
 | `~/.local/share/huli/chats/` | saved chats, one JSON file each |
+| `~/.local/share/huli/files/` | copies of files added to messages, deleted with their chat |
 | `~/.local/share/huli/server.log` | output of the server Huli started |
 
 To change a color, copy its line from [assets/theme.toml](assets/theme.toml) into

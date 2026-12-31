@@ -3,7 +3,7 @@
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use eframe::egui::{Event, Key, Modifiers, OutputCommand};
+use eframe::egui::{Color32, ColorImage, Event, Key, Modifiers, OutputCommand};
 use huli::app::App;
 use huli::store::{Config, Paths};
 use huli::theme;
@@ -23,6 +23,7 @@ struct Seen {
     most_at_once: AtomicUsize,
     disconnects: AtomicUsize,
     unloads: AtomicUsize,
+    mtp: AtomicUsize,
 }
 
 /// Answers "slow" messages slowly, refuses "refuse" once, and echoes the rest.
@@ -60,14 +61,22 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
     match first.split(' ').nth(1).unwrap_or("") {
         "/api/stats" => json("200 OK", json!({"state": "idle", "ctx": 65536, "vram": [5e9, 6e9], "experts": [18, 82],
             "loading": false, "unloaded": seen.unloads.load(SeqCst) > 0, "backend": "cuda", "device": "Test GPU"})),
-        "/api/models" => json("200 OK", json!({"models": [{"id": "/m/Fox-1B-00001-of-00002.gguf", "bytes": 1u64 << 30, "loaded": true}]})),
+        "/api/models" => json("200 OK", json!({"models": [{"id": "/m/Fox-1B-00001-of-00002.gguf", "bytes": 1u64 << 30, "loaded": true, "image": true}],
+            "options": {"mtp": seen.mtp.load(SeqCst)}})),
+        "/api/load" => {
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(body["model"], "/m/Fox-1B-00001-of-00002.gguf");
+            seen.mtp.store(body["options"]["mtp"].as_u64().unwrap() as usize, SeqCst);
+            json("200 OK", json!({"loaded": "fox"}))
+        }
         "/api/unload" => {
             seen.unloads.fetch_add(1, SeqCst);
             json("200 OK", json!({"success": true}))
         }
         "/v1/chat/completions" => {
             let body: Value = serde_json::from_slice(&body).unwrap();
-            let last = body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned();
+            let last = body["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+            let last = last.as_str().or(last[0]["text"].as_str()).unwrap_or("a picture").to_owned();
             let again = seen.chats.lock().unwrap().contains(&body);
             seen.chats.lock().unwrap().push(body);
             if last.contains("refuse") && !again {
@@ -151,6 +160,7 @@ impl Window {
     #[track_caller]
     fn click(&mut self, label: &str) {
         self.see(label);
+        self.h.run_steps(2); // a new line in the message box moves things once more
         self.h.get_by_label(label).click();
         self.h.run_steps(3);
     }
@@ -483,6 +493,133 @@ fn skills_are_commands_that_add_their_instructions() {
     assert_eq!(w.saved()[0]["messages"][0]["prompt"], sent);
 }
 
+fn picture() -> Event {
+    Event::PasteImage(Arc::new(ColorImage::filled([80, 40], Color32::RED)))
+}
+
+fn copies(w: &Window) -> usize {
+    std::fs::read_dir(w.dir.join("data/files")).map_or(0, |d| d.count())
+}
+
+#[test]
+fn pasted_pictures_are_sent_kept_and_deleted() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("pictures", port, "none");
+    w.see("ready");
+    // Taken out again: nothing stays behind.
+    w.h.event(picture());
+    w.click("remove picture");
+    w.until("the copy to go", |_| std::fs::read_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("pictures/data/files")).unwrap().count() == 0);
+
+    w.h.event(picture());
+    w.see("remove picture");
+    w.say("what is this?");
+    w.see("echo: what is this?");
+    w.see("ready");
+    let sent = seen.chats.lock().unwrap()[0]["messages"][1]["content"].clone();
+    assert_eq!(sent[0]["text"], "what is this?");
+    assert!(sent[1]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+    assert!(!w.shows("remove picture") && w.h.query_by_label("picture").is_some());
+
+    // The second question sends the same start again, so the server's cache fits.
+    w.say("and now?");
+    w.see("echo: and now?");
+    assert_eq!(seen.chats.lock().unwrap()[1]["messages"][1]["content"], sent);
+    assert_eq!(copies(&w), 1);
+
+    // A picture alone is a question too.
+    w.click("new chat");
+    w.h.event(picture());
+    w.see("remove picture");
+    w.click("send");
+    w.see("echo: a picture");
+    w.see("ready");
+    assert_eq!(copies(&w), 2);
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(2);
+    w.h.event(picture());
+    w.see("remove picture");
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::reopen(dir, port, "none");
+    w.see("what is this?");
+    assert_eq!(copies(&w), 2, "the unsent one is gone");
+    w.h.get_by_label("what is this?").hover();
+    w.h.run_steps(3);
+    w.click("delete chat");
+    w.click("delete");
+    w.until("the picture to go", |_| std::fs::read_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("pictures/data/files")).unwrap().count() == 1);
+}
+
+#[test]
+fn the_last_question_can_be_edited() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("edit", port, "none");
+    w.say("first");
+    w.see("echo: first");
+    w.say("secnd");
+    w.see("echo: secnd");
+    w.see("ready");
+    let edit = |w: &mut Window| {
+        w.h.get_all_by_label("secnd").last().unwrap().hover();
+        w.h.run_steps(3);
+        w.click("edit message");
+        w.see("esc cancels");
+    };
+    edit(&mut w);
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(!w.shows("esc cancels") && w.shows("echo: secnd"), "nothing changed");
+    edit(&mut w);
+    w.say(" fixed");
+    w.see("echo: secnd fixed");
+    w.see("ready");
+    assert_eq!(seen.chats.lock().unwrap()[2]["messages"].as_array().unwrap().len(), 4, "system, first, its reply, the new one");
+    let dir = w.dir.clone();
+    drop(w);
+    let w = Window::reopen(dir, port, "none");
+    let texts: Vec<_> = w.saved()[0]["messages"].as_array().unwrap().iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(texts, ["first", "echo: first", "secnd fixed", "echo: secnd fixed"]);
+}
+
+#[test]
+fn parameters_theme_and_mtp_can_be_set() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("parameters", port, "none");
+    w.see("ready");
+    w.click("settings");
+    w.see("text, pictures, video");
+    w.click("2");
+    w.until("the model to load", |_| seen.mtp.load(SeqCst) == 2);
+    w.until("the new value", |h| h.get_by_label("2").accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True));
+    w.click("paper");
+    w.h.get_by_label("stop at").scroll_to_me();
+    w.h.run_steps(4);
+    let row = w.h.get_by_label("stop at").rect();
+    w.h.get_all_by_role(eframe::egui::accesskit::Role::TextInput)
+        .find(|n| (n.rect().center().y - row.center().y).abs() < 8.0)
+        .expect("the input of this row")
+        .click();
+    w.h.run_steps(2);
+    w.write("END");
+    w.click("save");
+    w.click("close");
+    w.say("hello");
+    w.see("echo: hello");
+    let sent = seen.chats.lock().unwrap()[0].clone();
+    assert_eq!(sent["stop"], json!(["END"]));
+    assert!(sent["top_p"].is_null(), "untouched ones are left to the server");
+    w.see("ready");
+    w.write("/theme n");
+    w.see("/theme night");
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+    let file = w.dir.join("config/config.toml");
+    drop(w);
+    let saved = std::fs::read_to_string(file).unwrap();
+    assert!(saved.contains("theme = \"night\"") && saved.contains("stop = \"END\""), "{saved}");
+}
+
 /// Needs a real server: `cargo test -- --ignored`
 #[test]
 #[ignore = "needs a running model server on port 8080"]
@@ -511,4 +648,10 @@ fn talks_to_a_real_server() {
     w.write("Reply with only the word: done");
     w.h.key_press(Key::Enter);
     w.until("the third reply", |h| h.query_all_by_label_contains("one").count() >= 2 && h.query_by_label("send").is_some());
+    w.click("new chat");
+    w.h.event(picture());
+    w.see("remove picture");
+    w.write("Which color is this picture? Answer with one lowercase word.");
+    w.h.key_press(Key::Enter);
+    w.until("the color", |h| h.query_all_by_label_contains("red").next().is_some() && h.query_by_label("send").is_some());
 }

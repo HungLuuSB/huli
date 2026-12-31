@@ -1,0 +1,21 @@
+# A light theme: warm paper and dark ink. Keys that are missing here come from ../theme.toml.
+bg = "#f6f4ee"
+surface = "#ebe8de"
+raised = "#f1eee6"
+ink = "#292b27"
+muted = "#646860"
+line = "#d5d1c4"
+
+accent = "#6a49b8"
+accent_ink = "#fbf9ff"
+
+error = "#b0352a"
+added = "#2c7637"
+fox = "#4aa35b"
+fox_cheek = "#fdfcf8"
+fox_eye = "#292b27"
+
+code_keyword = "#2d5b99"
+code_string = "#3a7433"
+code_number = "#935410"
+code_function = "#1c736d"
