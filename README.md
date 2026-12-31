@@ -296,7 +296,7 @@ Bug reports and ideas are welcome in the [issues](https://github.com/HungLuuSB/h
 
 ## Support
 
-Huli is free and stays open source. If it is useful to you, you can
+Huli is free and open source. If it is useful to you, you can
 [sponsor its development](https://github.com/sponsors/HungLuuSB). A star helps too.
 
 ## License
