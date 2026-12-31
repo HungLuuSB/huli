@@ -139,7 +139,7 @@ a skill instead of doing them. In Code mode it can also choose a skill by itself
 | `~/.local/share/huli/files/` | copies of files added to messages, deleted with their chat |
 | `~/.local/share/huli/server.log` | output of the server Huli started |
 
-Pick a theme in the settings, and use "customize colors" there to change the colors of that
+Pick a theme on the "look" page of the settings, and use "customize colors" there to change the colors of that
 theme. To change the font, a size, or a color in every theme, copy its line from
 [assets/theme.toml](assets/theme.toml) into your own `theme.toml`. For example,
 `accent = "#7fd18b"` makes the accent green everywhere.

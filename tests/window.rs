@@ -809,8 +809,7 @@ fn auto_works_alone_inside_its_rules() {
     w.click("access auto");
     w.click("full");
     w.see("complete power over your account");
-    let y = w.h.get_by_label("access").rect().center().y;
-    w.h.get_all_by_label("full").find(|n| (n.rect().center().y - y).abs() < 8.0).expect("the choice").click();
+    w.h.get_by_label_contains("full: complete power").click();
     w.h.run_steps(3);
     w.click("save");
     w.click("close");
@@ -945,7 +944,7 @@ fn commands_are_listed_and_run() {
     w.h.run_steps(2);
     w.h.key_press(Key::Enter);
     w.h.run_steps(3);
-    w.see("port of the server on this computer");
+    w.see("look settings");
     w.h.key_press(Key::Escape);
     w.h.run_steps(3);
 
@@ -1111,15 +1110,18 @@ fn parameters_theme_and_mtp_can_be_set() {
     let mut w = Window::open("parameters", port, "none");
     w.see("ready");
     w.click("settings");
+    w.click("server settings");
     w.see("text, pictures, video");
     w.h.get_by_label("mtp").scroll_to_me();
     w.h.run_steps(4);
     w.click("2");
     w.until("the model to load", |_| seen.mtp.load(SeqCst) == 2);
-    w.until("the new value", |h| h.get_by_label("2").accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True));
-    w.h.get_by_label("paper").scroll_to_me();
-    w.h.run_steps(4);
+    w.until("the new value", |h| {
+        h.query_by_label("2").is_some_and(|n| n.accesskit_node().toggled() == Some(eframe::egui::accesskit::Toggled::True))
+    });
+    w.click("look settings");
     w.click("paper");
+    w.click("replies settings");
     w.h.get_by_label("stop at").scroll_to_me();
     w.h.run_steps(4);
     let row = w.h.get_by_label("stop at").rect();
@@ -1251,7 +1253,7 @@ fn a_real_session() {
     w.patience = Duration::from_secs(20);
     w.click("code");
     w.click(&huli::store::title("Use the read tool on notes.txt. What is the fox called? Answer with the name only."));
-    w.say("Which name did you find? One word, no tools.");
+    w.say("Forget the counting. Which name did the fox have in notes.txt? Reply with that one word, without tools.");
     let answer = || {
         let read = |e: std::io::Result<std::fs::DirEntry>| serde_json::from_slice::<Value>(&std::fs::read(e.ok()?.path()).ok()?).ok();
         let chat = std::fs::read_dir(dir.join("data/chats")).unwrap().find_map(read).unwrap();

@@ -22,6 +22,18 @@ use std::path::Path;
 /// Width of the info panel.
 const INFO: f32 = 240.0;
 
+/// The pages of the settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Page {
+    Look,
+    Replies,
+    Code,
+    Server,
+}
+
+const PAGES: [(Page, &str); 4] =
+    [(Page::Look, "look"), (Page::Replies, "replies"), (Page::Code, "code"), (Page::Server, "server")];
+
 pub struct ViewState {
     pub mode: Mode,
     search: String,
@@ -54,8 +66,8 @@ pub struct ViewState {
     pub wanted: Vec<String>,
     /// Whether the colors of the theme are being changed in the settings.
     customize: bool,
-    /// Show the settings for the agent on the next frame.
-    show_access: bool,
+    /// The open page of the settings.
+    page: Page,
     /// The color code being typed: its key and text.
     code: Option<(&'static str, String)>,
     /// A color was changed and is not saved yet.
@@ -89,7 +101,7 @@ impl Default for ViewState {
             loaded: Vec::new(),
             wanted: Vec::new(),
             customize: false,
-            show_access: false,
+            page: Page::Look,
             code: None,
             recolored: false,
             screenshots: installed("slurp") && installed("grim"),
@@ -1273,42 +1285,36 @@ impl App {
         match picked {
             Some(Access::Full) if now != Access::Full => {
                 self.view.settings = Some(self.config.clone());
-                self.view.show_access = true;
+                self.view.page = Page::Code;
             }
             Some(access) => self.set_access(access),
             None => {}
         }
     }
 
-    /// What the agent may do without asking.
-    fn access_settings(ui: &mut Ui, c: &mut Config, sandbox: bool) {
+    fn settings_pages(&mut self, ui: &mut Ui) {
         let t = t();
-        let width = ui.available_width();
-        setting(ui, "access", &mut |ui| {
-            let options: Vec<_> = Access::ALL.iter().map(|a| (*a, a.name())).collect();
-            c.access = choices(ui, c.access, &options).unwrap_or(c.access);
+        centered(ui, t.empty, |ui| {
+            let r = ui.max_rect();
+            ui.painter().hline(r.x_range(), r.top() + 32.5, Stroke::new(1.0, t.line));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 22.0;
+                for (page, name) in PAGES {
+                    let on = self.view.page == page;
+                    let galley = elided(ui, name, regular(t.text), Color32::PLACEHOLDER, f32::INFINITY);
+                    let (r, response) = ui.allocate_exact_size(vec2(galley.size().x, 32.0), Sense::click());
+                    response.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, format!("{name} settings")));
+                    let color = if on || response.hovered() { t.ink } else { t.muted };
+                    ui.painter().galley(pos2(r.left(), r.center().y - galley.size().y / 2.0).round(), galley, color);
+                    if on {
+                        ui.painter().hline(r.x_range(), r.bottom() + 0.5, Stroke::new(1.0, t.accent));
+                    }
+                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        self.view.page = page;
+                    }
+                }
+            });
         });
-        text(ui, "ask: reads the project freely, and asks before every change and command", t.small, t.muted);
-        let auto = match sandbox {
-            true => "auto: changes files of the project, and runs commands in a sandbox: without internet, and with \
-                     write access only to the project. asks about anything else",
-            false => "auto: changes files of the project. commands still ask, because bubblewrap is not installed",
-        };
-        text(ui, auto, t.small, t.muted);
-        text(
-            ui,
-            "full: complete power over your account. the model can change or delete any of your files, run any command \
-             and send anything to the internet, and you are not asked. one mistake, or a trick in a text it reads, can \
-             cost you your data. use it only with backups",
-            t.small,
-            t.warning,
-        );
-        ui.add_space(6.0);
-        text(ui, "auto asks before commands with these words, separated by commas", t.small, t.muted);
-        input(ui, &mut c.ask_first, "none", width);
-        ui.add_space(4.0);
-        text(ui, "auto runs these without the sandbox, for example cargo fetch, npm install", t.small, t.muted);
-        input(ui, &mut c.run_freely, "none", width);
     }
 
     fn settings(&mut self, ui: &mut Ui) {
@@ -1337,75 +1343,47 @@ impl App {
                     });
                 });
             });
-        ScrollArea::vertical().id_salt("settings").auto_shrink(false).show(ui, |ui| {
+        Panel::top("settings_pages")
+            .exact_size(40.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(t.bg))
+            .show(ui, |ui| self.settings_pages(ui));
+        let page = self.view.page;
+        ScrollArea::vertical().id_salt(("settings", page)).auto_shrink(false).show(ui, |ui| {
             centered(ui, t.empty, |ui| {
-                ui.add_space(14.0);
-                heading(ui, "theme");
-                self.theme_settings(ui);
-                c.theme = self.config.theme.clone();
-                c.colors = self.config.colors.clone();
-                ui.add_space(18.0);
-                heading(ui, "layout");
-                self.layout_settings(ui);
-                c.layout = self.config.layout.clone();
-                ui.add_space(18.0);
-                heading(ui, "model");
-                self.model_settings(ui);
-                ui.add_space(18.0);
-                heading(ui, "replies");
-                let width = ui.available_width();
-                let label = |ui: &mut Ui, s: &str| {
-                    ui.add_space(6.0);
-                    text(ui, s, t.small, t.muted);
-                };
-                label(ui, "instructions for every chat. short ones make replies start sooner. code mode has its own");
-                panel(t.bg, t.line, Margin::symmetric(8, 6)).show(ui, |ui| {
-                    egui::TextEdit::multiline(&mut c.system_prompt)
-                        .desired_rows(3)
-                        .desired_width(f32::INFINITY)
-                        .frame(Frame::NONE)
-                        .margin(Margin::ZERO)
-                        .show(ui);
-                });
-                let number = |ui: &mut Ui, w: egui::DragValue<'_>| ui.add_sized(vec2(110.0, 26.0), w);
-                ui.add_space(6.0);
-                setting(ui, "auto compact", &mut |ui| {
-                    let options = AUTO_COMPACT.map(|p| (p, percent(p)));
-                    c.auto_compact = choices(ui, c.auto_compact, &options).unwrap_or(c.auto_compact);
-                });
-                label(ui, "summarizes the older messages when the context is this full. the chat stays visible");
-                setting(ui, "notify", &mut |ui| {
-                    let options = [(true, "on".to_owned()), (false, "off".to_owned())];
-                    c.notify = choices(ui, c.notify, &options).unwrap_or(c.notify);
-                });
-                label(ui, "tells the desktop when a long reply is ready and this window is not in use");
-                ui.add_space(18.0);
-                let r = heading(ui, "code mode");
-                if std::mem::take(&mut self.view.show_access) {
-                    r.scroll_to_me(Some(Align::TOP));
+                ui.add_space(12.0);
+                match page {
+                    Page::Look => {
+                        heading(ui, "theme");
+                        self.theme_settings(ui);
+                        c.theme = self.config.theme.clone();
+                        c.colors = self.config.colors.clone();
+                        divider(ui);
+                        heading(ui, "layout");
+                        self.layout_settings(ui);
+                        c.layout = self.config.layout.clone();
+                        divider(ui);
+                        heading(ui, "font and sizes");
+                        text(ui, "change them for every theme in this file:", t.small, t.muted);
+                        text(ui, self.paths.theme().display().to_string(), t.small, t.ink);
+                    }
+                    Page::Replies => reply_settings(ui, &mut c),
+                    Page::Code => access_settings(ui, &mut c, self.view.sandbox),
+                    Page::Server => {
+                        heading(ui, "model");
+                        self.model_settings(ui);
+                        divider(ui);
+                        heading(ui, "server");
+                        field(ui, "program", "starts the server when none runs", &mut |ui, w| {
+                            input(ui, &mut c.server_command, "~/.local/bin/qwenrs", w);
+                        });
+                        field(ui, "port", "of the server on this computer", &mut |ui, _| {
+                            ui.add_sized(vec2(90.0, 24.0), egui::DragValue::new(&mut c.port).range(1..=65535));
+                        });
+                    }
                 }
-                Self::access_settings(ui, &mut c, self.view.sandbox);
-                label(ui, "program for code mode, the pi coding agent");
-                input(ui, &mut c.agent_command, "pi", width);
-                ui.add_space(18.0);
-                heading(ui, "parameters");
-                label(ui, "drag a number, or click to type. auto leaves it to the server");
-                parameters(ui, &mut c);
-                let d = Config::default();
-                let own = (d.temperature, d.thinking_budget, d.sampling);
-                let same = (c.temperature, c.thinking_budget, c.sampling.clone()) == own;
-                if button("reset parameters").icon(Icon::Retry).kind(Kind::Small).enabled(!same).show(ui).clicked() {
-                    (c.temperature, c.thinking_budget, c.sampling) = own;
-                }
-                ui.add_space(18.0);
-                heading(ui, "server");
-                label(ui, "program that starts the server");
-                input(ui, &mut c.server_command, "~/.local/bin/qwenrs", width);
-                label(ui, "port of the server on this computer");
-                number(ui, egui::DragValue::new(&mut c.port).range(1..=65535));
-                label(ui, "the font, sizes, and colors for every theme can be changed in this file");
-                text(ui, self.paths.theme().display().to_string(), t.small, t.ink);
-                ui.add_space(14.0);
+                ui.add_space(16.0);
             });
         });
         if keep {
@@ -1414,6 +1392,134 @@ impl App {
             self.view.focus_input = true;
         }
     }
+}
+
+/// A line between two groups of settings.
+fn divider(ui: &mut Ui) {
+    ui.add_space(12.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t().line));
+    ui.add_space(10.0);
+}
+
+/// A row of the settings with an explanation below its control, which gets its width.
+fn field(ui: &mut Ui, name: &str, about: &str, add: &mut dyn FnMut(&mut Ui, f32)) {
+    let t = t();
+    let width = ui.available_width();
+    setting_in(ui, vec2(width, 32.0), name, &mut |ui| add(ui, width - 136.0));
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space(136.0);
+        text(ui, about, t.small, t.muted);
+    });
+    ui.add_space(4.0);
+}
+
+fn reply_settings(ui: &mut Ui, c: &mut Config) {
+    let t = t();
+    heading(ui, "instructions");
+    text(ui, "for every chat. short ones make replies start sooner. code mode has its own", t.small, t.muted);
+    panel(t.bg, t.line, Margin::symmetric(8, 6)).show(ui, |ui| {
+        egui::TextEdit::multiline(&mut c.system_prompt)
+            .desired_rows(3)
+            .desired_width(f32::INFINITY)
+            .frame(Frame::NONE)
+            .margin(Margin::ZERO)
+            .show(ui);
+    });
+    divider(ui);
+    heading(ui, "long work");
+    let about = "summarizes the older messages when the context is this full. the chat stays visible";
+    field(ui, "auto compact", about, &mut |ui, _| {
+        let options = AUTO_COMPACT.map(|p| (p, percent(p)));
+        c.auto_compact = choices(ui, c.auto_compact, &options).unwrap_or(c.auto_compact);
+    });
+    let about = "tells the desktop when a long reply is ready or the model asks, and this window is not in use";
+    field(ui, "notify", about, &mut |ui, _| {
+        let options = [(true, "on".to_owned()), (false, "off".to_owned())];
+        c.notify = choices(ui, c.notify, &options).unwrap_or(c.notify);
+    });
+    divider(ui);
+    heading(ui, "parameters");
+    text(ui, "drag a number, or click to type. auto leaves it to the server", t.small, t.muted);
+    parameters(ui, c);
+    let d = Config::default();
+    let own = (d.temperature, d.thinking_budget, d.sampling);
+    let same = (c.temperature, c.thinking_budget, c.sampling.clone()) == own;
+    if button("reset parameters").icon(Icon::Retry).kind(Kind::Small).enabled(!same).show(ui).clicked() {
+        (c.temperature, c.thinking_budget, c.sampling) = own;
+    }
+}
+
+/// What the agent may do without asking.
+fn access_settings(ui: &mut Ui, c: &mut Config, sandbox: bool) {
+    let t = t();
+    heading(ui, "access");
+    text(ui, "what the model may do in a project without asking you", t.small, t.muted);
+    let auto = match sandbox {
+        true => {
+            "changes files of the project, and runs commands in a sandbox: without internet, and with write access \
+             only to the project. asks about anything else"
+        }
+        false => "changes files of the project. commands still ask, because bubblewrap is not installed",
+    };
+    let full = "complete power over your account. the model can change or delete any of your files, run any command \
+                and send anything to the internet, and you are not asked. one mistake, or a trick in a text it reads, \
+                can cost you your data. use it only with backups";
+    let all = [
+        (Access::Ask, "reads the project, and asks before every change and command", t.muted),
+        (Access::Auto, auto, t.muted),
+        (Access::Full, full, t.warning),
+    ];
+    for (access, about, color) in all {
+        if option(ui, &access.name(), about, color, c.access == access) {
+            c.access = access;
+        }
+    }
+    divider(ui);
+    heading(ui, "rules for auto");
+    field(ui, "always ask", "commands with one of these words, separated by commas", &mut |ui, w| {
+        input(ui, &mut c.ask_first, "none", w);
+    });
+    field(ui, "no sandbox", "commands that need the internet, for example cargo fetch, npm install", &mut |ui, w| {
+        input(ui, &mut c.run_freely, "none", w);
+    });
+    divider(ui);
+    heading(ui, "agent");
+    field(ui, "program", "the pi coding agent", &mut |ui, w| {
+        input(ui, &mut c.agent_command, "pi", w);
+    });
+}
+
+/// A choice with a longer explanation. Returns true when it was picked.
+fn option(ui: &mut Ui, name: &str, about: &str, color: Color32, on: bool) -> bool {
+    let t = t();
+    let width = ui.available_width();
+    let format = egui::TextFormat {
+        font_id: regular(t.small),
+        color,
+        line_height: Some((t.small * t.line_height).round()),
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::single_section(about.to_owned(), format);
+    job.wrap.max_width = width - 90.0;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let (r, response) = ui.allocate_exact_size(vec2(width, galley.size().y + 16.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(egui::Role::RadioButton, true, on, format!("{name}: {about}")));
+    let warns = color == t.warning;
+    let line = match (on, warns) {
+        (true, true) => t.warning,
+        (true, _) => t.ink,
+        _ if response.hovered() => t.muted,
+        _ => t.line,
+    };
+    let fill = if on { t.surface } else { t.bg };
+    ui.painter().rect(r, t.radius * 0.6, fill, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    let ink = if warns { t.warning } else if on { t.ink } else { t.muted };
+    let label = elided(ui, name, bold(t.text), ink, 60.0);
+    ui.painter().galley((r.min + vec2(14.0, 8.0)).round(), label, ink);
+    ui.painter().galley((r.min + vec2(76.0, 8.0)).round(), galley, color);
+    response.on_hover_cursor(CursorIcon::PointingHand).clicked()
 }
 
 /// What the model reads. The server ignores sound without saying so, so it is not offered.
@@ -1914,12 +2020,12 @@ fn centered<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn heading(ui: &mut Ui, s: &str) -> egui::Response {
+fn heading(ui: &mut Ui, s: &str) {
     let t = t();
     let format = |color| egui::TextFormat { font_id: bold(16.0), color, ..Default::default() };
     let mut job = egui::text::LayoutJob::default();
     job.append(s, 0.0, format(t.accent));
-    ui.add(Label::new(job).selectable(false))
+    ui.add(Label::new(job).selectable(false));
 }
 
 /// The start of a new chat, this share of the height from the top.
@@ -2064,7 +2170,7 @@ fn reply(
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
         if !m.thinking.is_empty() {
-            thinking(ui, m, open, live && m.text.is_empty());
+            thinking(ui, m, open, live && m.text.is_empty() && m.tools.is_empty());
         }
         if !blocks.is_empty() {
             ui.scope(|ui| markdown::show(ui, blocks));
