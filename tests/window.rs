@@ -875,16 +875,16 @@ fn own_commands_run_and_the_model_gets_what_is_shared() {
     let log = |w: &Window| std::fs::read_to_string(w.dir.join("pi.log")).unwrap_or_default();
     w.see("ready");
     w.write("!cat src/den.rs; echo a red fox; exit 3");
-    w.see("runs in the project folder");
+    w.see("own-commands/den");
     w.h.key_press(Key::Enter);
     w.see("[exit code 3]");
     w.see("fn den()");
     w.see("context on");
     assert_eq!(log(&w), "", "that is not for the agent");
     w.write("!!echo a secret");
-    w.see("the model does not get the result");
-    w.h.key_press(Key::Enter);
     w.see("context off");
+    w.h.key_press(Key::Enter);
+    w.see("a secret");
     w.say("where is it?");
     w.see("it is in the den");
     w.see("in context");
@@ -920,6 +920,107 @@ fn own_commands_run_and_the_model_gets_what_is_shared() {
     let runs: Vec<_> = saved[0]["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user" && m["tools"].is_array()).collect();
     assert_eq!(runs.len(), 4);
     assert!(runs.iter().all(|m| m["tools"][0]["done"] == true) && runs[3]["tools"][0]["output"] == "stopped", "{runs:#?}");
+}
+
+#[test]
+fn the_settings_show_what_the_server_was_started_with() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("arguments", port, "none");
+    w.see("ready");
+    w.click("settings");
+    w.click("server settings");
+    // Here the server is a part of this test, so its own arguments are shown.
+    w.see("started with");
+    w.see(&std::env::args().next().unwrap());
+    let mut w = Window::open("arguments-off", 1, "none");
+    w.see("server off");
+    w.click("settings");
+    w.click("server settings");
+    w.h.run_steps(5);
+    assert!(!w.shows("started with"));
+}
+
+/// What is in the message box.
+fn draft(w: &Window) -> String {
+    w.h.get_by_role(egui::accesskit::Role::MultilineTextInput).value().unwrap_or_default()
+}
+
+#[test]
+fn the_message_box_is_a_terminal_for_commands() {
+    let mut w = Window::project("own-terminal", 1, None);
+    let den = w.dir.join("den");
+    std::fs::create_dir_all(den.join(".venv/bin")).unwrap();
+    std::os::unix::fs::symlink("/bin/true", den.join(".venv/bin/python")).unwrap();
+    std::fs::write(den.join("src/dent.rs"), "").unwrap();
+    w.see("server off");
+    assert!(w.shows("think ") && w.h.query_by_label(">").is_some());
+    // Another look, with the place instead of what is only for messages.
+    w.write("!");
+    w.see("own-terminal/den");
+    assert!(!w.shows("think ") && w.h.query_by_label("$").is_some() && w.h.query_by_label(">").is_none());
+
+    // Tab takes the only fit, then what all share, then one after the other.
+    w.write("cat s");
+    w.h.key_press(Key::Tab);
+    w.until("the folder", |h| h.query_by_role(egui::accesskit::Role::MultilineTextInput).unwrap().value().as_deref() == Some("!cat src/"));
+    w.write("d");
+    w.h.key_press(Key::Tab);
+    w.see("src/dent.rs");
+    assert_eq!(draft(&w), "!cat src/den");
+    for (keys, expected) in [(Modifiers::NONE, "!cat src/den.rs"), (Modifiers::NONE, "!cat src/dent.rs"), (Modifiers::SHIFT, "!cat src/den.rs")] {
+        w.h.key_press_modifiers(keys, Key::Tab);
+        w.h.run_steps(3);
+        assert_eq!(draft(&w), expected);
+    }
+    // Esc closes the list and keeps the text, and Enter runs it.
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(!w.shows("src/dent.rs"));
+    assert_eq!(draft(&w), "!cat src/den.rs");
+    w.h.key_press(Key::Enter);
+    w.see("fn den()");
+
+    // The environment of the project is shown and used.
+    w.write("!echo env=$(basename $VIRTUAL_ENV); command -v python");
+    w.see("(.venv)");
+    w.h.key_press(Key::Enter);
+    w.see("env=.venv");
+    w.see("den/.venv/bin/python");
+
+    // An input method may finish its word with the same key.
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    w.write("!cat ");
+    let word = |text: &str| Event::Ime(egui::ImeEvent::Preedit { text: text.into(), active_range_chars: None });
+    w.h.event(word("s"));
+    w.h.run_steps(2);
+    w.h.event(word(""));
+    w.h.event(Event::Ime(egui::ImeEvent::Commit("s".into())));
+    w.h.key_press(Key::Tab);
+    w.until("the folder", |h| h.query_by_role(egui::accesskit::Role::MultilineTextInput).unwrap().value().as_deref() == Some("!cat src/"));
+    w.h.run_steps(2);
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.h.run_steps(2);
+    w.h.key_press(Key::Backspace);
+    w.h.run_steps(3);
+
+    // The arrows bring earlier commands back, only those that start the same.
+    let press = |w: &mut Window, key| {
+        w.h.key_press(key);
+        w.h.run_steps(3);
+        draft(w)
+    };
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    w.write("!!");
+    let newest = press(&mut w, Key::ArrowUp);
+    assert!(newest.starts_with("!!echo env"), "{newest}");
+    assert_eq!(press(&mut w, Key::ArrowUp), "!!cat src/den.rs");
+    assert_eq!(press(&mut w, Key::ArrowUp), "!!cat src/den.rs");
+    assert!(press(&mut w, Key::ArrowDown).starts_with("!!echo env"));
+    assert_eq!(press(&mut w, Key::ArrowDown), "!!");
+    w.write("ca");
+    assert_eq!(press(&mut w, Key::ArrowUp), "!!cat src/den.rs");
+    w.click("context off");
+    assert_eq!(draft(&w), "!cat src/den.rs");
 }
 
 #[test]

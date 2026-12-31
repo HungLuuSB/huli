@@ -49,6 +49,50 @@ fn find(program: &Path, path: &OsStr, own: &Path) -> PathBuf {
     if program.components().count() == 1 && !known && own.is_file() { own } else { program.to_owned() }
 }
 
+/// What the program that listens on this port was started with: each option and its value. The
+/// server may be the user's own, so this only reads. Nothing when it belongs to someone else.
+pub fn arguments(port: u16) -> Option<Vec<(String, String)>> {
+    let all = ["/proc/net/tcp", "/proc/net/tcp6"].map(|f| std::fs::read_to_string(f).unwrap_or_default());
+    let sockets: Vec<PathBuf> = all.iter().flat_map(|t| t.lines()).filter_map(|l| listener(l, port)).collect();
+    let is_it = |p: &Path| {
+        let files = p.join("fd").read_dir().into_iter().flatten().flatten();
+        files.filter_map(|f| f.path().read_link().ok()).any(|l| sockets.contains(&l))
+    };
+    let mut programs = Path::new("/proc").read_dir().ok()?.flatten().map(|p| p.path());
+    let line = std::fs::read(programs.find(|p| is_it(p))?.join("cmdline")).ok()?;
+    let line = String::from_utf8_lossy(&line);
+    Some(options(line.trim_end_matches('\0').split('\0')))
+}
+
+/// The socket of a line of the kernel's list, when it listens on this port.
+fn listener(line: &str, port: u16) -> Option<PathBuf> {
+    let parts: Vec<&str> = line.split_whitespace().collect();
+    let (address, state, inode) = (parts.get(1)?, parts.get(3)?, parts.get(9)?);
+    let here = u16::from_str_radix(address.rsplit(':').next()?, 16) == Ok(port);
+    (here && *state == "0A").then(|| format!("socket:[{inode}]").into())
+}
+
+fn options<'a>(words: impl Iterator<Item = &'a str>) -> Vec<(String, String)> {
+    let mut all = vec![("program".to_owned(), String::new())];
+    for w in words {
+        let (name, value) = w.split_once('=').unwrap_or((w, ""));
+        if name.starts_with('-') && name.parse::<f64>().is_err() {
+            all.push((name.trim_start_matches('-').to_owned(), value.to_owned()));
+        } else if let Some((_, value)) = all.last_mut() {
+            *value += if value.is_empty() { "" } else { " " };
+            *value += w;
+        }
+    }
+    for (name, value) in &mut all {
+        if value.is_empty() {
+            *value = "on".into();
+        } else if ["key", "token", "password", "secret"].iter().any(|s| name.ends_with(s)) {
+            *value = "(hidden)".into();
+        }
+    }
+    all
+}
+
 pub struct Server {
     stop: Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -155,6 +199,31 @@ fn last_line(log: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_what_a_server_was_started_with() {
+        let line = "rustingstrata serve --gpu --addr 127.0.0.1:8080 --model /m/a b.gguf --api-key abc --seed -1 --mtp=1 --api-key=x";
+        // A path with a space is one word.
+        let words = line.replace("a b", "a\u{1}b").split(' ').map(|w| w.replace('\u{1}', " ")).collect::<Vec<_>>();
+        let all = options(words.iter().map(String::as_str));
+        let all: Vec<_> = all.iter().map(|(n, v)| (n.as_str(), v.as_str())).collect();
+        let expected = [
+            ("program", "rustingstrata serve"),
+            ("gpu", "on"),
+            ("addr", "127.0.0.1:8080"),
+            ("model", "/m/a b.gguf"),
+            ("api-key", "(hidden)"),
+            ("seed", "-1"),
+            ("mtp", "1"),
+            ("api-key", "(hidden)"),
+        ];
+        assert_eq!(all, expected);
+        let own = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = own.local_addr().unwrap().port();
+        assert!(arguments(port).unwrap()[0].1.starts_with(&std::env::args().next().unwrap()));
+        drop(own);
+        assert_eq!(arguments(port), None);
+    }
 
     #[test]
     fn finds_programs_outside_the_path() {

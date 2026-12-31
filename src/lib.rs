@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod app;
+pub mod complete;
 pub mod diff;
 pub mod files;
 pub mod git;

@@ -171,7 +171,8 @@ for your model, a GGUF file. You can change the model file and the size of the c
 settings.
 
 For more options, set your own script as the program on that page. It has to stay in the foreground, so end it with
-`exec rustingstrata serve …`. Huli then adds nothing to it.
+`exec rustingstrata serve …`. Huli then adds nothing to it. The same page lists the options that the running server was
+started with, also when your script or a terminal started it.
 
 Huli only stops a server it started itself, and does so when it closes.
 
@@ -181,9 +182,12 @@ Choose a folder, or start with `huli <folder>`. Each session belongs to one fold
 Type `@` to name one of its files.
 
 Type `!` and a command to run it yourself, such as `!cargo test`. It runs in the project folder with all of your
-rights and without asking, also when the model server is off. The output shows while it runs, and stop ends it. The model gets the result with
+rights and without asking, also when the model server is off. While you type it, Tab completes programs and files, and the up and
+down arrows go through the commands you ran in this project. A Python environment in `.venv` or `venv` is shown and used, without
+activating it. The output shows while it runs, and stop ends it. The model gets the result with
 your next message, so you can go on with "fix this". Switch "context on" below a result to off to keep it from the model, or start with
-`!!`. A program that needs a terminal does not work there, such as `vim`, or `sudo` when it asks for the password.
+`!!`. A program that needs a terminal does not work there, such as `vim`, or `sudo` when it asks for the password. Each command starts in the project folder, so
+`cd` only counts within one command: `!cd web && npm test`.
 
 The model reads the project freely. The access menu next to the message box sets the rest:
 
@@ -250,6 +254,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 |---|---|
 | Enter | send |
 | Shift+Enter | new line |
+| Tab, ↑, ↓ | after `!`: complete a program or file, and go through earlier commands |
 | Esc | cancel an edit, or stop the reply |
 | Ctrl+V | paste text or a picture |
 | Ctrl+N | new chat or session |

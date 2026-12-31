@@ -3,6 +3,7 @@
 use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
 use super::{App, Choice, Mode};
 use crate::agent::{HELPER, installed};
+use crate::complete::Found;
 use crate::diff;
 use crate::files::{File, Kind as FileKind, Source};
 use crate::git::Git;
@@ -41,6 +42,15 @@ enum Page {
 const PAGES: [(Page, &str); 5] =
     [(Page::Look, "look"), (Page::Replies, "replies"), (Page::Code, "code"), (Page::Server, "server"), (Page::About, "about")];
 
+/// The options for the last word of a command in the message box.
+pub struct Completion {
+    pub found: Found,
+    /// The one that is in the box now.
+    pub at: Option<usize>,
+    /// The whole text it belongs to. After any other change it is over.
+    pub draft: String,
+}
+
 pub struct ViewState {
     pub mode: Mode,
     search: String,
@@ -54,6 +64,10 @@ pub struct ViewState {
     /// The text for which the command list was closed with Esc.
     pub dismissed: Option<String>,
     pub cursor_to_end: bool,
+    pub completion: Option<Completion>,
+    /// An earlier command in the message box: its place from the end, what was typed before, and
+    /// the text it belongs to.
+    pub recalled: Option<(usize, String, String)>,
     /// Put the cursor back into the message box on the next frame.
     pub focus_input: bool,
     /// Scroll to the end on the next frame.
@@ -97,6 +111,8 @@ impl Default for ViewState {
             mark_moved: false,
             dismissed: None,
             cursor_to_end: false,
+            completion: None,
+            recalled: None,
             focus_input: true,
             follow: false,
             heights: Vec::new(),
@@ -214,6 +230,8 @@ impl App {
         }
         if escape && !self.commands().is_empty() && self.view.settings.is_none() {
             self.view.dismissed = self.drafts.get(&self.current).cloned();
+            self.view.focus_input = true;
+        } else if escape && self.view.settings.is_none() && self.view.completion.take().is_some() {
             self.view.focus_input = true;
         } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && !self.cancel_edit() {
             self.stop();
@@ -1006,7 +1024,7 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 6.0;
                             for tool in &m.tools {
                                 tool_card(ui, tool, folder, running, &mut view.tools_open);
-                                if !tool.given && !view.tools_open.contains(&tool.id) && share_switch(ui, tool).clicked() {
+                                if !tool.given && !view.tools_open.contains(&tool.id) && share_switch(ui, tool.share).clicked() {
                                     share = Some(i);
                                 }
                             }
@@ -1079,10 +1097,19 @@ impl App {
             Mode::Code => "ask about the project, @ file, / command, ! terminal",
         };
         let mut run = self.command_keys(ui, commands.len(), focused);
+        let keys = if focused { self.terminal_keys(ui) } else { [false; 4] };
+        let terminal = self.terminal().is_some();
+        let options = self.options();
+        let mut option = None;
         centered(ui, self.column(), |ui| {
             self.approval(ui);
             self.plan(ui);
-            let line = if focused { t.line.lerp_to_gamma(t.muted, 0.5) } else { t.line };
+            let line = match focused {
+                // What is typed now runs, and is not a message.
+                _ if terminal => t.accent,
+                true => t.line.lerp_to_gamma(t.muted, 0.5),
+                false => t.line,
+            };
             let frame = panel(t.raised, line, Margin { left: 5, right: 9, top: 11, bottom: 8 });
             let area = frame.show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -1106,7 +1133,7 @@ impl App {
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.add_space(9.0);
-                    ui.add(Label::new(RichText::new(">").font(bold(t.text)).color(t.accent)).selectable(false));
+                    ui.add(Label::new(RichText::new(if terminal { "$" } else { ">" }).font(bold(t.text)).color(t.accent)).selectable(false));
                     let draft = self.drafts.entry(self.current.clone()).or_default();
                     // The caret is taller than its line, so every change scrolls a little and the soft edge would dim the text.
                     ui.spacing_mut().scroll.fade.strength = 0.0;
@@ -1125,7 +1152,7 @@ impl App {
                             .id(key)
                             .hint_text(RichText::new(hint).color(t.muted))
                             // Tab moves through the commands while the list is open.
-                            .lock_focus(!commands.is_empty())
+                            .lock_focus(!commands.is_empty() || terminal)
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
                             .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
@@ -1142,11 +1169,15 @@ impl App {
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_height(28.0);
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    self.add_menu(ui);
-                    self.thinking_menu(ui);
-                    self.web_switch(ui);
-                    if self.view.mode == Mode::Code {
-                        self.access_menu(ui);
+                    if terminal {
+                        self.terminal_place(ui);
+                    } else {
+                        self.add_menu(ui);
+                        self.thinking_menu(ui);
+                        self.web_switch(ui);
+                        if self.view.mode == Mode::Code {
+                            self.access_menu(ui);
+                        }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if busy {
@@ -1163,9 +1194,8 @@ impl App {
                         let hint = match (online, self.active.is_some() && !busy) {
                             _ if self.adding > 0 => "reading the file…",
                             _ if self.editing.is_some() => "editing: send replaces the last reply, esc cancels",
-                            _ if own.is_some() && self.project().is_none() => "choose a folder first",
-                            _ if own == Some(true) => "runs in the project folder",
-                            _ if own.is_some() => "runs in the project folder, and the model does not get the result",
+                            _ if terminal && self.project().is_none() => "choose a folder first",
+                            _ if terminal => "",
                             (false, _) => "start the server to send",
                             _ if self.view.mode == Mode::Code && self.project().is_none() => "choose a folder first",
                             (_, true) => "another reply is being written, this one will wait",
@@ -1176,9 +1206,17 @@ impl App {
                 });
             });
             if !commands.is_empty() {
-                run = run.or(command_list(&area.response, above, &commands, self.view.marked.0, std::mem::take(&mut self.view.mark_moved)));
+                let moved = std::mem::take(&mut self.view.mark_moved);
+                run = run.or(command_list(&area.response, above, &commands, self.view.marked.0, moved, "tab to move, enter to pick, esc to close"));
+            } else if !options.is_empty() {
+                let at = self.view.completion.as_ref().and_then(|c| c.at).unwrap_or(usize::MAX);
+                option = command_list(&area.response, above, &options, at, true, "tab for the next one, enter to run, esc to close");
             }
         });
+        self.use_terminal_keys(ui.ctx(), key, keys);
+        if let Some(c) = self.view.completion.take_if(|_| option.is_some()) {
+            self.set_draft(c.found.before + &c.found.options[option.unwrap_or(0)]);
+        }
         if let Some(c) = run.and_then(|i| commands.get(i)) {
             let ctx = ui.ctx().clone();
             self.run(&ctx, c);
@@ -1414,6 +1452,69 @@ impl App {
         picked
     }
 
+    /// Takes the keys of a terminal while a command is typed: back, tab, up and down.
+    fn terminal_keys(&mut self, ui: &mut Ui) -> [bool; 4] {
+        let Some((_, command)) = self.terminal() else { return [false; 4] };
+        let draft = self.drafts.get(&self.current);
+        let recalled = self.view.recalled.as_ref().is_some_and(|r| Some(&r.2) == draft);
+        let arrows = !command.contains('\n') || recalled || self.is_listing();
+        ui.input_mut(|i| {
+            // Shift+Tab first, because a plain Tab also matches it.
+            let back = i.consume_key(Modifiers::SHIFT, Key::Tab);
+            let tab = i.consume_key(Modifiers::NONE, Key::Tab);
+            let up = arrows && i.consume_key(Modifiers::NONE, Key::ArrowUp);
+            [back, tab, up, arrows && i.consume_key(Modifiers::NONE, Key::ArrowDown)]
+        })
+    }
+
+    /// Whether the options for the last word are shown.
+    fn is_listing(&self) -> bool {
+        self.view.completion.as_ref().is_some_and(|c| Some(&c.draft) == self.drafts.get(&self.current))
+    }
+
+    /// Does what these keys are for. The message box had its turn before, because an input method
+    /// finishes its word with the same key.
+    fn use_terminal_keys(&mut self, ctx: &egui::Context, key: Id, [back, tab, up, down]: [bool; 4]) {
+        let Some(end) = self.drafts.get(&self.current).map(|d| d.chars().count()) else { return };
+        let caret = egui::text_edit::TextEditState::load(ctx, key).and_then(|s| s.cursor.char_range());
+        let at_end = caret.is_none_or(|c| c.is_empty() && c.primary.index.0 >= end);
+        match () {
+            _ if (up || down) && self.is_listing() => self.complete(up),
+            _ if up || down => self.recall(up),
+            _ if (tab || back) && at_end => self.complete(back),
+            _ => {}
+        }
+    }
+
+    /// The options for the word being completed, while the text is still the same.
+    fn options(&mut self) -> Vec<super::commands::Command> {
+        let draft = self.drafts.get(&self.current);
+        self.view.completion.take_if(|c| Some(&c.draft) != draft);
+        let found = self.view.completion.iter().flat_map(|c| &c.found.options);
+        found.map(|o| super::commands::Command::word(o.trim_end())).collect()
+    }
+
+    /// Where the command being typed runs, and whether the model gets its result.
+    fn terminal_place(&mut self, ui: &mut Ui) {
+        let t = t();
+        let Some(folder) = self.project().map(|p| short(p)) else { return };
+        let venv = self.venv().cloned();
+        let share = self.terminal().is_some_and(|(mark, _)| mark == "!");
+        ui.add_space(9.0);
+        let galley = elided(ui, &folder, regular(t.small), t.muted, ui.available_width() * 0.5);
+        ui.add(Label::new(galley).selectable(false));
+        if let Some(v) = venv {
+            let name = v.file_name().unwrap_or_default().to_string_lossy();
+            ui.add_space(6.0);
+            let label = Label::new(RichText::new(format!("({name})")).size(t.small).color(t.accent)).selectable(false);
+            ui.add(label).on_hover_text(format!("Commands use the Python and the programs of {}", short(&v)));
+        }
+        ui.add_space(8.0);
+        if share_switch(ui, share).clicked() {
+            self.share_draft();
+        }
+    }
+
     fn add_menu(&mut self, ui: &mut Ui) {
         let t = t();
         let r = icon_button(Icon::Plus, "add").show(ui);
@@ -1553,6 +1654,10 @@ impl App {
             .frame(Frame::new().fill(t.bg))
             .show(ui, |ui| self.settings_pages(ui));
         let page = self.view.page;
+        if page != Page::Server {
+            // The next look asks again.
+            self.arguments = None;
+        }
         ScrollArea::vertical().id_salt(("settings", page)).auto_shrink(false).show(ui, |ui| {
             centered(ui, t.empty, |ui| {
                 ui.add_space(12.0);
@@ -1597,6 +1702,7 @@ impl App {
                         field(ui, "port", "of the server on this computer", &mut |ui, _| {
                             ui.add_sized(vec2(90.0, 24.0), egui::DragValue::new(&mut c.port).range(1..=65535));
                         });
+                        started_with(ui, self.arguments(), &c);
                     }
                     Page::About => about_huli(ui),
                 }
@@ -1608,6 +1714,31 @@ impl App {
         } else {
             self.view.focus_input = true;
         }
+    }
+}
+
+/// The options that the running server was started with.
+fn started_with(ui: &mut Ui, all: &[(String, String)], c: &Config) {
+    if all.is_empty() {
+        return;
+    }
+    let t = t();
+    divider(ui);
+    heading(ui, "started with");
+    let from = match process::takes_model(c) {
+        true => "the options of the running server".to_owned(),
+        false => format!("the options of the running server. change them in {}", c.server_command.trim()),
+    };
+    text(ui, from, t.small, t.muted);
+    ui.add_space(6.0);
+    for (name, value) in all {
+        ui.horizontal_top(|ui| {
+            let (r, _) = ui.allocate_exact_size(vec2(130.0, 20.0), Sense::hover());
+            let name = elided(ui, name, regular(t.small), t.muted, r.width());
+            ui.painter().galley(r.left_top(), name, t.muted);
+            // A long path goes on in the next line.
+            ui.add(Label::new(RichText::new(value).size(t.small).color(t.ink)).wrap());
+        });
     }
 }
 
@@ -1937,7 +2068,7 @@ fn line(ui: &mut Ui, [name, about, note]: [&str; 3], names: f32, width: f32, mar
 }
 
 /// The commands next to the message box. Returns the clicked line.
-fn command_list(area: &egui::Response, above: bool, commands: &[super::commands::Command], marked: usize, moved: bool) -> Option<usize> {
+fn command_list(area: &egui::Response, above: bool, commands: &[super::commands::Command], marked: usize, moved: bool, keys: &str) -> Option<usize> {
     let t = t();
     let width = area.rect.width() - 10.0;
     let mut picked = None;
@@ -1970,7 +2101,7 @@ fn command_list(area: &egui::Response, above: bool, commands: &[super::commands:
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(10.0);
-                let keys = RichText::new("tab to move, enter to pick, esc to close").size(t.label).color(t.muted);
+                let keys = RichText::new(keys).size(t.label).color(t.muted);
                 ui.add(Label::new(keys).selectable(false));
             });
         });
@@ -2609,8 +2740,8 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
 }
 
 /// Whether the model gets the result of the user's own command.
-fn share_switch(ui: &mut Ui, tool: &Tool) -> egui::Response {
-    let (label, kind, about) = match tool.share {
+fn share_switch(ui: &mut Ui, on: bool) -> egui::Response {
+    let (label, kind, about) = match on {
         true => ("context on", Kind::On, "The model gets this result with your next message."),
         false => ("context off", Kind::Quiet, "The model does not get this result. Click to add it to your next message."),
     };

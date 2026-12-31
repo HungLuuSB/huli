@@ -5,9 +5,10 @@
 
 use crate::agent;
 use crate::store::{Message, Role};
+use std::ffi::OsString;
 use std::io::Read;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel, sync_channel};
 use std::thread::JoinHandle;
@@ -132,10 +133,27 @@ fn run(command: &str, folder: &Path, stopped: &Receiver<()>, send: &dyn Fn(Outpu
     Ok(Output { failed: Some(!note.is_empty()), text: text + &note, lines })
 }
 
+/// The virtual environment of Python in this folder, or the one Huli was started in.
+pub fn venv(folder: &Path) -> Option<PathBuf> {
+    let own = [".venv", "venv"].iter().map(|n| folder.join(n));
+    own.chain(std::env::var_os("VIRTUAL_ENV").map(PathBuf::from)).find(|v| v.join("bin/python").exists())
+}
+
+/// Where programs are looked for, first in this virtual environment.
+pub fn path(venv: Option<&Path>) -> OsString {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let all = venv.map(|v| v.join("bin")).into_iter().chain(std::env::split_paths(&path));
+    std::env::join_paths(all).unwrap_or(path)
+}
+
 fn spawn(command: &str, folder: &Path, out: std::io::PipeWriter) -> std::io::Result<Child> {
     let shell = std::env::var_os("SHELL").filter(|s| Path::new(s).is_file()).unwrap_or("/bin/sh".into());
     let mut c = Command::new(shell);
     c.arg("-c").arg(command).current_dir(folder).env("TERM", "dumb").stdin(Stdio::null()).stdout(out.try_clone()?).stderr(out);
+    if let Some(v) = venv(folder) {
+        // What its "activate" does.
+        c.env("PATH", path(Some(&v))).env("VIRTUAL_ENV", v).env_remove("PYTHONHOME");
+    }
     // Away from the terminal that Huli may have been started in, where a program could wait for an answer.
     unsafe {
         c.pre_exec(|| if libc::setsid() < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) });

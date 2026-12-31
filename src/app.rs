@@ -4,6 +4,7 @@ mod commands;
 mod view;
 
 use crate::agent::{self, Agent, Answer, Question, Task};
+use crate::complete::{self, Found};
 use crate::files::{self, File, Source};
 use crate::git::{self, Git};
 use crate::plan::{self, Plan};
@@ -26,6 +27,8 @@ pub enum Event {
     Server(Snapshot),
     /// The server Huli started has ended, with a message if that was unexpected.
     ServerExited(Option<String>),
+    /// What the running server was started with.
+    Arguments(Option<Vec<(String, String)>>),
     Unloaded(Option<String>),
     /// The model was loaded again with other options.
     Reloaded(Option<String>),
@@ -45,6 +48,10 @@ pub enum Event {
     Listed(PathBuf, Vec<String>),
     /// What git knows about a project.
     Git(PathBuf, Git),
+    /// The virtual environment of a project.
+    Venv(PathBuf, Option<PathBuf>),
+    /// What the end of this command can become.
+    Completed(String, Found),
     /// The dialog for a project folder closed.
     Folder(Option<PathBuf>),
     ChatsLoaded(Vec<Chat>),
@@ -193,6 +200,8 @@ pub struct App {
     /// Commands of the user that run, by session.
     shells: HashMap<String, Shell>,
     server: Option<process::Server>,
+    /// What the running server was started with, once the settings asked for it.
+    arguments: Option<Vec<(String, String)>>,
     disk: Disk,
 
     stopping: bool,
@@ -212,6 +221,8 @@ pub struct App {
     listed: Option<(PathBuf, Vec<String>)>,
     /// The project that git was asked about, and its answer.
     git: Option<(PathBuf, Option<Git>)>,
+    /// The virtual environment that commands in this project use.
+    venv: Option<(PathBuf, PathBuf)>,
     focused: bool,
     drafts: HashMap<Draft, String>,
     /// Files to send with the drafts.
@@ -251,6 +262,7 @@ impl App {
             active: None,
             shells: HashMap::new(),
             server: None,
+            arguments: None,
             stopping: false,
             unloading: false,
             reloading: false,
@@ -262,6 +274,7 @@ impl App {
             folder: None,
             listed: None,
             git: None,
+            venv: None,
             focused: true,
             drafts: HashMap::new(),
             attached: HashMap::new(),
@@ -281,7 +294,13 @@ impl App {
     pub fn update(&mut self) {
         while let Ok(e) = self.inbox.try_recv() {
             match e {
-                Event::Server(s) => self.snapshot = s,
+                Event::Server(s) => {
+                    if !s.online() || s.model != self.snapshot.model {
+                        self.arguments = None;
+                    }
+                    self.snapshot = s;
+                }
+                Event::Arguments(all) => self.arguments = Some(all.unwrap_or_default()),
                 Event::ServerExited(problem) => {
                     self.server = None;
                     self.stopping = false;
@@ -366,6 +385,8 @@ impl App {
                         *known = Some(git);
                     }
                 }
+                Event::Venv(folder, venv) => self.venv = venv.map(|v| (folder, v)),
+                Event::Completed(draft, found) => self.completed(&draft, found),
                 Event::Folder(folder) => {
                     self.choosing = false;
                     if folder.is_some() {
@@ -478,6 +499,7 @@ impl App {
         self.git = Some((folder.clone(), known));
         let events = self.events.clone();
         std::thread::spawn(move || {
+            events.send(Event::Venv(folder.clone(), shell::venv(&folder)));
             let git = git::look(&folder);
             events.send(Event::Git(folder, git));
         });
@@ -489,6 +511,12 @@ impl App {
             self.check_git();
         }
         self.git.as_ref().filter(|(folder, _)| Some(folder) == self.project())?.1
+    }
+
+    /// The virtual environment of the open project.
+    fn venv(&mut self) -> Option<&PathBuf> {
+        self.git(); // looks for both
+        self.venv.as_ref().filter(|(folder, _)| Some(folder) == self.project()).map(|(_, v)| v)
     }
 
     /// The folders of the last sessions.
@@ -522,12 +550,91 @@ impl App {
         ready && self.snapshot.online() && !self.is_busy() && !self.reloading && self.adding == 0
     }
 
+    /// The draft while it is a command for the terminal, split after its "!" or "!!".
+    fn terminal(&self) -> Option<(&str, &str)> {
+        let draft = self.drafts.get(&self.current).filter(|d| self.mode() == Mode::Code && d.starts_with('!'))?;
+        Some(draft.split_at(if draft.starts_with("!!") { 2 } else { 1 }))
+    }
+
     /// The command that the draft is, when it starts with "!", and whether the model gets its
     /// result. With "!!" it does not.
     fn own_command(&self) -> Option<(&str, bool)> {
-        let text = self.drafts.get(&self.current).filter(|_| self.mode() == Mode::Code)?.trim().strip_prefix('!')?;
-        let command = text.strip_prefix('!').unwrap_or(text).trim();
-        (!command.is_empty()).then_some((command, !text.starts_with('!')))
+        let (mark, command) = self.terminal()?;
+        Some((command.trim(), mark == "!")).filter(|(c, _)| !c.is_empty())
+    }
+
+    fn set_draft(&mut self, text: String) {
+        self.drafts.insert(self.current.clone(), text);
+        self.view.cursor_to_end = true;
+        self.view.focus_input = true;
+    }
+
+    /// Completes the last word of the command, or goes on to the next option.
+    fn complete(&mut self, back: bool) {
+        let Some((mark, command)) = self.terminal() else { return };
+        let (skip, draft) = (mark.len(), format!("{mark}{command}"));
+        if let Some(c) = self.view.completion.as_mut().filter(|c| c.draft == draft) {
+            let n = c.found.options.len();
+            let at = match c.at {
+                Some(i) => (i + if back { n - 1 } else { 1 }) % n,
+                None => if back { n - 1 } else { 0 },
+            };
+            c.at = Some(at);
+            c.draft = c.found.before.clone() + c.found.options[at].trim_end();
+            let text = c.draft.clone();
+            return self.set_draft(text);
+        }
+        let Some(folder) = self.project().cloned() else { return };
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let found = complete::find(&draft, skip, &folder);
+            events.send(Event::Completed(draft, found));
+        });
+    }
+
+    /// Takes the only option, or as much as all of them share, and shows them.
+    fn completed(&mut self, draft: &str, found: Found) {
+        if self.drafts.get(&self.current).is_none_or(|d| d != draft) || found.options.is_empty() {
+            return;
+        }
+        if let [only] = &found.options[..] {
+            return self.set_draft(found.before + only);
+        }
+        let mut text = found.before.clone() + &found.shared;
+        if text.len() <= draft.len() {
+            text = draft.to_owned();
+        }
+        self.view.completion = Some(view::Completion { found, at: None, draft: text.clone() });
+        self.set_draft(text);
+    }
+
+    /// Goes through the commands that were run in this project and start as the draft does.
+    fn recall(&mut self, older: bool) {
+        let Some((mark, typed)) = self.terminal() else { return };
+        let (skip, now) = (mark.len(), format!("{mark}{typed}"));
+        let (mut at, first) = self.view.recalled.take().filter(|r| r.2 == now).map_or((0, now.clone()), |r| (r.0, r.1));
+        let (mark, typed) = first.split_at(skip);
+        let project = self.project();
+        let messages = self.chats.iter().filter(|c| c.folder.as_ref() == project).flat_map(|c| c.messages.iter().rev());
+        let mut runs: Vec<_> = messages
+            .filter(|m| m.role == Role::User)
+            .flat_map(|m| m.tools.iter().map(|t| (m.at, t.args["command"].as_str().unwrap_or_default())))
+            .filter(|(_, c)| c.starts_with(typed.trim_start()) && *c != typed)
+            .collect();
+        runs.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        let mut seen = HashSet::new();
+        runs.retain(|(_, c)| seen.insert(*c));
+        at = if older { (at + 1).min(runs.len()) } else { at.saturating_sub(1) };
+        let text = if at == 0 { first.clone() } else { format!("{mark}{}", runs[at - 1].1) };
+        self.view.recalled = Some((at, first, text.clone()));
+        self.set_draft(text);
+    }
+
+    /// Lets the model have the result of the command being typed, or not.
+    fn share_draft(&mut self) {
+        let Some((mark, command)) = self.terminal() else { return };
+        let text = format!("{}{command}", if mark == "!" { "!!" } else { "!" });
+        self.set_draft(text);
     }
 
     /// Runs the user's own command in the project. That needs neither the model nor its server.
@@ -1590,6 +1697,16 @@ impl App {
     fn unload(&mut self) {
         self.unloading = true;
         server::unload(self.config.port, self.events.clone());
+    }
+
+    /// What the running server was started with. Empty until that is known.
+    fn arguments(&mut self) -> &[(String, String)] {
+        if self.arguments.is_none() && self.snapshot.online() {
+            self.arguments = Some(Vec::new());
+            let (port, events) = (self.config.port, self.events.clone());
+            std::thread::spawn(move || events.send(Event::Arguments(process::arguments(port))));
+        }
+        self.arguments.as_deref().unwrap_or_default()
     }
 
     /// Changes how many tokens the model guesses ahead. This loads it again.

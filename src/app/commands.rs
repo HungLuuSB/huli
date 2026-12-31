@@ -58,6 +58,13 @@ pub struct Command {
     action: Action,
 }
 
+impl Command {
+    /// A line that only shows a word.
+    pub fn word(word: &str) -> Self {
+        Self { name: word.into(), about: String::new(), note: String::new(), ready: true, action: Action::File(word.into()) }
+    }
+}
+
 /// The choices for compacting by itself, in percent of the context. 0 is never.
 pub const AUTO_COMPACT: [u32; 6] = [0, 50, 60, 70, 80, 90];
 
@@ -113,7 +120,7 @@ impl App {
         if self.view.dismissed.as_ref() == Some(draft) {
             return Vec::new();
         }
-        if self.own_command().is_some() {
+        if self.terminal().is_some() {
             return Vec::new();
         }
         if !draft.starts_with('/') {
