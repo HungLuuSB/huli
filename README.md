@@ -204,6 +204,7 @@ cargo test                # uses a fake server
 cargo test -- --ignored   # needs pi, bubblewrap, and a model server on port 8080
 ```
 
-## Author
+## Author and license
 
-Luu Thai Hung (hungluu344@gmail.com)
+Made by Luu Thai Hung ([HungLuuSB](https://github.com/HungLuuSB), hungluu344@gmail.com).
+Huli is free to use, change and share under the [MIT license](LICENSE).

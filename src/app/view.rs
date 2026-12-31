@@ -1579,7 +1579,14 @@ fn about_huli(ui: &mut Ui) {
     welcome(ui, 0.08, "huli", "chat and code with a model on your own computer");
     ui.add_space(22.0);
     let (author, email) = env!("CARGO_PKG_AUTHORS").split_once(" <").unwrap_or_default();
-    for (name, value) in [("version", env!("CARGO_PKG_VERSION")), ("author", author), ("email", email.trim_end_matches('>'))] {
+    let rows = [
+        ("version", env!("CARGO_PKG_VERSION")),
+        ("author", author),
+        ("github", "HungLuuSB"),
+        ("email", email.trim_end_matches('>')),
+        ("license", env!("CARGO_PKG_LICENSE")),
+    ];
+    for (name, value) in rows {
         setting_in(ui, vec2(ui.available_width(), 26.0), name, &mut |ui| {
             text(ui, value, t.text, t.ink);
         });
