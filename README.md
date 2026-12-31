@@ -77,6 +77,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 **Code**
 
 - Reads, searches and edits files, and runs commands, with every change shown as a red and green diff
+- The files of the project at the side: read one with a click, mention it to the model, and see what has changed since
+  the last commit
 - Three levels of access: ask before everything, work alone in a sandbox, or full access
 - `/plan` for larger work: check the steps first, then let the model do them one by one
 - Helpers that search the project or review your changes without filling the conversation
@@ -269,6 +271,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | Ctrl+V | paste text or a picture |
 | Ctrl+N | new chat or session |
 | Ctrl+B | show or hide the sidebar |
+| Ctrl+E | in Code mode: show or hide the files |
 
 ### Commands
 

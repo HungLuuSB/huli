@@ -83,7 +83,7 @@ pub fn about_layout(preset: Preset) -> &'static str {
     match preset {
         Preset::Normal => "chats on the left",
         Preset::Focus => "only the conversation",
-        Preset::Full => "everything, with an info panel",
+        Preset::Full => "boxes, and all numbers below",
         Preset::Tiles => "separate panels with gaps",
         Preset::Terminal => "tabs on top, dense lines",
         Preset::Soft => "round panels and bubbles",

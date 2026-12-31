@@ -6,15 +6,16 @@ mod view;
 use crate::agent::{self, Agent, Answer, Question, Task};
 use crate::complete::{self, Found};
 use crate::files::{self, File, Source};
-use crate::git::{self, Git};
+use crate::git::{self, Change, Git};
 use crate::plan::{self, Plan};
 use crate::process;
 use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::shell::{self, Shell};
 use crate::skills::Skill;
-use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, Paths, Role, Sampling, Thinking, Tool, Unsent, expand, last_mode, title};
+use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, Paths, Role, Sampling, Thinking, Tool, Unsent, expand, last_mode, list, title};
 use crate::theme;
+use crate::tree::{self, Page};
 use crate::web;
 use eframe::egui;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -47,7 +48,9 @@ pub enum Event {
     /// The files of a project.
     Listed(PathBuf, Vec<String>),
     /// What git knows about a project.
-    Git(PathBuf, Git),
+    Git(PathBuf, Git, Vec<Change>),
+    /// A file of a project, to read it.
+    Page(PathBuf, String, Result<Page, String>),
     /// The virtual environment of a project.
     Venv(PathBuf, Option<PathBuf>),
     /// What the end of this command can become.
@@ -233,6 +236,8 @@ pub struct App {
     listed: Option<(PathBuf, Vec<String>)>,
     /// The project that git was asked about, and its answer.
     git: Option<(PathBuf, Option<Git>)>,
+    /// What is not committed in it.
+    changes: Vec<Change>,
     /// The virtual environment that commands in this project use.
     venv: Option<(PathBuf, PathBuf)>,
     focused: bool,
@@ -292,6 +297,7 @@ impl App {
             folder: None,
             listed: None,
             git: None,
+            changes: Vec::new(),
             venv: None,
             focused: true,
             drafts: HashMap::new(),
@@ -385,7 +391,13 @@ impl App {
                 Event::Skills(s) => self.skills = s,
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
-                Event::Agent(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.work(u),
+                Event::Agent(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => {
+                    let look = matches!(&u, agent::Update::Tool(t) if t.done && ["bash", "write", "edit"].contains(&t.name.as_str()));
+                    self.work(u);
+                    if look {
+                        self.check_git();
+                    }
+                }
                 Event::Agent(id, u) if self.is_helper(id) => self.helped(u),
                 Event::Web(id, question, result) if self.is_helper(id) => {
                     if let Some(h) = self.active.as_ref().and_then(|a| a.helper.as_ref()) {
@@ -400,10 +412,23 @@ impl App {
                 }
                 Event::Web(id, question, result) if self.active.as_ref().is_some_and(|a| a.id == id) => self.brought(&question, result),
                 Event::Chat(..) | Event::Agent(..) | Event::Web(..) => {}
-                Event::Listed(folder, files) => self.listed = Some((folder, files)),
-                Event::Git(folder, git) => {
+                Event::Listed(folder, files) if self.project() == Some(&folder) => {
+                    if self.listed.as_ref().is_none_or(|(f, known)| *f != folder || *known != files) {
+                        self.view.tree = None;
+                        self.listed = Some((folder, files));
+                    }
+                }
+                Event::Listed(..) => {}
+                Event::Git(folder, git, changes) => {
                     if let Some((_, known)) = self.git.as_mut().filter(|(f, _)| *f == folder) {
                         *known = Some(git);
+                        self.changes = changes;
+                    }
+                }
+                Event::Page(folder, path, page) => {
+                    let here = self.project() == Some(&folder);
+                    if let Some((_, shown)) = self.view.page_of.as_mut().filter(|(p, _)| here && *p == path) {
+                        *shown = Some(page);
                     }
                 }
                 Event::Venv(folder, venv) => self.venv = venv.map(|v| (folder, v)),
@@ -558,13 +583,49 @@ impl App {
     fn check_git(&mut self) {
         let Some(folder) = self.project().cloned() else { return };
         let known = self.git.take().filter(|(f, _)| *f == folder).and_then(|(_, git)| git);
+        if known.is_none() {
+            self.changes.clear();
+        }
         self.git = Some((folder.clone(), known));
         let events = self.events.clone();
         std::thread::spawn(move || {
             events.send(Event::Venv(folder.clone(), shell::venv(&folder)));
-            let git = git::look(&folder);
-            events.send(Event::Git(folder, git));
+            events.send(Event::Listed(folder.clone(), list(&folder)));
+            let (git, changes) = git::look(&folder);
+            events.send(Event::Git(folder, git, changes));
         });
+        if let Some((path, _)) = &self.view.page_of {
+            self.read_page(path.clone());
+        }
+    }
+
+    /// Shows a file of the project instead of the conversation.
+    fn show_file(&mut self, path: String) {
+        self.view.page_of = Some((path.clone(), None));
+        self.view.settings = None;
+        self.view.focus_input = true;
+        self.read_page(path);
+    }
+
+    /// What is known of the file stays until it was read again.
+    fn read_page(&self, path: String) {
+        let Some(folder) = self.project().cloned() else { return };
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let page = tree::read(&folder.join(&path));
+            events.send(Event::Page(folder, path, page));
+        });
+    }
+
+    /// Names a file of the project in the message box.
+    fn mention(&mut self, path: &str) {
+        let draft = self.drafts.entry(self.current.clone()).or_default();
+        if !draft.is_empty() && !draft.ends_with(char::is_whitespace) {
+            draft.push(' ');
+        }
+        *draft += &format!("@{path} ");
+        self.view.cursor_to_end = true;
+        self.view.focus_input = true;
     }
 
     /// What git knows about the open project. Asks when another one was opened.
@@ -727,6 +788,7 @@ impl App {
         let (events, chat) = (self.events.clone(), id.clone());
         let shell = Shell::start(command, &folder, move |o| events.send(Event::Shell(chat.clone(), tool.clone(), o)));
         self.shells.insert(id, shell);
+        self.view.page_of = None;
         self.view.follow = true;
         self.view.focus_input = true;
     }
@@ -996,6 +1058,7 @@ impl App {
     }
 
     fn ask(&mut self, id: String, part: Part) {
+        self.view.page_of = None;
         self.view.follow = true;
         self.view.focus_input = true;
         self.waiting.push_back(Waiting { chat: id, compact: None, part });

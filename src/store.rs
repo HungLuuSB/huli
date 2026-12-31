@@ -292,8 +292,11 @@ pub struct Layout {
     /// Where the chats are.
     #[serde(alias = "sidebar")]
     pub chats: Chats,
-    /// A panel with numbers about the chat and the model.
-    pub info: Info,
+    /// Where the files of the project are, in Code mode.
+    pub files: Files,
+    /// A panel at the bottom with numbers about the chat and the model.
+    #[serde(rename = "info_panel")]
+    pub info: bool,
     /// Where the message box is.
     pub input: Input,
     pub messages: Messages,
@@ -309,7 +312,8 @@ impl Default for Layout {
     fn default() -> Self {
         Self {
             chats: Chats::Left,
-            info: Info::Hidden,
+            files: Files::Right,
+            info: false,
             input: Input::Bottom,
             messages: Messages::Plain,
             panels: Panels::Lines,
@@ -329,16 +333,15 @@ impl Layout {
             Preset::Normal => normal,
             Preset::Focus => Self {
                 chats: Chats::Hidden,
+                files: Files::Hidden,
                 input: Input::Center,
                 panels: Panels::Flat,
                 width: Width::Narrow,
                 status: Status::Hidden,
                 ..normal
             },
-            Preset::Full => {
-                Self { info: Info::Right, messages: Messages::Boxes, width: Width::Wide, status: Status::Full, ..normal }
-            }
-            Preset::Tiles => Self { info: Info::Right, input: Input::Center, panels: Panels::Tiles, ..normal },
+            Preset::Full => Self { messages: Messages::Boxes, width: Width::Wide, status: Status::Full, ..normal },
+            Preset::Tiles => Self { input: Input::Center, panels: Panels::Tiles, ..normal },
             Preset::Terminal => Self { chats: Chats::Top, messages: Messages::Compact, width: Width::Full, ..normal },
             Preset::Soft => Self {
                 input: Input::Center,
@@ -349,7 +352,7 @@ impl Layout {
                 ..normal
             },
             Preset::Mirror => {
-                Self { chats: Chats::Right, info: Info::Left, input: Input::Top, panels: Panels::Flat, ..normal }
+                Self { chats: Chats::Right, files: Files::Left, input: Input::Top, panels: Panels::Flat, ..normal }
             }
             Preset::Notebook => Self {
                 chats: Chats::Top,
@@ -390,7 +393,7 @@ choice!(Thinking: Off, Minimal, Low, Medium, High, Xhigh, Max);
 choice!(Access: Ask, Auto, Full);
 choice!(Preset: Normal, Focus, Full, Tiles, Terminal, Soft, Mirror, Notebook);
 choice!(Chats: Left, Right, Top, Hidden);
-choice!(Info: Left, Right, Hidden);
+choice!(Files: Left, Right, Hidden);
 choice!(Input: Bottom, Center, Top);
 choice!(Messages: Plain, Boxes, Bubbles, Compact);
 choice!(Panels: Lines, Flat, Tiles);
@@ -654,8 +657,8 @@ impl Drop for Disk {
     }
 }
 
-/// The files of a project, without those that git ignores.
-fn list(folder: &Path) -> Vec<String> {
+/// The files of a project, sorted, without those that git ignores.
+pub fn list(folder: &Path) -> Vec<String> {
     let out = Command::new("fd")
         .args(["--type", "f", "--hidden", "--exclude", ".git", "--strip-cwd-prefix", "--max-results", "20000"])
         .current_dir(folder)

@@ -365,7 +365,7 @@ pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> Rect {
 }
 
 /// Writes out characters that do not show, or that change the order of others.
-fn visible(line: &str) -> String {
+pub fn visible(line: &str) -> String {
     let hidden = |c: char| {
         c.is_control() && c != '\t'
             || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{180b}'..='\u{180f}'
@@ -375,20 +375,25 @@ fn visible(line: &str) -> String {
     line.chars().map(|c| if hidden(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }).collect()
 }
 
+pub fn color(token: Token) -> egui::Color32 {
+    let t = t();
+    match token {
+        Token::Plain => t.ink,
+        Token::Keyword => t.code_keyword,
+        Token::String => t.code_string,
+        Token::Number => t.code_number,
+        Token::Function => t.code_function,
+        Token::Comment => t.muted,
+        Token::Added => t.added,
+        Token::Removed => t.error,
+    }
+}
+
 fn code_job(lang: &str, text: &str) -> LayoutJob {
     let t = t();
     let mut job = LayoutJob::default();
     for (range, token) in highlight::tokens(lang, text) {
-        let color = match token {
-            Token::Plain => t.ink,
-            Token::Keyword => t.code_keyword,
-            Token::String => t.code_string,
-            Token::Number => t.code_number,
-            Token::Function => t.code_function,
-            Token::Comment => t.muted,
-            Token::Added => t.added,
-            Token::Removed => t.error,
-        };
+        let color = color(token);
         let line_height = Some((t.text * t.line_height).round());
         job.append(&text[range], 0.0, TextFormat { font_id: regular(t.text), color, line_height, ..Default::default() });
     }

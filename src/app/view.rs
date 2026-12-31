@@ -12,9 +12,10 @@ use crate::process;
 use crate::server::State;
 use crate::shell::RUN;
 use crate::store::{
-    self, Access, Chat, Chats, Config, Corners, Info, Input, Message, Messages, Panels, Preset, Role, SERVER, Sampling, Status, Thinking, Tool, Width,
+    self, Access, Chat, Chats, Config, Corners, Files, Input, Message, Messages, Panels, Preset, Role, SERVER, Sampling, Status, Thinking, Tool, Width,
 };
 use crate::theme::{self, bold, regular, t};
+use crate::tree::{self, Page as FilePage};
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
 use crate::web;
 use chrono::{Local, TimeZone};
@@ -26,8 +27,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-/// Width of the info panel.
-const INFO: f32 = 240.0;
+/// Width of the files.
+const FILES: f32 = 250.0;
 
 /// How far above its end a chat shows the button to go there.
 const FAR: f32 = 160.0;
@@ -68,6 +69,11 @@ pub struct ViewState {
     pub dismissed: Option<String>,
     pub cursor_to_end: bool,
     pub completion: Option<Completion>,
+    /// The lines of the files, until something in them changes, and the folders that are open.
+    pub tree: Option<Vec<tree::Row>>,
+    folders_open: HashSet<String>,
+    /// The file that is shown instead of the conversation. Nothing before it was read.
+    pub page_of: Option<(String, Option<Result<FilePage, String>>)>,
     /// An earlier command in the message box: its place from the end, what was typed before, and
     /// the text it belongs to.
     pub recalled: Option<(usize, String, String)>,
@@ -96,6 +102,8 @@ pub struct ViewState {
     code: Option<(&'static str, String)>,
     /// A color was changed and is not saved yet.
     recolored: bool,
+    /// Whether the files of the project have room in the window.
+    room: bool,
     /// Whether the programs for a screenshot are installed.
     screenshots: bool,
     /// Whether commands can run in a sandbox.
@@ -115,6 +123,9 @@ impl Default for ViewState {
             dismissed: None,
             cursor_to_end: false,
             completion: None,
+            tree: None,
+            folders_open: HashSet::new(),
+            page_of: None,
             recalled: None,
             focus_input: true,
             follow: false,
@@ -130,6 +141,7 @@ impl Default for ViewState {
             page: Page::Look,
             code: None,
             recolored: false,
+            room: false,
             screenshots: installed("slurp") && installed("grim"),
             sandbox: installed("bwrap"),
         }
@@ -163,6 +175,7 @@ impl ViewState {
         self.summary_open = false;
         self.thumbs.clear();
         self.settings = None;
+        self.page_of = None;
         self.confirm = None;
         self.focus_input = true;
         self.follow = true;
@@ -237,10 +250,11 @@ impl App {
             let texture = ui.ctx().load_texture(&copy, image, egui::TextureOptions::LINEAR);
             self.view.thumbs.insert(copy, Some(texture));
         }
-        let (new, side, escape) = ui.input_mut(|i| {
+        let (new, side, files, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::CTRL, Key::N),
                 i.consume_key(Modifiers::CTRL, Key::B),
+                i.consume_key(Modifiers::CTRL, Key::E),
                 i.key_pressed(Key::Escape),
             )
         });
@@ -250,12 +264,15 @@ impl App {
         if side {
             self.toggle_sidebar();
         }
+        if files && self.view.mode == Mode::Code {
+            self.toggle_files();
+        }
         if escape && !self.commands().is_empty() && self.view.settings.is_none() {
             self.view.dismissed = self.drafts.get(&self.current).cloned();
             self.view.focus_input = true;
         } else if escape && self.view.settings.is_none() && self.view.completion.take().is_some() {
             self.view.focus_input = true;
-        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && !self.cancel_edit() {
+        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && self.view.page_of.take().is_none() && !self.cancel_edit() {
             self.stop();
         }
 
@@ -276,7 +293,7 @@ impl App {
         let to_left = Margin { left: gap, right: 0, top: gap, bottom: gap };
         let to_right = Margin { left: 0, right: gap, top: gap, bottom: gap };
 
-        // The chats and the info panel stand next to the conversation, or the chats above it.
+        // The chats and the files stand next to the conversation, or the chats above it.
         let mut below = gap;
         match layout.chats {
             Chats::Left => {
@@ -291,15 +308,15 @@ impl App {
             }
             Chats::Hidden => {}
         }
-        // A small window has no room for it.
-        let room = ui.available_width() > INFO + 520.0;
+        // A small window has no room for the files.
+        self.view.room = self.project().is_some() && ui.available_width() > FILES + 520.0;
         let around = |left, right| Margin { left, right, top: gap, bottom: gap };
-        match layout.info {
-            Info::Left if room => {
-                fixed(Panel::left("info"), INFO + more, tile(around(gap, 0))).show(ui, |ui| self.info(ui));
+        match layout.files {
+            Files::Left if self.view.room => {
+                fixed(Panel::left("files"), FILES + more, tile(around(gap, 0))).show(ui, |ui| self.files(ui));
             }
-            Info::Right if room => {
-                fixed(Panel::right("info"), INFO + more, tile(around(0, gap))).show(ui, |ui| self.info(ui));
+            Files::Right if self.view.room => {
+                fixed(Panel::right("files"), FILES + more, tile(around(0, gap))).show(ui, |ui| self.files(ui));
             }
             _ => {}
         }
@@ -308,12 +325,18 @@ impl App {
             fixed(Panel::bottom("status"), height, plain).show(ui, |ui| self.status_bar(ui));
             below = 0;
         }
+        if layout.info {
+            let outer = Margin { left: gap, right: gap, top: gap, bottom: below };
+            fixed(Panel::bottom("info"), 106.0 + if tiles { f32::from(gap + below) + 2.0 } else { 0.0 }, tile(outer)).show(ui, |ui| self.info(ui));
+            below = 0;
+        }
         let main = tile(Margin { left: gap, right: gap, top: gap, bottom: below });
         egui::CentralPanel::default().frame(main).show(ui, |ui| {
             fixed(Panel::top("top"), 44.0, Frame::new()).show(ui, |ui| self.top_bar(ui));
             let chat = self.view.settings.is_none();
             let empty = self.current_chat().is_none_or(|c| c.messages.is_empty());
-            let middle = layout.input == Input::Center && empty;
+            let file = chat && self.view.page_of.is_some();
+            let middle = layout.input == Input::Center && empty && !file;
             if chat && !middle {
                 let (p, margin) = match layout.input {
                     Input::Top => (Panel::top("composer_top"), Margin { left: 0, right: 0, top: 2, bottom: 12 }),
@@ -327,6 +350,8 @@ impl App {
             egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
                 if self.view.settings.is_some() {
                     self.settings(ui);
+                } else if file {
+                    self.page(ui);
                 } else if !empty {
                     self.conversation(ui);
                 } else {
@@ -377,6 +402,15 @@ impl App {
         config.layout.chats = match config.layout.chats {
             Chats::Hidden => Chats::Left,
             _ => Chats::Hidden,
+        };
+        self.set_config(config);
+    }
+
+    fn toggle_files(&mut self) {
+        let mut config = self.config.clone();
+        config.layout.files = match config.layout.files {
+            Files::Hidden => Files::Right,
+            _ => Files::Hidden,
         };
         self.set_config(config);
     }
@@ -518,86 +552,232 @@ impl App {
             });
     }
 
-    /// Numbers about the open chat and the model.
+    /// The files of the project. A click opens a folder, or shows a file.
+    fn files(&mut self, ui: &mut Ui) {
+        let t = t();
+        let edge = ui.max_rect();
+        if self.config.layout.panels == Panels::Lines {
+            let x = if self.config.layout.files == Files::Right { edge.left() + 0.5 } else { edge.right() - 0.5 };
+            ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.line));
+        }
+        self.git(); // looks for the files too
+        let Some(folder) = self.project().cloned() else { return };
+        let width = FILES - 1.0;
+        let (r, response) = ui.allocate_exact_size(vec2(width, 44.0), Sense::hover());
+        let name = folder.file_name().map_or_else(|| short(&folder), |n| n.to_string_lossy().into_owned());
+        let galley = elided(ui, &name, bold(t.small), t.accent, width - 32.0);
+        ui.painter().galley(pos2(r.left() + 16.0, r.center().y - galley.size().y / 2.0).round(), galley, t.accent);
+        response.on_hover_text(folder.display().to_string());
+        let Some((_, files)) = self.listed.as_ref().filter(|(f, _)| *f == folder) else { return };
+        if files.is_empty() {
+            Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| text(ui, "no files yet", t.small, t.muted));
+            return;
+        }
+        let rows = self.view.tree.take().unwrap_or_else(|| tree::rows(files, &self.view.folders_open));
+        let shown = self.view.page_of.as_ref().map(|(p, _)| p.clone());
+        let (mut opened, mut mentioned) = (None, None);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ScrollArea::vertical().id_salt(("files", &folder)).auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
+            for row in &rows[range] {
+                let (r, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
+                let r = r.shrink2(vec2(8.0, 0.0));
+                let response = ui.interact(r, Id::unique(("file", &row.path)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+                let on = shown.as_ref() == Some(&row.path);
+                response.widget_info(|| WidgetInfo::selected(egui::Role::TreeItem, true, on || row.open, &row.path));
+                let hot = ui.rect_contains_pointer(r);
+                if on || hot {
+                    ui.painter().rect_filled(r, t.radius * 0.6, t.surface);
+                }
+                let place = if row.folder { format!("{}/", row.path) } else { row.path.clone() };
+                let change = self.changes.iter().find(|c| c.touches(&place));
+                let x = r.left() + 8.0 + row.depth as f32 * 12.0;
+                if row.folder {
+                    let icon = Rect::from_center_size(pos2(x + 5.0, r.center().y), vec2(10.0, 10.0));
+                    (if row.open { Icon::Down } else { Icon::Right }).paint(ui.painter(), icon, t.muted);
+                }
+                let color = match change {
+                    Some(c) if !row.folder => if c.new { t.added } else { t.warning },
+                    _ if on || hot || row.folder => t.ink,
+                    _ => t.muted,
+                };
+                let x = x + 16.0;
+                let galley = elided(ui, row.name(), regular(t.small), color, r.right() - x - 26.0);
+                ui.painter().galley(pos2(x, r.center().y - galley.size().y / 2.0).round(), galley, color);
+                if row.folder && change.is_some() {
+                    ui.painter().circle_filled(pos2(r.right() - 12.0, r.center().y), 2.5, t.warning);
+                }
+                if hot && !row.folder {
+                    let at = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(23.0, 23.0));
+                    let mut side = ui.new_child(egui::UiBuilder::new().id_salt(("mention", &row.path)).max_rect(at));
+                    if icon_button(Icon::Plus, "mention in the message").show(&mut side).clicked() {
+                        mentioned = Some(row.path.clone());
+                    }
+                }
+                if response.clicked() {
+                    opened = Some((row.path.clone(), row.folder));
+                }
+            }
+        });
+        self.view.tree = Some(rows);
+        if let Some(path) = mentioned {
+            self.mention(&path);
+        } else if let Some((path, true)) = opened {
+            if !self.view.folders_open.remove(&path) {
+                self.view.folders_open.insert(path);
+            }
+            self.view.tree = None;
+            self.view.focus_input = true;
+        } else if let Some((path, _)) = opened {
+            match shown == Some(path.clone()) {
+                true => self.view.page_of = None,
+                false => self.show_file(path),
+            }
+        }
+    }
+
+    /// A file of the project, to read it.
+    fn page(&mut self, ui: &mut Ui) {
+        let t = t();
+        let Some((path, page)) = &self.view.page_of else { return };
+        let (mut close, mut mention) = (false, false);
+        let around = Frame::new().inner_margin(Margin { left: 20, right: 20, top: 4, bottom: 4 });
+        around.show(ui, |ui| {
+            ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 26.0), Layout::right_to_left(Align::Center), |ui| {
+                close = icon_button(Icon::Close, "close file").show(ui).clicked();
+                mention = button("mention").icon(Icon::Plus).kind(Kind::Quiet).show(ui).on_hover_text("name this file in your message").clicked();
+                if let Some(Ok(p)) = page {
+                    markdown::copy_button(ui, &p.text);
+                }
+                let lines = match page {
+                    Some(Ok(p)) if p.lines.len() != 1 => format!("{} lines", p.lines.len()),
+                    Some(Ok(_)) => "1 line".into(),
+                    _ => String::new(),
+                };
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let galley = elided(ui, path, regular(t.text), t.ink, ui.available_width() - 100.0);
+                    ui.add(Label::new(galley).selectable(false));
+                    ui.add(Label::new(RichText::new(lines).size(t.small).color(t.muted)).selectable(false));
+                });
+            });
+            let p = match page {
+                Some(Ok(p)) => p,
+                Some(Err(e)) => {
+                    text(ui, e, t.text, t.muted);
+                    return;
+                }
+                None => return,
+            };
+            panel(t.surface, t.line, Margin::same(1)).show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                let (height, letter) = ((t.text * t.line_height).round(), t.text * 0.6);
+                let digits = p.lines.len().to_string().len();
+                let width = (digits + 3 + p.width) as f32 * letter + 24.0;
+                ScrollArea::both().id_salt(("page", path)).auto_shrink(false).show_rows(ui, height, p.lines.len(), |ui, range| {
+                    ui.set_min_width(width);
+                    for i in range {
+                        ui.horizontal(|ui| {
+                            ui.set_min_height(height);
+                            ui.add_space(12.0);
+                            let number = RichText::new(format!("{:>digits$}  ", i + 1)).font(regular(t.text)).color(t.muted);
+                            ui.add(Label::new(number).selectable(false));
+                            let mut job = egui::text::LayoutJob::default();
+                            for (range, token) in &p.lines[i] {
+                                let look = egui::TextFormat::simple(regular(t.text), markdown::color(*token));
+                                job.append(&p.text[range.clone()], 0.0, look);
+                            }
+                            ui.add(Label::new(job).extend());
+                        });
+                    }
+                });
+            });
+        });
+        if mention {
+            let path = path.clone();
+            self.mention(&path);
+        }
+        if close {
+            self.view.page_of = None;
+            self.view.focus_input = true;
+        }
+    }
+
+    /// Numbers about the chat and the model, next to each other.
     fn info(&mut self, ui: &mut Ui) {
         let t = t();
         let edge = ui.max_rect();
         if self.config.layout.panels == Panels::Lines {
-            let x = if self.config.layout.info == Info::Right { edge.left() + 0.5 } else { edge.right() - 0.5 };
-            ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.line));
+            ui.painter().hline(edge.x_range(), edge.top() + 0.5, Stroke::new(1.0, t.line));
         }
-        let s = self.snapshot.clone();
+        let s = &self.snapshot;
         let chat = self.current_chat();
         let messages = chat.map_or(&[][..], |c| &c.messages);
         let used = chat.map_or(0, |c| c.context().0);
-        let last = messages.iter().rev().find(|m| m.role == Role::Assistant && m.tokens > 0).cloned();
+        let last = messages.iter().rev().find(|m| m.role == Role::Assistant && m.tokens > 0);
         let written: u64 = messages.iter().map(|m| m.tokens).sum();
         let questions = messages.iter().filter(|m| m.role == Role::User && m.tools.is_empty()).count();
-        let files: Vec<String> = messages.iter().flat_map(|m| &m.files).map(|f| f.name.clone()).collect();
-        let width = INFO - 32.0;
-        let section = |ui: &mut Ui, name: &str| {
-            ui.add_space(16.0);
-            ui.add(Label::new(RichText::new(name).font(bold(t.small)).color(t.accent)).selectable(false));
-            ui.add_space(2.0);
-        };
-        let row = |ui: &mut Ui, name: &str, value: &str| {
-            let (r, response) = ui.allocate_exact_size(vec2(width, 21.0), Sense::hover());
-            response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, format!("{name}: {value}")));
-            let name = elided(ui, name, regular(t.small), t.muted, width);
-            let value = elided(ui, value, regular(t.small), t.ink, width - name.size().x - 12.0);
-            let y = |g: &egui::Galley| r.center().y - g.size().y / 2.0;
-            ui.painter().galley(pos2(r.right() - value.size().x, y(&value)).round(), value, t.ink);
-            ui.painter().galley(pos2(r.left(), y(&name)).round(), name, t.muted);
-        };
-        let bar = |ui: &mut Ui, share: f32| {
-            let (r, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
-            let line = Rect::from_center_size(r.center(), vec2(width, 3.0));
-            ui.painter().rect_filled(line, t.radius, t.line);
-            let full = Rect::from_min_size(line.min, vec2(width * share.clamp(0.0, 1.0), 3.0));
-            ui.painter().rect_filled(full, t.radius, t.accent);
-        };
-        ScrollArea::vertical().id_salt("info").auto_shrink(false).show(ui, |ui| {
-            Frame::new().inner_margin(Margin::symmetric(16, 0)).show(ui, |ui| {
-                ui.set_width(width);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                section(ui, "context");
-                row(ui, "used", &format!("{} of {}", count(used), count(s.ctx)));
-                bar(ui, used as f32 / s.ctx.max(1) as f32);
-                row(ui, "auto compact", &percent(self.config.auto_compact));
-                section(ui, "chat");
-                row(ui, "questions", &questions.to_string());
-                row(ui, "tokens written", &count(written));
-                if let Some(m) = last {
-                    row(ui, "speed", &format!("{:.1} tok/s", m.per_second));
-                    row(ui, "first word after", &duration(m.ttft_ms));
+        // Each value, with how full it is if it has an end.
+        type Line = (&'static str, String, Option<f32>);
+        let line = |name, value: String| -> Line { (name, value, None) };
+        let context = vec![
+            ("used", format!("{} of {}", count(used), count(s.ctx)), Some(used as f32 / s.ctx.max(1) as f32)),
+            line("auto compact", percent(self.config.auto_compact)),
+        ];
+        let mut now = vec![line("questions", questions.to_string()), line("tokens written", count(written))];
+        now.extend(last.map(|m| line("speed", format!("{:.1} tok/s", m.per_second))));
+        let (mut model, mut memory) = (Vec::new(), Vec::new());
+        if s.online() {
+            model.push(line("name", s.model.clone()));
+            if s.model_size > 0 {
+                model.push(line("size", format!("{:.1} GB", s.model_size as f64 / 1024f64.powi(3))));
+            }
+            model.push(line("reads", inputs(s.images).to_owned()));
+            if let Some((used, total)) = s.vram {
+                let value = format!("{:.1} of {:.1} GB", used as f64 / 10.0, total as f64 / 10.0);
+                memory.push(("vram", value, Some(used as f32 / total.max(1) as f32)));
+            }
+            memory.extend(s.experts_pct.map(|p| line("experts in vram", format!("{p}%"))));
+            memory.extend(s.mtp.map(|n| line("mtp", mtp(n))));
+        } else {
+            model.push(line("server", "off".into()));
+        }
+        let mut replies = vec![line("thinking", self.thinking().name()), line("temperature", format!("{:.2}", self.config.temperature))];
+        replies.extend(last.map(|m| line("first word after", duration(m.ttft_ms))));
+        let mut columns = vec![("context", context), ("chat", now), ("model", model), ("memory", memory), ("replies", replies)];
+        columns.retain(|(_, lines)| !lines.is_empty());
+
+        let gap = 32.0;
+        let n = columns.len() as f32;
+        let width = ((edge.width() - 38.0 - gap * (n - 1.0)) / n).floor().max(150.0);
+        ScrollArea::horizontal().id_salt("info").auto_shrink(false).show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.add_space(19.0);
+                for (heading, lines) in columns {
+                    ui.vertical(|ui| {
+                        ui.set_width(width);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        ui.add_space(10.0);
+                        ui.add(Label::new(RichText::new(heading).font(bold(t.small)).color(t.accent)).selectable(false));
+                        ui.add_space(2.0);
+                        for (name, value, full) in lines {
+                            let (r, response) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+                            response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, format!("{name}: {value}")));
+                            let name = elided(ui, name, regular(t.small), t.muted, width);
+                            let value = elided(ui, &value, regular(t.small), t.ink, width - name.size().x - 12.0);
+                            let y = |g: &egui::Galley| r.center().y - g.size().y / 2.0;
+                            ui.painter().galley(pos2(r.right() - value.size().x, y(&value)).round(), value, t.ink);
+                            ui.painter().galley(pos2(r.left(), y(&name)).round(), name, t.muted);
+                            if let Some(full) = full {
+                                let bar = Rect::from_min_max(pos2(r.left(), r.bottom() - 2.0), r.max);
+                                ui.painter().rect_filled(bar, 0.0, t.line);
+                                ui.painter().rect_filled(bar.with_max_x(bar.left() + width * full.clamp(0.0, 1.0)), 0.0, t.accent);
+                            }
+                        }
+                    });
                 }
-                for f in files.iter().rev().take(6) {
-                    row(ui, "file", f);
-                }
-                section(ui, "model");
-                if s.online() {
-                    row(ui, "name", &s.model);
-                    if s.model_size > 0 {
-                        row(ui, "size", &format!("{:.1} GB", s.model_size as f64 / 1024f64.powi(3)));
-                    }
-                    row(ui, "reads", inputs(s.images));
-                    if let Some(n) = s.mtp {
-                        row(ui, "mtp", &mtp(n));
-                    }
-                    if let Some(p) = s.experts_pct {
-                        row(ui, "experts in vram", &format!("{p}%"));
-                    }
-                    if let Some((used, total)) = s.vram {
-                        row(ui, "vram", &format!("{:.1} of {:.1} GB", used as f64 / 10.0, total as f64 / 10.0));
-                        bar(ui, used as f32 / total.max(1) as f32);
-                    }
-                } else {
-                    row(ui, "server", "off");
-                }
-                section(ui, "replies");
-                row(ui, "thinking", &self.thinking().name());
-                row(ui, "temperature", &format!("{:.2}", self.config.temperature));
-                ui.add_space(12.0);
             });
         });
     }
@@ -792,6 +972,12 @@ impl App {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
+                if self.view.room {
+                    let shown = self.config.layout.files != Files::Hidden;
+                    if icon_button(Icon::Folder, if shown { "hide files" } else { "show files" }).show(ui).clicked() {
+                        self.toggle_files();
+                    }
+                }
                 self.context_button(ui);
                 self.notice(ui);
             });
@@ -956,6 +1142,14 @@ impl App {
             ui.add(Label::new(job).selectable(false).extend());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
+                let info = self.config.layout.info;
+                if button("info").kind(if info { Kind::On } else { Kind::Quiet }).show(ui).on_hover_text("numbers about the chat and the model").clicked() {
+                    let mut config = self.config.clone();
+                    config.layout.info = !info;
+                    self.set_config(config);
+                    self.view.focus_input = true;
+                }
+                ui.add_space(6.0);
                 let right = RichText::new(format!("{waiting}{state}{device}")).size(t.small).color(t.muted);
                 ui.add(Label::new(right).selectable(false).truncate());
             });
@@ -2278,7 +2472,9 @@ impl App {
         }
         let row = setting;
         row(ui, "chats", &mut |ui| l.chats = choices(ui, l.chats, &names(Chats::ALL)).unwrap_or(l.chats));
-        row(ui, "info panel", &mut |ui| l.info = choices(ui, l.info, &names(Info::ALL)).unwrap_or(l.info));
+        row(ui, "files", &mut |ui| l.files = choices(ui, l.files, &names(Files::ALL)).unwrap_or(l.files));
+        let shown = [(true, "shown".to_owned()), (false, "hidden".to_owned())];
+        row(ui, "info panel", &mut |ui| l.info = choices(ui, l.info, &shown).unwrap_or(l.info));
         row(ui, "message box", &mut |ui| l.input = choices(ui, l.input, &names(Input::ALL)).unwrap_or(l.input));
         row(ui, "messages", &mut |ui| l.messages = choices(ui, l.messages, &names(Messages::ALL)).unwrap_or(l.messages));
         row(ui, "panels", &mut |ui| l.panels = choices(ui, l.panels, &names(Panels::ALL)).unwrap_or(l.panels));
@@ -2390,19 +2586,21 @@ fn layout_preview(ui: &mut Ui, preset: Preset, width: f32, on: bool) -> bool {
         }
         Chats::Hidden => {}
     }
-    if l.info != Info::Hidden {
-        let (info, other) = match l.info {
-            Info::Left => rest.split_left_right_at_x(rest.left() + 24.0),
+    if l.files != Files::Hidden {
+        let (files, other) = match l.files {
+            Files::Left => rest.split_left_right_at_x(rest.left() + 24.0),
             _ => {
                 let (a, b) = rest.split_left_right_at_x(rest.right() - 24.0);
                 (b, a)
             }
         };
-        part(info);
-        lines(info.shrink(5.0), 3, 0.9);
-        fill(Rect::from_min_size(pos2(info.left() + 5.0, info.top() + 26.0), vec2(info.width() - 10.0, 2.0)), t.accent);
+        part(files);
+        for (i, inside) in [0.0, 4.0, 4.0, 0.0, 0.0].into_iter().enumerate() {
+            let start = files.min + vec2(5.0 + inside, 5.0 + i as f32 * 6.0);
+            fill(Rect::from_min_size(start, vec2(files.width() - 10.0 - inside, 2.0)), dim);
+        }
         rest = other;
-        if l.info == Info::Left { rest.min.x += gap } else { rest.max.x -= gap }
+        if l.files == Files::Left { rest.min.x += gap } else { rest.max.x -= gap }
     }
     part(rest);
     let page = rest.shrink(5.0);

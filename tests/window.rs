@@ -682,7 +682,8 @@ fn layout_choices_apply_at_once_and_are_kept() {
     assert!(x(&w) < 100.0);
     choose(&mut w, "chats", "right");
     assert!(x(&w) > 900.0);
-    choose(&mut w, "info panel", "left");
+    choose(&mut w, "files", "left");
+    choose(&mut w, "info panel", "shown");
     w.see("vram: 4.7 of 5.6 GB");
     w.h.key_press_modifiers(Modifiers::CTRL, Key::B);
     w.h.run_steps(3);
@@ -692,7 +693,7 @@ fn layout_choices_apply_at_once_and_are_kept() {
     let file = w.dir.join("config/config.toml");
     drop(w);
     let saved = std::fs::read_to_string(file).unwrap();
-    assert!(saved.contains("status = \"full\"") && saved.contains("info = \"left\""), "{saved}");
+    assert!(saved.contains("status = \"full\"") && saved.contains("files = \"left\"") && saved.contains("info_panel = true"), "{saved}");
 }
 
 #[test]
@@ -955,7 +956,7 @@ fn git_and_the_context_are_watched() {
     // No repository at all.
     let dir = std::env::temp_dir().join(format!("huli-test-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
-    let found = huli::git::look(&dir);
+    let found = huli::git::look(&dir).0;
     std::fs::remove_dir(&dir).unwrap();
     assert_eq!(found, huli::git::Git::Missing);
     assert!(found.warning().unwrap().contains("cannot be undone"));
@@ -1162,6 +1163,50 @@ fn own_commands_need_no_server_and_only_work_in_code_mode() {
 }
 
 #[test]
+fn the_files_of_the_project_can_be_read() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("explorer", port, None);
+    let den = w.dir.join("den");
+    std::fs::write(den.join("notes.txt"), "a fox").unwrap();
+    std::fs::write(den.join("paw.bin"), [0, 159]).unwrap();
+    w.click("src");
+    w.click("src/den.rs");
+    w.see("fn paw() {}");
+    w.see("2 lines");
+    assert!(!w.shows("start a session"));
+    // What was typed stays, and the file is named after it.
+    w.write("look at");
+    w.click("mention");
+    assert_eq!(draft(&w), "look at @src/den.rs ");
+    // It changes while it is open.
+    std::fs::write(den.join("src/den.rs"), "fn tail() {}\n").unwrap();
+    w.click("send");
+    w.see("it is in the den");
+    w.see("ready");
+    assert!(!w.shows("1 line,"), "the reply shows instead");
+    w.click("src/den.rs");
+    w.see("fn tail() {}");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(!w.shows("fn tail() {}"));
+    w.click("paw.bin");
+    w.see("This is not a text file.");
+    w.click("close file");
+    w.see("it is in the den");
+    // A click closes the folder, and the key all of it.
+    w.click("src");
+    assert!(w.h.query_by_label("src/den.rs").is_none());
+    w.see("notes.txt");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::E);
+    w.h.run_steps(3);
+    assert!(w.h.query_by_label("notes.txt").is_none());
+    w.click("show files");
+    w.see("notes.txt");
+    w.click("chat");
+    assert!(!w.shows("notes.txt") && !w.shows("hide files"));
+}
+
+#[test]
 fn files_of_the_project_can_be_mentioned() {
     let (port, _) = fake_server();
     let mut w = Window::project("session-files", port, None);
@@ -1353,7 +1398,6 @@ fn the_user_can_write_while_the_agent_works() {
     let (port, _) = fake_server();
     let mut w = Window::project("steer", port, None);
     let log = |w: &Window| std::fs::read_to_string(w.dir.join("pi.log")).unwrap_or_default();
-    let texts = |w: &Window| -> Vec<String> { session(w).iter().map(|m| m["text"].as_str().unwrap().to_owned()).collect() };
     w.say("a slow search");
     w.see("read src/den.rs");
     // Some things have to wait.
@@ -1367,8 +1411,11 @@ fn the_user_can_write_while_the_agent_works() {
     w.see("the other den then");
     w.until("the end", |h| h.query_by_label("stop").is_none());
     let (dir, all) = (w.dir.clone(), ["a slow search", "", "no, the other one", "the other den then"]);
-    w.until("the session on the disk", |_| Window::saved_in(&dir)[0]["messages"].as_array().is_some_and(|m| m.len() == 4));
-    assert_eq!(texts(&w), all);
+    w.until("the session on the disk", |_| {
+        let saved = Window::saved_in(&dir);
+        let messages = saved.first().and_then(|c| c["messages"].as_array());
+        messages.is_some_and(|m| m.iter().map(|m| m["text"].as_str().unwrap_or("?")).eq(all))
+    });
     assert!(log(&w).contains(r#""message":"no, the other one","type":"steer""#), "{}", log(&w));
 
     // Too late for the running question, so it is the next one.
