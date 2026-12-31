@@ -5,8 +5,8 @@ model that runs on your own computer. Written in Rust with [egui](https://github
 without any web engine.
 
 - Chat mode for conversations, without any tools
-- Code mode for questions about a project: the model searches and reads its files, and every
-  step can be opened
+- Code mode for work in a project: the model reads, edits and runs commands. You choose if it
+  asks before every change, works alone in a sandbox, or has complete power
 - Replies stream as they are written, and can be stopped
 - Markdown, tables, and code blocks with syntax highlighting and a copy button
 - Thinking off, low, high or xhigh, collapsed in the reply
@@ -23,7 +23,7 @@ without any web engine.
 - Starts and stops the model server, and frees the video memory on request
 - Does not redraw while idle
 
-Huli only ever connects to `127.0.0.1`. Links in replies open in your browser
+Huli only ever connects to `127.0.0.1`. Commands that you allow in Code mode can do more. Links in replies open in your browser
 when you click them.
 
 ## Requirements
@@ -32,7 +32,8 @@ when you click them.
 - RustingStrata as the model server
 - A recent stable Rust toolchain to build
 - `fontconfig`, and optionally the JetBrainsMono Nerd Font
-- For Code mode: the [pi](https://pi.dev) coding agent, `ripgrep` and `fd`
+- For Code mode: the [pi](https://pi.dev) coding agent, `ripgrep` and `fd`, and
+  `bubblewrap` for the sandbox
 - Optional: `poppler` to add PDFs, `grim` and `slurp` to add screenshots, and
   `ffmpeg` for the server to read videos
 
@@ -65,10 +66,29 @@ Huli only stops a server it started itself, and does so when it closes.
 Choose a folder, or start with `huli <folder>`. Each session belongs to one folder.
 Type `@` to name one of its files.
 
-The model can read the project and nothing else for now: it cannot change files, run
-commands, or open anything outside the folder, also not through links. Huli runs `pi` only
-while it works on a question, with its own settings and without your extensions, so your
-own setup of `pi` stays as it is. An `AGENTS.md` or `CLAUDE.md` in the project is read.
+The model reads the project freely. The access menu next to the message box sets the rest:
+
+| Access | What the model may do |
+|---|---|
+| ask | asks before every edit, every command, and before reading outside of the project |
+| auto | edits files in the project, and runs commands in a sandbox: no internet, and write access only to the project. Anything else asks |
+| full | **everything, without asking.** It can delete your files, run any command and send anything to the internet. A mistake, or a trick in a text it reads, can cost you your data |
+
+A question shows the exact change or command. "Allow for this session" covers all edits in
+the project, but only the exact same command. It ends when Huli closes. Edits of git's own
+files in `.git` always ask, except with full access.
+
+In auto, commands with words from a list in the settings ask first, `rm` and `sudo` for
+example. A command that fails in the sandbox and is tried again asks to run without it. You can
+also name commands that never need the sandbox, such as `npm install`. The list is a
+convenience and the sandbox is the protection: a program can still delete files inside the
+project, so commit your work first.
+
+Stop ends the model's work, and every command it started.
+
+Huli runs `pi` only while it works on a question, with its own settings and without your
+extensions, so your own setup of `pi` stays as it is. An `AGENTS.md` or `CLAUDE.md` in the
+project is read.
 
 Thinking set to `low` or more works best here. With `off`, some models write their thoughts
 into the answer.
@@ -128,5 +148,5 @@ theme. To change the font, a size, or a color in every theme, copy its line from
 
 ```sh
 cargo test                # uses a fake server
-cargo test -- --ignored   # needs pi, and a model server on port 8080
+cargo test -- --ignored   # needs pi, bubblewrap, and a model server on port 8080
 ```

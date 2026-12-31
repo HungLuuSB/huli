@@ -73,6 +73,7 @@ pub struct Theme {
     pub accent: Color32,
     pub accent_ink: Color32,
     pub error: Color32,
+    pub warning: Color32,
     pub added: Color32,
     pub fox: Color32,
     pub fox_cheek: Color32,
@@ -205,6 +206,7 @@ fn build(name: &str, user: &Table, changes: &Changes) -> Result<Theme, String> {
         accent,
         accent_ink: own("accent_ink")?.or(accent_ink).unwrap_or(bg),
         error: text("error")?,
+        warning: readable(ORANGE, ink, &[bg, surface, raised]),
         added: text("added")?,
         fox,
         fox_cheek: own("fox_cheek")?.unwrap_or_else(|| fox.lerp_to_gamma(fox_eye, 0.28)),
@@ -261,6 +263,9 @@ fn contrast(a: Color32, b: Color32) -> f32 {
     let (a, b) = (brightness(a) + 0.05, brightness(b) + 0.05);
     a.max(b) / a.min(b)
 }
+
+/// Warnings have the same color in every theme.
+const ORANGE: Color32 = Color32::from_rgb(0xff, 0x9e, 0x3d);
 
 /// Makes a color lighter or darker, just until it can be read on all these backgrounds.
 fn readable(c: Color32, ink: Color32, on: &[Color32]) -> Color32 {

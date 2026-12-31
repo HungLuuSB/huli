@@ -2,7 +2,7 @@
 
 use super::App;
 use crate::server::State;
-use crate::store::{Corners, Preset, Role, Thinking};
+use crate::store::{Access, Corners, Preset, Role, Thinking};
 use crate::theme;
 use eframe::egui;
 
@@ -78,6 +78,14 @@ pub fn about_layout(preset: Preset) -> &'static str {
         Preset::Soft => "round panels and bubbles",
         Preset::Mirror => "message box on top, chats right",
         Preset::Notebook => "tabs on top, a narrow page",
+    }
+}
+
+pub fn about_access(access: Access) -> &'static str {
+    match access {
+        Access::Ask => "asks before every change and command",
+        Access::Auto => "works alone in the project, by your rules",
+        Access::Full => "complete power, asks nothing",
     }
 }
 

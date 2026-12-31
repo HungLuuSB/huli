@@ -1,0 +1,100 @@
+//! Decides which of the agent's wishes need an answer from the user.
+
+use crate::agent::{Answer, Question};
+use crate::store::{Access, Config};
+
+/// What to answer by itself. `None` asks the user.
+///
+/// `sandbox` says whether commands can run without internet and with write access only to
+/// the project, and `failed` that this very command already failed there.
+pub fn answer(q: &Question, config: &Config, sandbox: bool, failed: bool) -> Option<Answer> {
+    match (config.access, q.tool.as_str()) {
+        (Access::Ask, _) => None,
+        (Access::Full, _) => Some(Answer::Allow),
+        (Access::Auto, "bash") => {
+            let command = q.input["command"].as_str()?;
+            match () {
+                _ if list(&config.ask_first).any(|rule| mentions(command, &rule)) => None,
+                _ if list(&config.run_freely).any(|rule| is_plain(command, &rule)) => Some(Answer::Allow),
+                _ if !sandbox || failed => None,
+                _ => Some(Answer::Sandbox),
+            }
+        }
+        (Access::Auto, "edit" | "write") if !q.outside && !q.git => Some(Answer::Allow),
+        (Access::Auto, _) => None,
+    }
+}
+
+/// The rules of a setting, each as its words.
+fn list(rules: &str) -> impl Iterator<Item = Vec<&str>> {
+    rules.split(',').map(|r| r.split_whitespace().collect::<Vec<_>>()).filter(|r| !r.is_empty())
+}
+
+/// Whether the words stand next to each other anywhere in a command, also with a path
+/// before a program's name.
+fn mentions(command: &str, rule: &[&str]) -> bool {
+    let words: Vec<&str> = command
+        .split(|c: char| !(c.is_alphanumeric() || "_-./+".contains(c)))
+        .filter(|w| !w.is_empty())
+        .map(|w| w.rsplit('/').next().unwrap_or(w))
+        .collect();
+    words.windows(rule.len()).any(|w| w == rule)
+}
+
+/// Whether it is one simple command that starts with these words: nothing in it can start
+/// another one.
+fn is_plain(command: &str, rule: &[&str]) -> bool {
+    let simple = command.chars().all(|c| c.is_alphanumeric() || " _-./:=@%+,".contains(c));
+    let words: Vec<&str> = command.split(' ').filter(|w| !w.is_empty()).collect();
+    simple && words.starts_with(rule)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn config(access: Access) -> Config {
+        Config { access, ask_first: "rm, git push".into(), run_freely: "cargo test, ls".into(), ..Default::default() }
+    }
+
+    fn bash(command: &str) -> Question {
+        Question { tool: "bash".into(), input: json!({"command": command}), ..Default::default() }
+    }
+
+    #[test]
+    fn asks_about_everything_at_first() {
+        assert_eq!(Config::default().access, Access::Ask);
+        assert_eq!(answer(&bash("ls"), &config(Access::Ask), true, false), None);
+        assert_eq!(answer(&Question { tool: "edit".into(), ..Default::default() }, &config(Access::Ask), true, false), None);
+    }
+
+    #[test]
+    fn auto_follows_the_rules() {
+        let c = config(Access::Auto);
+        let command = |s: &str| answer(&bash(s), &c, true, false);
+        assert_eq!(command("python x.py | head"), Some(Answer::Sandbox));
+        assert_eq!(command("cargo test --lib"), Some(Answer::Allow));
+        for s in ["cargo test; id", "cargo test $(id)", "cargo test\nid", "cargo test `id`", "cargo test > x", "cargo test & id", "cargo tester", "x cargo test"] {
+            assert_eq!(command(s), Some(Answer::Sandbox), "{s}");
+        }
+        for s in ["rm a", "ls && rm -rf .", "/bin/rm a", "x=$(rm a)", "\"rm\" a", "git push", "cd a;git push -f", "ls rm"] {
+            assert_eq!(command(s), None, "{s}");
+        }
+        assert_eq!(command("rmdir a"), Some(Answer::Sandbox));
+        assert_eq!(answer(&bash("curl x"), &c, true, true), None, "failed in the sandbox");
+        assert_eq!(answer(&bash("curl x"), &c, false, false), None, "no sandbox");
+        let file = |tool: &str, outside, git| answer(&Question { tool: tool.into(), outside, git, ..Default::default() }, &c, true, false);
+        assert_eq!(file("edit", false, false), Some(Answer::Allow));
+        assert_eq!(file("write", true, false), None);
+        assert_eq!(file("edit", false, true), None);
+        assert_eq!(file("read", true, false), None);
+    }
+
+    #[test]
+    fn full_never_asks() {
+        let q = Question { tool: "write".into(), outside: true, git: true, ..Default::default() };
+        assert_eq!(answer(&q, &config(Access::Full), false, false), Some(Answer::Allow));
+        assert_eq!(answer(&bash("rm x"), &config(Access::Full), true, false), Some(Answer::Allow));
+    }
+}

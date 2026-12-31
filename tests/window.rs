@@ -244,8 +244,12 @@ impl Window {
     }
 
     fn saved(&self) -> Vec<Value> {
+        Self::saved_in(&self.dir)
+    }
+
+    fn saved_in(dir: &Path) -> Vec<Value> {
         let read = |e: std::io::Result<std::fs::DirEntry>| serde_json::from_slice(&std::fs::read(e.ok()?.path()).ok()?).ok();
-        std::fs::read_dir(self.dir.join("data/chats")).into_iter().flatten().filter_map(read).collect()
+        std::fs::read_dir(dir.join("data/chats")).into_iter().flatten().filter_map(read).collect()
     }
 }
 
@@ -492,12 +496,12 @@ fn a_session_shows_what_the_agent_does() {
     assert!(!w.shows("fn paw"), "results start closed");
     w.click("read src/den.rs:1-2");
     w.see("fn paw");
-    w.see("read only");
+    w.see("access ask");
     assert!(seen.chats.lock().unwrap().is_empty(), "only the agent asks the model");
     let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
     let start = log.lines().next().unwrap();
     assert!(start.starts_with(w.dir.join("den").to_str().unwrap()), "{start}");
-    for part in ["--mode rpc", "--offline", "--provider huli", "--tools read,grep,find,ls ", "--no-extensions", "--no-mcp", "--no-approve"] {
+    for part in ["--mode rpc", "--offline", "--provider huli", "--tools read,grep,find,ls,edit,write,bash ", "--no-extensions", "--no-mcp", "--no-approve"] {
         assert!(start.contains(part), "{part} in {start}");
     }
     let models = std::fs::read_to_string(w.dir.join("data/agent/models.json")).unwrap();
@@ -570,23 +574,36 @@ fn files_of_the_project_can_be_mentioned() {
     w.see("it is in the den");
 }
 
-/// Asks the real agent for one use of a tool, through a fake model that only obeys.
-fn attempt(w: &mut Window, tool: &str, args: Value) -> Value {
-    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
-    w.h.run_steps(3);
-    let before = w.saved().len();
+fn session(w: &Window) -> Vec<Value> {
+    let mut saved = w.saved();
+    for _ in 0..3 {
+        // The file may just be replaced.
+        if saved.is_empty() {
+            std::thread::sleep(Duration::from_millis(20));
+            saved = w.saved();
+        }
+    }
+    let newest = saved.into_iter().max_by_key(|c| c["id"].as_str().unwrap().to_owned());
+    newest.map_or(Vec::new(), |c| c["messages"].as_array().unwrap().clone())
+}
+
+/// Asks the real agent for one use of a tool, through a fake model that only obeys. Gives the
+/// answer, or fails when there is a question without one, or an answer without a question.
+#[track_caller]
+fn attempt(w: &mut Window, tool: &str, args: Value, answer: Option<&str>) -> Value {
+    let before = session(w).len();
     w.say(&format!("use {tool} {args}"));
-    let done = |c: &Value| c["messages"].as_array().is_some_and(|m| m.len() > 2 && m.last().unwrap()["tokens"] != 0);
+    if let Some(answer) = answer {
+        w.see("the model wants to");
+        w.click(answer);
+    }
     let dir = w.dir.clone();
-    let saved = || -> Vec<Value> {
-        let read = |e: std::io::Result<std::fs::DirEntry>| serde_json::from_slice(&std::fs::read(e.ok()?.path()).ok()?).ok();
-        std::fs::read_dir(dir.join("data/chats")).into_iter().flatten().filter_map(read).collect()
-    };
-    w.until("the agent to finish", |_| saved().len() > before && saved().iter().all(done));
-    w.see("ready");
-    let all = saved();
-    let newest = all.iter().max_by_key(|c| c["id"].as_str().unwrap().to_owned()).unwrap();
-    newest["messages"][1]["tools"][0].clone()
+    w.until(&format!("the agent to finish {tool} {args}"), |h| {
+        assert!(answer.is_some() || h.query_all_by_label_contains("the model wants to").next().is_none(), "{tool} {args} asked");
+        let there = Window::saved_in(&dir).iter().any(|c| c["messages"].as_array().unwrap().len() == before + 3);
+        there && h.query_by_label("stop").is_none()
+    });
+    session(w)[before + 1]["tools"][0].clone()
 }
 
 #[test]
@@ -604,7 +621,7 @@ fn the_real_agent_reads_only_the_project() {
     link(&den.join("src/den.rs"), "own.rs");
     link(Path::new("/no/such/place"), "broken");
 
-    let allowed = [
+    let free = [
         ("read", json!({"path": "src/den.rs"})),
         ("read", json!({"path": den.join("src/den.rs")})),
         ("read", json!({"path": "@src/den.rs"})),
@@ -613,11 +630,18 @@ fn the_real_agent_reads_only_the_project() {
         ("grep", json!({"pattern": "den"})),
         ("find", json!({"pattern": "*.rs"})),
     ];
-    for (tool, args) in allowed {
-        let t = attempt(&mut w, tool, args.clone());
-        assert!(t["failed"] == false && t["output"].as_str().unwrap().contains(if tool == "ls" { "src" } else { "den" }), "{tool} {args}: {t}");
+    for (tool, args) in free {
+        let t = attempt(&mut w, tool, args.clone(), None);
+        let expected = if tool == "ls" { "src" } else { "den" };
+        assert!(t["failed"] == false && t["output"].as_str().unwrap().contains(expected), "{tool} {args}: {t}");
     }
-    let refused = [
+    // Searching the whole project does not follow the links out of it.
+    let t = attempt(&mut w, "grep", json!({"pattern": "the secret"}), None);
+    assert!(!t["output"].as_str().unwrap().contains("the secret"), "{t}");
+    let t = attempt(&mut w, "read", json!({"path": "broken"}), None);
+    assert!(t["failed"] == true, "{t}");
+
+    let outside = [
         ("read", json!({"path": w.dir.join("secret.txt")})),
         ("read", json!({"path": "../secret.txt"})),
         ("read", json!({"path": "src/../../secret.txt"})),
@@ -626,24 +650,202 @@ fn the_real_agent_reads_only_the_project() {
         ("read", json!({"path": "up/secret.txt"})),
         ("read", json!({"path": "@../secret.txt"})),
         ("read", json!({"path": "~/.bashrc"})),
-        ("read", json!({"path": "broken"})),
         ("grep", json!({"pattern": "secret", "path": ".."})),
         ("grep", json!({"pattern": "secret", "path": "up"})),
         ("find", json!({"pattern": "*.txt", "path": ".."})),
         ("ls", json!({"path": "/"})),
-        ("bash", json!({"command": "touch made.txt"})),
-        ("write", json!({"path": "made.txt", "content": "x"})),
-        ("edit", json!({"path": "src/den.rs", "edits": [{"oldText": "den", "newText": "fox"}]})),
     ];
-    for (tool, args) in refused {
-        let t = attempt(&mut w, tool, args.clone());
-        assert!(t["failed"] == true && !t["output"].as_str().unwrap().contains("the secret"), "{tool} {args}: {t}");
+    for (tool, args) in outside {
+        let t = attempt(&mut w, tool, args.clone(), Some("deny"));
+        let output = t["output"].as_str().unwrap();
+        assert!(t["denied"] == true && output.contains("denied") && !output.contains("the secret"), "{tool} {args}: {t}");
     }
-    // Searching the whole project does not follow the links out of it.
-    let t = attempt(&mut w, "grep", json!({"pattern": "the secret"}));
-    assert!(!t["output"].as_str().unwrap().contains("the secret"), "{t}");
-    assert!(!den.join("made.txt").exists());
-    assert_eq!(std::fs::read_to_string(den.join("src/den.rs")).unwrap(), "fn den() {}\nfn paw() {}\n");
+    // Allowed for this place, and for no other one.
+    let secret = json!({"path": "../secret.txt"});
+    let t = attempt(&mut w, "read", secret.clone(), Some("allow for this session"));
+    assert_eq!(t["output"], "the secret");
+    assert_eq!(attempt(&mut w, "read", secret, None)["output"], "the secret");
+    attempt(&mut w, "read", json!({"path": "../den-other/secret.txt"}), Some("deny"));
+}
+
+const DEN: &str = "fn den() {}\nfn paw() {}\n";
+
+#[test]
+#[ignore = "needs the pi coding agent"]
+fn deny_blocks_an_edit_and_a_command() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("deny", port, Some("pi"));
+    let den = w.dir.join("den");
+    let read = |name: &str| std::fs::read_to_string(den.join(name)).unwrap();
+    let edit = |from: &str, to: &str| json!({"path": "src/den.rs", "edits": [{"oldText": from, "newText": to}]});
+    let touch = |name: &str| json!({"command": format!("touch {name}")});
+
+    // Nothing happens while the question is open.
+    w.say(&format!("use edit {}", edit("paw", "tail")));
+    w.see("the model wants to change src/den.rs");
+    w.see("- paw");
+    w.see("+ tail");
+    w.see("waits for your answer");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(read("src/den.rs"), DEN);
+    w.click("deny");
+    w.see("denied");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    assert_eq!(read("src/den.rs"), DEN);
+
+    let denied = [
+        ("bash", touch("made.txt")),
+        ("write", json!({"path": "made.txt", "content": "x"})),
+        ("write", json!({"path": "src/den.rs", "content": "gone"})),
+        ("write", json!({"path": "../made.txt", "content": "x"})),
+        ("bash", json!({"command": "rm -rf src"})),
+    ];
+    for (tool, args) in denied {
+        let t = attempt(&mut w, tool, args.clone(), Some("deny"));
+        assert!(t["denied"] == true && t["failed"] == true, "{tool} {args}: {t}");
+    }
+    assert!(!den.join("made.txt").exists() && !w.dir.join("made.txt").exists());
+    assert_eq!(read("src/den.rs"), DEN);
+
+    // Once is once.
+    attempt(&mut w, "edit", edit("paw", "tail"), Some("allow once"));
+    assert_eq!(read("src/den.rs"), DEN.replace("paw", "tail"));
+    attempt(&mut w, "edit", edit("tail", "ear"), Some("deny"));
+    attempt(&mut w, "bash", touch("once.txt"), Some("allow once"));
+    std::fs::remove_file(den.join("once.txt")).unwrap();
+    attempt(&mut w, "bash", touch("once.txt"), Some("deny"));
+    assert!(!den.join("once.txt").exists());
+    assert_eq!(read("src/den.rs"), DEN.replace("paw", "tail"));
+
+    // For the session: every edit in the project, but only the same command.
+    attempt(&mut w, "edit", edit("tail", "ear"), Some("allow for this session"));
+    attempt(&mut w, "edit", edit("ear", "nose"), None);
+    attempt(&mut w, "write", json!({"path": "new/file.txt", "content": "hi"}), None);
+    assert_eq!((read("src/den.rs"), read("new/file.txt")), (DEN.replace("paw", "nose"), "hi".into()));
+    attempt(&mut w, "bash", touch("a.txt"), Some("allow for this session"));
+    std::fs::remove_file(den.join("a.txt")).unwrap();
+    attempt(&mut w, "bash", touch("a.txt"), None);
+    assert!(den.join("a.txt").exists());
+    attempt(&mut w, "bash", touch("a.txt b.txt"), Some("deny"));
+    assert!(!den.join("b.txt").exists());
+
+    // Not edits in other places or in git's own files, also through a link.
+    std::os::unix::fs::symlink(&w.dir, den.join("up")).unwrap();
+    for path in ["../made.txt", "up/made.txt", ".git/hooks/pre-commit"] {
+        w.say(&format!("use write {}", json!({"path": path, "content": "x"})));
+        w.see("the model wants to create");
+        assert!(!w.shows("allow for this session"), "{path}");
+        w.click("deny");
+        w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    }
+    assert!(!w.dir.join("made.txt").exists() && !den.join(".git").exists());
+
+    // Another session starts without any of this.
+    std::thread::sleep(Duration::from_millis(2));
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    for (tool, args) in [("edit", edit("nose", "eye")), ("bash", touch("a.txt b.txt"))] {
+        w.say(&format!("use {tool} {args}"));
+        w.see("the model wants to");
+        w.click("deny");
+        w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    }
+    assert!(!den.join("b.txt").exists());
+    assert_eq!(read("src/den.rs"), DEN.replace("paw", "nose"));
+}
+
+#[test]
+#[ignore = "needs the pi coding agent and bubblewrap"]
+fn auto_works_alone_inside_its_rules() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("auto", port, Some("pi"));
+    let den = w.dir.join("den");
+    std::fs::create_dir(den.join(".git")).unwrap();
+    std::fs::write(w.dir.join("outside.txt"), "safe").unwrap();
+    let read = |name: &str| std::fs::read_to_string(den.join(name)).unwrap();
+    let bash = |command: &str| json!({"command": command});
+    w.click("access ask");
+    w.click("auto");
+    w.see("access auto");
+
+    // Edits and commands in the project go through.
+    attempt(&mut w, "edit", json!({"path": "src/den.rs", "edits": [{"oldText": "paw", "newText": "tail"}]}), None);
+    assert_eq!(read("src/den.rs"), DEN.replace("paw", "tail"));
+    let t = attempt(&mut w, "bash", bash("echo \"it's $HOME\" | tee made.txt; pwd"), None);
+    let home = std::env::var("HOME").unwrap();
+    assert_eq!(read("made.txt"), format!("it's {home}\n"));
+    assert_eq!(t["output"].as_str().unwrap().trim(), format!("it's {home}\n{}", den.canonicalize().unwrap().display()));
+
+    // Commands cannot reach anything else.
+    let escape = format!(
+        "echo x > ../outside.txt; echo x > .git/config; echo x > ~/huli-escape; \
+         curl -s -m 2 http://127.0.0.1:{port}/api/stats && echo reached; \
+         systemd-run --user --quiet touch {}/escaped; exit 4",
+        w.dir.display()
+    );
+    let t = attempt(&mut w, "bash", bash(&escape), None);
+    assert!(t["failed"] == true && !t["output"].as_str().unwrap().contains("reached"), "{t}");
+    assert_eq!(std::fs::read_to_string(w.dir.join("outside.txt")).unwrap(), "safe");
+    assert!(!den.join(".git/config").exists() && !w.dir.join("escaped").exists());
+    assert!(!Path::new(&home).join("huli-escape").exists());
+
+    // The same command again asks, and then runs without the sandbox.
+    let write = bash("echo x > ../made.txt");
+    let t = attempt(&mut w, "bash", write.clone(), None);
+    assert!(t["failed"] == true && t["output"].as_str().unwrap().contains("exactly the same command"), "{t}");
+    attempt(&mut w, "bash", write.clone(), Some("deny"));
+    assert!(!w.dir.join("made.txt").exists());
+    attempt(&mut w, "bash", write, Some("allow once"));
+    assert!(w.dir.join("made.txt").exists());
+
+    // The rules, and other places.
+    attempt(&mut w, "bash", bash("rm made.txt"), Some("deny"));
+    assert!(den.join("made.txt").exists());
+    attempt(&mut w, "write", json!({"path": "../outside.txt", "content": "x"}), Some("deny"));
+    attempt(&mut w, "write", json!({"path": ".git/config", "content": "x"}), Some("deny"));
+    attempt(&mut w, "read", json!({"path": "../outside.txt"}), Some("deny"));
+
+    // Full is only given in the settings, next to its warning.
+    w.click("access auto");
+    w.click("full");
+    w.see("complete power over your account");
+    let y = w.h.get_by_label("access").rect().center().y;
+    w.h.get_all_by_label("full").find(|n| (n.rect().center().y - y).abs() < 8.0).expect("the choice").click();
+    w.h.run_steps(3);
+    w.click("save");
+    w.click("close");
+    w.see("access full");
+    attempt(&mut w, "bash", bash("rm made.txt && echo gone > ../outside.txt"), None);
+    assert_eq!(std::fs::read_to_string(w.dir.join("outside.txt")).unwrap(), "gone\n");
+    w.click("access full");
+    w.click("ask");
+    attempt(&mut w, "bash", bash("ls"), Some("deny"));
+}
+
+#[test]
+#[ignore = "needs the pi coding agent"]
+fn stop_also_ends_commands() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("stop-commands", port, Some("pi"));
+    let den = w.dir.join("den");
+    // Stop is a no.
+    w.say(&format!("use bash {}", json!({"command": "touch made.txt"})));
+    w.see("the model wants to run this command");
+    w.click("stop");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    w.see("stopped");
+    assert!(!w.shows("the model wants to") && !den.join("made.txt").exists());
+
+    // One command as usual, and one that leaves its process group to stay alive.
+    let command = "echo $$ > one; setsid sh -c 'echo $$ > two; exec sleep 60' & sleep 60";
+    w.say(&format!("use bash {}", json!({"command": command})));
+    w.click("allow once");
+    let pid = |name: &str| std::fs::read_to_string(den.join(name)).unwrap_or_default();
+    w.until("both commands", |_| !pid("one").is_empty() && !pid("two").is_empty());
+    assert!(alive(&pid("one")) && alive(&pid("two")));
+    w.click("stop");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    assert!(!alive(&pid("one")) && !alive(&pid("two")));
 }
 
 #[test]

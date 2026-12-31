@@ -5,6 +5,7 @@
 //! no other model than the one on this computer.
 
 use crate::app::{Event, Events};
+use crate::diff;
 use crate::files::{self, File};
 use crate::server;
 use crate::store::{Sampling, Thinking, Tool, write};
@@ -14,17 +15,19 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 const GUARD: &str = include_str!("../assets/guard.ts");
-/// The tools for now: they only read.
-const TOOLS: &str = "read,grep,find,ls";
+/// Reading in the project is free. The guard asks about everything else.
+const TOOLS: &str = "read,grep,find,ls,edit,write,bash";
 /// Instead of the agent's own instructions, which are long and point to its manual.
-const PROMPT: &str = "You are Huli, a coding assistant in the user's project folder. You have tools that read \
-    the project. You cannot change files or run commands: when a change is wanted, show it as code and say where \
-    it belongs. Search with grep or find first, then read only the parts you need. Do not guess what a file \
-    contains. Answer briefly, and name files as path:line.";
+const PROMPT: &str = "You are Huli, a coding assistant in the user's project folder. Search with grep or find \
+    first, then read only the parts you need. Do not guess what a file contains. Change files with edit, and use \
+    write only for new files. The user may be asked before a change or a command, so make few and small ones \
+    that fit the task, and do not change anything when only a question was asked. When something is denied, do not \
+    look for another way: say what you wanted to do, and stop. Answer briefly, and name files as path:line.";
 /// How long the agent may take to start, and to end after it was asked to.
 const START: Duration = Duration::from_secs(30);
 const END: Duration = Duration::from_secs(5);
@@ -75,6 +78,8 @@ pub enum Update {
     Written { tokens: u64, context: u64, cut: bool, error: Option<String> },
     /// A tool starts, or has ended.
     Tool(Tool),
+    /// The agent may only go on after an answer.
+    Ask(Box<Question>),
     Compacting,
     /// A summary replaced the older messages, or that failed.
     Compacted(Result<(String, u64), String>),
@@ -82,8 +87,85 @@ pub enum Update {
     Done(Option<String>),
 }
 
+/// The answer to a [`Question`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Allow,
+    /// Allow a command, without internet and with write access only to the project.
+    Sandbox,
+    Deny,
+}
+
+/// Something the agent wants to do. Nothing happens before the answer.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Question {
+    /// The number to answer to.
+    #[serde(skip)]
+    pub id: String,
+    pub huli: String,
+    pub tool: String,
+    /// The use of the tool it is about.
+    pub call: String,
+    pub input: Value,
+    /// Where the file really is, with links followed.
+    pub path: String,
+    /// The same as the user knows it: inside the project without its folder.
+    pub name: String,
+    pub exists: bool,
+    pub outside: bool,
+    /// Inside the folder where git keeps its own files, which can hold commands.
+    pub git: bool,
+    /// The text that "write" replaces.
+    pub before: Option<String>,
+    /// What changes in the file, or the command.
+    #[serde(skip)]
+    pub lines: Vec<diff::Line>,
+}
+
+impl Question {
+    fn read(id: String, text: &str) -> Option<Self> {
+        let mut q: Self = serde_json::from_str(text).ok()?;
+        if q.huli != "ask" {
+            return None;
+        }
+        q.id = id;
+        let get = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        match q.tool.as_str() {
+            "bash" => q.lines = get(&q.input["command"]).split('\n').map(|l| (' ', l.to_owned())).collect(),
+            "write" => q.lines = diff::lines(q.before.as_deref().unwrap_or(""), &get(&q.input["content"])),
+            "edit" => {
+                for e in q.input["edits"].as_array().into_iter().flatten() {
+                    if !q.lines.is_empty() {
+                        q.lines.push(('…', String::new()));
+                    }
+                    q.lines.extend(diff::lines(&get(&e["oldText"]), &get(&e["newText"])));
+                }
+            }
+            _ => return Some(q),
+        }
+        if q.lines.is_empty() || q.lines.iter().all(|l| l.1.is_empty()) {
+            // Never ask without showing what it is about.
+            q.lines = format!("{:#}", q.input).lines().map(|l| (' ', l.to_owned())).collect();
+        }
+        Some(q)
+    }
+
+    /// What "allow for this session" would cover: all edits in the project, or exactly
+    /// this command or place. Nothing for edits in other places.
+    pub fn scope(&self) -> Option<String> {
+        match self.tool.as_str() {
+            "edit" | "write" if self.outside || self.git => None,
+            "edit" | "write" => Some("edits".into()),
+            "bash" => Some(format!("bash {}", self.input)),
+            tool => Some(format!("{tool} {}", self.path)),
+        }
+    }
+}
+
 enum In {
     Line(String),
+    Answer(String, Answer),
     Stop,
     /// The agent closed its output.
     Closed,
@@ -109,6 +191,10 @@ impl Agent {
         Self(tx)
     }
 
+    pub fn answer(&self, id: String, answer: Answer) {
+        let _ = self.0.send(In::Answer(id, answer));
+    }
+
     /// Ends the work, and with it a tool that is running. `Update::Done` follows.
     pub fn stop(&self) {
         let _ = self.0.send(In::Stop);
@@ -124,7 +210,11 @@ impl Drop for Agent {
 fn run(job: &Job, lines: Sender<In>, rx: &Receiver<In>, send: &dyn Fn(Update)) -> Result<(), String> {
     prepare(job).map_err(|e| format!("cannot write the settings of the agent: {e}"))?;
     let log = job.home.join("agent.log");
-    let mut child = spawn(job, &log)?;
+    // A command could leave the process group of the agent, but not this scope.
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let number = NEXT.fetch_add(1, Ordering::Relaxed);
+    let scope = SYSTEMD.iter().all(|p| installed(p)).then(|| format!("huli-agent-{}-{number}.scope", std::process::id()));
+    let mut child = spawn(job, &log, scope.as_deref())?;
     let mut stdin = child.stdin.take();
     let out = child.stdout.take();
     std::thread::spawn(move || {
@@ -143,6 +233,10 @@ fn run(job: &Job, lines: Sender<In>, rx: &Receiver<In>, send: &dyn Fn(Update)) -
     // Without its input the agent ends, and with it what it started.
     drop(stdin);
     let status = wait(&mut child);
+    if let Some(scope) = scope {
+        // Whatever a command left running ends here.
+        let _ = Command::new("systemctl").args(["--user", "stop", &scope]).stderr(Stdio::null()).status();
+    }
     match result {
         Err(e) if e.is_empty() => {
             // The first line names the cause, the last ones only give hints.
@@ -206,12 +300,31 @@ fn prepare(job: &Job) -> std::io::Result<()> {
     fs::create_dir_all(job.session.parent().unwrap_or(&job.home))
 }
 
-fn spawn(job: &Job, log: &std::path::Path) -> Result<Child, String> {
+const SYSTEMD: [&str; 2] = ["systemd-run", "systemctl"];
+
+pub fn installed(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(program).is_file()))
+}
+
+fn spawn(job: &Job, log: &std::path::Path, scope: Option<&str>) -> Result<Child, String> {
     if !job.folder.is_dir() {
         return Err(format!("the folder {} is not there", job.folder.display()));
     }
     let log = fs::File::create(log).map_err(|e| format!("cannot write {}: {e}", log.display()))?;
-    let mut c = Command::new(&job.command);
+    let missing = || format!("Code mode needs the pi coding agent, and “{}” is not installed", job.command.display());
+    let named = job.command.components().count() == 1;
+    if !(if named { installed(&job.command.to_string_lossy()) } else { job.command.is_file() }) {
+        return Err(missing());
+    }
+    let mut c = match scope {
+        Some(scope) => {
+            let mut c = Command::new(SYSTEMD[0]);
+            c.args(["--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "-p", "TimeoutStopSec=2s"]);
+            c.arg(format!("--unit={scope}")).arg("--").arg(&job.command);
+            c
+        }
+        None => Command::new(&job.command),
+    };
     c.args(["--mode", "rpc", "--offline", "--provider", "huli", "--tools", TOOLS])
         .args(["--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve"])
         .args(["--model", &job.model, "--thinking", &job.thinking.name()])
@@ -230,12 +343,7 @@ fn spawn(job: &Job, log: &std::path::Path) -> Result<Child, String> {
         .stdout(Stdio::piped())
         .stderr(log)
         .spawn()
-        .map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => {
-                format!("Code mode needs the pi coding agent, and “{}” is not installed", job.command.display())
-            }
-            _ => format!("cannot start {}: {e}", job.command.display()),
-        })
+        .map_err(|e| format!("cannot start {}: {e}", job.command.display()))
 }
 
 /// Follows the agent until it is done. An empty error means that it ended by itself.
@@ -260,6 +368,15 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
                 tell(json!({"type": "abort"}))?;
                 continue;
             }
+            Ok(In::Answer(id, answer)) => {
+                let value = match answer {
+                    Answer::Allow if !stopping => "allow",
+                    Answer::Sandbox if !stopping => "sandbox",
+                    _ => "deny",
+                };
+                tell(json!({"type": "extension_ui_response", "id": id, "value": value}))?;
+                continue;
+            }
             Err(RecvTimeoutError::Timeout) if deadline.is_none() => continue,
             Err(RecvTimeoutError::Timeout) if stopping => return Ok(()),
             Err(RecvTimeoutError::Timeout) => return Err("the agent did not start in time".into()),
@@ -274,6 +391,10 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
                 deadline = None;
                 tell(ask(job))?;
             }
+            "extension_ui_request" if r.method == "select" => match Question::read(r.id.clone(), &r.title) {
+                Some(q) => send(Update::Ask(Box::new(q))),
+                None => tell(json!({"type": "extension_ui_response", "id": r.id, "cancelled": true}))?,
+            },
             "extension_error" => return Err(format!("the guard of the agent failed: {}", r.error)),
             "response" if !r.success && r.command == "compact" => {
                 send(Update::Compacted(Err(r.error)));
@@ -306,6 +427,9 @@ fn ask(job: &Job) -> Value {
 struct Record {
     #[serde(rename = "type")]
     kind: String,
+    id: String,
+    method: String,
+    title: String,
     status_key: String,
     status_text: String,
     command: String,
@@ -377,7 +501,7 @@ fn update(r: Record) -> Option<Update> {
             Some(Update::Tool(Tool { id: r.tool_call_id, name: r.tool_name, args: r.args, ..Default::default() }))
         }
         "tool_execution_end" => {
-            let (output, lines) = output(&r.result);
+            let (output, lines) = output(&r.result, r.tool_name == "bash");
             Some(Update::Tool(Tool { id: r.tool_call_id, name: r.tool_name, output, lines, failed: r.is_error, done: true, ..Default::default() }))
         }
         "compaction_start" => Some(Update::Compacting),
@@ -393,8 +517,12 @@ fn update(r: Record) -> Option<Update> {
     }
 }
 
-/// The text a tool returned, cut to what is worth keeping, and its number of lines.
-fn output(result: &Value) -> (String, usize) {
+/// The text a tool returned, cut to what is worth keeping, and its number of lines. An edit
+/// returns what it changed.
+fn output(result: &Value, end: bool) -> (String, usize) {
+    if let Some(patch) = result["details"]["patch"].as_str() {
+        return (cut(patch.to_owned(), false), patch.lines().count());
+    }
     let parts = result["content"].as_array().map_or(&[][..], |a| a);
     let mut all = String::new();
     for p in parts {
@@ -404,11 +532,20 @@ fn output(result: &Value) -> (String, usize) {
         all += p["text"].as_str().unwrap_or("[a picture]");
     }
     let lines = all.lines().count();
-    if all.len() > LONGEST_OUTPUT {
-        all.truncate(all.floor_char_boundary(LONGEST_OUTPUT));
-        all += "\n…";
+    (cut(all, end), lines)
+}
+
+/// Keeps the start of a long text, or its end.
+fn cut(mut s: String, end: bool) -> String {
+    if s.len() > LONGEST_OUTPUT {
+        if end {
+            s = "…\n".to_owned() + &s[s.ceil_char_boundary(s.len() - LONGEST_OUTPUT)..];
+        } else {
+            s.truncate(s.floor_char_boundary(LONGEST_OUTPUT));
+            s += "\n…";
+        }
     }
-    (all, lines)
+    s
 }
 
 #[cfg(test)]
@@ -447,8 +584,24 @@ mod tests {
 
     #[test]
     fn long_output_is_cut_between_characters() {
-        let (s, lines) = output(&json!({"content": [{"type": "text", "text": "ä\n".repeat(20_000)}]}));
+        let (s, lines) = output(&json!({"content": [{"type": "text", "text": "ä\n".repeat(20_000)}]}), false);
         assert!(s.len() <= LONGEST_OUTPUT + 4 && s.ends_with('…'));
         assert_eq!(lines, 20_000);
+        assert!(cut("ä".repeat(20_000) + "end", true).ends_with("end"));
+    }
+
+    #[test]
+    fn a_session_allows_only_what_was_shown() {
+        let ask = |v: Value| Question::read("7".into(), &v.to_string()).unwrap();
+        let q = ask(json!({"huli": "ask", "tool": "edit", "path": "/p/a", "input": {"edits": [{"oldText": "a\nb", "newText": "a\nc"}]}}));
+        assert_eq!(q.lines, [(' ', "a".into()), ('-', "b".into()), ('+', "c".into())]);
+        assert_eq!(q.scope().as_deref(), Some("edits"));
+        assert_eq!(ask(json!({"huli": "ask", "tool": "write", "outside": true})).scope(), None);
+        assert_eq!(ask(json!({"huli": "ask", "tool": "edit", "git": true})).scope(), None);
+        let command = |c: &str| ask(json!({"huli": "ask", "tool": "bash", "input": {"command": c}})).scope();
+        assert_eq!(command("ls"), command("ls"));
+        assert_ne!(command("ls"), command("ls "));
+        assert_ne!(command("ls"), Some("edits".into()));
+        assert_eq!(Question::read("1".into(), "Pick one"), None);
     }
 }

@@ -133,14 +133,15 @@ pub struct Button<'a> {
     enabled: bool,
     width: Option<f32>,
     trailing: Option<Icon>,
+    color: Option<Color32>,
 }
 
 pub fn button(text: &str) -> Button<'_> {
-    Button { icon: None, text, name: text, kind: Kind::Normal, enabled: true, width: None, trailing: None }
+    Button { icon: None, text, name: text, kind: Kind::Normal, enabled: true, width: None, trailing: None, color: None }
 }
 
 pub fn icon_button(icon: Icon, name: &str) -> Button<'_> {
-    Button { icon: Some(icon), text: "", name, kind: Kind::Quiet, enabled: true, width: None, trailing: None }
+    Button { icon: Some(icon), text: "", name, kind: Kind::Quiet, enabled: true, width: None, trailing: None, color: None }
 }
 
 impl Button<'_> {
@@ -150,6 +151,11 @@ impl Button<'_> {
     }
     pub fn trailing(mut self, icon: Icon) -> Self {
         self.trailing = Some(icon);
+        self
+    }
+    /// Another color for the text and the border.
+    pub fn color(mut self, color: Option<Color32>) -> Self {
+        self.color = color;
         self
     }
     pub fn kind(mut self, kind: Kind) -> Self {
@@ -206,6 +212,7 @@ impl Button<'_> {
                 Kind::Quiet if hot => (t.surface, t.line, t.ink),
                 Kind::Quiet => (Color32::TRANSPARENT, Color32::TRANSPARENT, t.muted),
             };
+            let (line, ink) = self.color.map_or((line, ink), |c| (c, c));
             let fade = |c: Color32| if self.enabled { c } else { c.gamma_multiply(0.45) };
             let p = ui.painter();
             p.rect(rect, t.radius * 0.6, fade(fill), Stroke::new(1.0, fade(line)), StrokeKind::Inside);

@@ -1,12 +1,13 @@
 //! Drawing the window.
 
-use super::commands::{AUTO_COMPACT, about, about_layout, mention, percent};
-use super::{App, Mode};
+use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
+use super::{App, Choice, Mode};
+use crate::agent::installed;
 use crate::files::{File, Kind as FileKind, Source};
 use crate::markdown::{self, Block};
 use crate::server::State;
 use crate::store::{
-    self, Chat, Chats, Config, Corners, Info, Input, Message, Messages, Panels, Preset, Role, Sampling, Status, Thinking, Tool, Width,
+    self, Access, Chat, Chats, Config, Corners, Info, Input, Message, Messages, Panels, Preset, Role, Sampling, Status, Thinking, Tool, Width,
 };
 use crate::theme::{self, bold, regular, t};
 use crate::ui::{Icon, Kind, button, choices, elided, fox, icon_button, input, panel, text};
@@ -53,12 +54,16 @@ pub struct ViewState {
     pub wanted: Vec<String>,
     /// Whether the colors of the theme are being changed in the settings.
     customize: bool,
+    /// Show the settings for the agent on the next frame.
+    show_access: bool,
     /// The color code being typed: its key and text.
     code: Option<(&'static str, String)>,
     /// A color was changed and is not saved yet.
     recolored: bool,
     /// Whether the programs for a screenshot are installed.
     screenshots: bool,
+    /// Whether commands can run in a sandbox.
+    pub sandbox: bool,
 }
 
 impl Default for ViewState {
@@ -84,15 +89,13 @@ impl Default for ViewState {
             loaded: Vec::new(),
             wanted: Vec::new(),
             customize: false,
+            show_access: false,
             code: None,
             recolored: false,
             screenshots: installed("slurp") && installed("grim"),
+            sandbox: installed("bwrap"),
         }
     }
-}
-
-fn installed(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join(program).is_file()))
 }
 
 impl ViewState {
@@ -623,6 +626,7 @@ impl App {
         }
         let confirm = self.view.confirm.as_deref() == Some(id);
         let state = match (self.is_active(id), self.is_waiting(id)) {
+            _ if self.is_asking(id) => "asks",
             (true, _) => "…",
             (_, true) => "waiting",
             _ => "",
@@ -684,7 +688,7 @@ impl App {
                 self.start_server();
             }
             if let Some(folder) = self.current_chat().and_then(|c| c.folder.clone()) {
-                let label = format!("{}   read only", short(&folder));
+                let label = short(&folder);
                 let galley = elided(ui, &label, regular(t().small), t().muted, ui.available_width() * 0.6);
                 let (r, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
                 response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &label));
@@ -811,6 +815,7 @@ impl App {
             field(format!("experts {p}%"));
         }
         let state = match s.state {
+            _ if self.active.as_ref().is_some_and(|a| !a.questions.is_empty()) => "waits for your answer",
             State::Unknown => "connecting",
             State::Offline if self.server.is_some() => "server starting",
             State::Offline => "server off",
@@ -844,8 +849,8 @@ impl App {
     /// The start of a session: choose its folder.
     fn start_session(&mut self, ui: &mut Ui, down: f32) {
         let about = match self.folder {
-            Some(_) => "The model can read this folder, and change nothing.",
-            None => "Choose the folder of a project. The model can read it, and change nothing.",
+            Some(_) => "The model can read this folder, and change it as you allow.",
+            None => "Choose the folder of a project for the model to work in.",
         };
         welcome(ui, down, "start a session", about);
         ui.add_space(14.0);
@@ -984,6 +989,7 @@ impl App {
         };
         let mut run = self.command_keys(ui, commands.len(), focused);
         centered(ui, self.column(), |ui| {
+            self.approval(ui);
             let line = if focused { t.line.lerp_to_gamma(t.muted, 0.5) } else { t.line };
             let frame = panel(t.raised, line, Margin { left: 5, right: 9, top: 11, bottom: 8 });
             let area = frame.show(ui, |ui| {
@@ -1044,6 +1050,9 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 2.0;
                     self.add_menu(ui);
                     self.thinking_menu(ui);
+                    if self.view.mode == Mode::Code {
+                        self.access_menu(ui);
+                    }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if busy {
                             if icon_button(Icon::Stop, "stop").kind(Kind::Normal).show(ui).clicked() {
@@ -1077,6 +1086,81 @@ impl App {
             self.run(&ctx, c);
         } else if send {
             self.send();
+        }
+    }
+
+    /// What the agent wants to do, with the three answers.
+    fn approval(&mut self, ui: &mut Ui) {
+        let t = t();
+        let Some(q) = self.question() else { return };
+        let place = match q.outside {
+            true => short(Path::new(&q.path)),
+            false => q.name.clone(),
+        };
+        let (what, session) = match q.tool.as_str() {
+            "bash" => ("run this command".to_owned(), "only this exact command"),
+            "write" if q.exists => (format!("replace {place}"), "every change inside this project"),
+            "write" => (format!("create {place}"), "every change inside this project"),
+            "edit" => (format!("change {place}"), "every change inside this project"),
+            tool => (format!("{tool} {place}"), "only this tool in this place"),
+        };
+        let mut notes = Vec::new();
+        if q.outside {
+            notes.push("outside of the project".to_owned());
+        }
+        if q.git {
+            notes.push("inside git's own files, which can hold commands".into());
+        }
+        if q.tool == "write" && q.exists && q.before.is_none() {
+            notes.push("the old content is too large to compare".into());
+        }
+        if self.failed_before(q) {
+            notes.push("it failed in the sandbox, and would run without it now".into());
+        }
+        if let Some(s) = q.input["timeout"].as_f64() {
+            notes.push(format!("ends after {s} s"));
+        }
+        let has_session = q.scope().is_some();
+        let height = ui.ctx().content_rect().height() * 0.32;
+        if q.lines.len() as f32 * t.text * t.line_height > height {
+            notes.push(format!("{} lines, scroll to see all", q.lines.len()));
+        }
+        let mut answer = None;
+        panel(t.raised, t.accent, Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            text(ui, format!("the model wants to {what}"), t.text, t.ink);
+            if !notes.is_empty() {
+                text(ui, notes.join(" · "), t.small, if q.outside || q.git { t.error } else { t.muted });
+            }
+            if !q.lines.is_empty() {
+                ui.push_id(&q.id, |ui| markdown::diff_box(ui, &q.lines, height));
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if button("allow once").kind(Kind::Small).show(ui).clicked() {
+                    answer = Some(Choice::Once);
+                }
+                if has_session {
+                    let b = button("allow for this session").kind(Kind::Small).show(ui);
+                    if b.on_hover_text(format!("{session}, until Huli closes")).clicked() {
+                        answer = Some(Choice::Session);
+                    }
+                }
+                if button("deny").kind(Kind::Small).show(ui).clicked() {
+                    answer = Some(Choice::Deny);
+                }
+                if has_session {
+                    ui.add_space(4.0);
+                    let note = RichText::new(format!("session: {session}")).size(t.small).color(t.muted);
+                    ui.add(Label::new(note).selectable(false).truncate());
+                }
+            });
+        });
+        ui.add_space(4.0);
+        if let Some(answer) = answer {
+            let id = q.id.clone();
+            self.answer(&id, answer);
         }
     }
 
@@ -1168,6 +1252,65 @@ impl App {
         }
     }
 
+    fn access_menu(&mut self, ui: &mut Ui) {
+        let t = t();
+        let now = self.config.access;
+        let label = format!("access {}", now.name());
+        let kind = if now == Access::Ask { Kind::Quiet } else { Kind::On };
+        let r = button(&label).trailing(Icon::Down).kind(kind).color((now == Access::Full).then_some(t.warning)).show(ui);
+        let mut picked = None;
+        egui::Popup::menu(&r).gap(4.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for access in Access::ALL {
+                // Complete power is only given next to its warning.
+                let note = if *access == Access::Full && now != Access::Full { "in the settings" } else { "" };
+                if line(ui, [&access.name(), about_access(*access), note], 50.0, 470.0, *access == now, true).clicked() {
+                    picked = Some(*access);
+                    ui.close();
+                }
+            }
+        });
+        match picked {
+            Some(Access::Full) if now != Access::Full => {
+                self.view.settings = Some(self.config.clone());
+                self.view.show_access = true;
+            }
+            Some(access) => self.set_access(access),
+            None => {}
+        }
+    }
+
+    /// What the agent may do without asking.
+    fn access_settings(ui: &mut Ui, c: &mut Config, sandbox: bool) {
+        let t = t();
+        let width = ui.available_width();
+        setting(ui, "access", &mut |ui| {
+            let options: Vec<_> = Access::ALL.iter().map(|a| (*a, a.name())).collect();
+            c.access = choices(ui, c.access, &options).unwrap_or(c.access);
+        });
+        text(ui, "ask: reads the project freely, and asks before every change and command", t.small, t.muted);
+        let auto = match sandbox {
+            true => "auto: changes files of the project, and runs commands in a sandbox: without internet, and with \
+                     write access only to the project. asks about anything else",
+            false => "auto: changes files of the project. commands still ask, because bubblewrap is not installed",
+        };
+        text(ui, auto, t.small, t.muted);
+        text(
+            ui,
+            "full: complete power over your account. the model can change or delete any of your files, run any command \
+             and send anything to the internet, and you are not asked. one mistake, or a trick in a text it reads, can \
+             cost you your data. use it only with backups",
+            t.small,
+            t.warning,
+        );
+        ui.add_space(6.0);
+        text(ui, "auto asks before commands with these words, separated by commas", t.small, t.muted);
+        input(ui, &mut c.ask_first, "none", width);
+        ui.add_space(4.0);
+        text(ui, "auto runs these without the sandbox, for example cargo fetch, npm install", t.small, t.muted);
+        input(ui, &mut c.run_freely, "none", width);
+    }
+
     fn settings(&mut self, ui: &mut Ui) {
         let t = t();
         let Some(mut c) = self.view.settings.take() else { return };
@@ -1237,6 +1380,14 @@ impl App {
                 });
                 label(ui, "tells the desktop when a long reply is ready and this window is not in use");
                 ui.add_space(18.0);
+                let r = heading(ui, "code mode");
+                if std::mem::take(&mut self.view.show_access) {
+                    r.scroll_to_me(Some(Align::TOP));
+                }
+                Self::access_settings(ui, &mut c, self.view.sandbox);
+                label(ui, "program for code mode, the pi coding agent");
+                input(ui, &mut c.agent_command, "pi", width);
+                ui.add_space(18.0);
                 heading(ui, "parameters");
                 label(ui, "drag a number, or click to type. auto leaves it to the server");
                 parameters(ui, &mut c);
@@ -1250,8 +1401,6 @@ impl App {
                 heading(ui, "server");
                 label(ui, "program that starts the server");
                 input(ui, &mut c.server_command, "~/.local/bin/qwenrs", width);
-                label(ui, "program for code mode, the pi coding agent");
-                input(ui, &mut c.agent_command, "pi", width);
                 label(ui, "port of the server on this computer");
                 number(ui, egui::DragValue::new(&mut c.port).range(1..=65535));
                 label(ui, "the font, sizes, and colors for every theme can be changed in this file");
@@ -1765,12 +1914,12 @@ fn centered<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn heading(ui: &mut Ui, s: &str) {
+fn heading(ui: &mut Ui, s: &str) -> egui::Response {
     let t = t();
     let format = |color| egui::TextFormat { font_id: bold(16.0), color, ..Default::default() };
     let mut job = egui::text::LayoutJob::default();
     job.append(s, 0.0, format(t.accent));
-    ui.add(Label::new(job).selectable(false));
+    ui.add(Label::new(job).selectable(false))
 }
 
 /// The start of a new chat, this share of the height from the top.
@@ -1998,7 +2147,9 @@ fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
             let only = if get("glob").is_empty() { String::new() } else { format!(" ({})", get("glob")) };
             (format!("{}{place}{only}", get("pattern")), String::new())
         }
-        "ls" => (path.to_owned(), String::new()),
+        "ls" | "write" => (path.to_owned(), String::new()),
+        "edit" => (path.to_owned(), "diff".into()),
+        "bash" => (get("command").to_owned(), String::new()),
         _ => (tool.args.to_string(), String::new()),
     }
 }
@@ -2018,6 +2169,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, shown: &mut HashSe
     (if open { Icon::Down } else { Icon::Right }).paint(p, icon, t.muted);
     let (note, color) = match () {
         _ if !tool.done => ("…".to_owned(), t.muted),
+        _ if tool.denied => ("denied".into(), t.error),
         _ if tool.failed && tool.output == "stopped" => ("stopped".into(), t.muted),
         _ if tool.failed => ("failed".into(), t.error),
         _ if tool.lines == 1 => ("1 line".into(), t.muted),

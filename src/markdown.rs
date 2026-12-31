@@ -277,6 +277,48 @@ pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32) {
     });
 }
 
+/// Exactly what would change or run, with signs that could hide something made visible.
+pub fn diff_box(ui: &mut Ui, lines: &[(char, String)], height: f32) {
+    let t = t();
+    let mut job = LayoutJob::default();
+    let plain = lines.iter().all(|(kind, _)| *kind == ' ');
+    for (i, (kind, line)) in lines.iter().enumerate() {
+        let color = match kind {
+            '+' => t.added,
+            '-' => t.error,
+            '…' => t.muted,
+            _ if plain => t.ink,
+            _ => t.muted,
+        };
+        let line_height = Some((t.text * t.line_height).round());
+        let sign = if plain { String::new() } else { format!("{kind} ") };
+        let end = if i + 1 < lines.len() { "\n" } else { "" };
+        let format = TextFormat { font_id: regular(t.text), color, line_height, ..Default::default() };
+        job.append(&format!("{sign}{}{end}", visible(line)), 0.0, format);
+    }
+    panel(t.bg, t.line, Margin::same(1)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        // Long lines are broken, so that no part of them is out of sight.
+        ScrollArea::vertical().id_salt("diff").max_height(height).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(Label::new(job).wrap());
+            });
+        });
+    });
+}
+
+/// Writes out characters that do not show, or that change the order of others.
+fn visible(line: &str) -> String {
+    let hidden = |c: char| {
+        c.is_control() && c != '\t'
+            || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}'..='\u{1160}' | '\u{180b}'..='\u{180f}'
+                | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
+                | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{e0000}'..='\u{e0fff}')
+    };
+    line.chars().map(|c| if hidden(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }).collect()
+}
+
 fn code_job(lang: &str, text: &str) -> LayoutJob {
     let t = t();
     let mut job = LayoutJob::default();
@@ -407,6 +449,12 @@ fn table(ui: &mut Ui, i: usize, head: &[Line], rows: &[Vec<Line>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_hides_in_a_command() {
+        assert_eq!(visible("ls\t-l ä"), "ls\t-l ä");
+        assert_eq!(visible("ls\r\u{202e}x\u{200b}"), "ls\\u{d}\\u{202e}x\\u{200b}");
+    }
 
     fn plain(line: &[Span]) -> String {
         line.iter().map(|s| s.text.as_str()).collect()

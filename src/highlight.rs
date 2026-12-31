@@ -240,9 +240,14 @@ fn string(l: &Lang, rest: &str, before: char, markup: bool, language: &str) -> O
 fn diff(code: &str) -> Vec<(Range<usize>, Token)> {
     let mut out = Out(Vec::new());
     let mut at = 0;
-    for line in code.split_inclusive('\n') {
+    let mut lines = code.split_inclusive('\n').peekable();
+    // A removed line can start with "--" itself, so only the pair of lines is a heading.
+    let mut heading = false;
+    while let Some(line) = lines.next() {
+        let first = !heading && line.starts_with("---") && lines.peek().is_some_and(|l| l.starts_with("+++"));
+        let second = std::mem::replace(&mut heading, first);
         let token = match line.as_bytes().first() {
-            _ if line.starts_with("+++") || line.starts_with("---") => Token::Comment,
+            _ if first || second => Token::Comment,
             Some(b'+') => Token::Added,
             Some(b'-') => Token::Removed,
             Some(b'@') => Token::Comment,

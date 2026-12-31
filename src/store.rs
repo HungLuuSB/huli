@@ -97,6 +97,9 @@ pub struct Tool {
     /// Lines of the whole output, which is kept only up to a limit.
     pub lines: usize,
     pub failed: bool,
+    /// The user did not allow it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub denied: bool,
     pub done: bool,
 }
 
@@ -182,6 +185,11 @@ pub struct Config {
     pub server_command: String,
     /// The agent for Code mode.
     pub agent_command: String,
+    pub access: Access,
+    /// Commands that ask also in auto mode, separated by commas.
+    pub ask_first: String,
+    /// Commands that auto mode runs without the sandbox, separated by commas.
+    pub run_freely: String,
     pub system_prompt: String,
     pub temperature: f32,
     pub thinking: Thinking,
@@ -317,6 +325,8 @@ macro_rules! choice {
 // How long the model reasons before it answers. The server treats any other name
 // like "high".
 choice!(Thinking: Off, Low, High, Xhigh);
+// What the agent may do without asking.
+choice!(Access: Ask, Auto, Full);
 choice!(Preset: Normal, Focus, Full, Tiles, Terminal, Soft, Mirror, Notebook);
 choice!(Chats: Left, Right, Top, Hidden);
 choice!(Info: Left, Right, Hidden);
@@ -333,6 +343,9 @@ impl Default for Config {
             port: 8080,
             server_command: "~/.local/bin/qwenrs".into(),
             agent_command: "pi".into(),
+            access: Access::Ask,
+            ask_first: "rm, rmdir, mv, shred, truncate, sudo, dd".into(),
+            run_freely: String::new(),
             system_prompt: "You are Huli, a helpful assistant. Answer clearly and to the point.".into(),
             temperature: 0.7,
             thinking: Thinking::Off,

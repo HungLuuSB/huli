@@ -3,15 +3,16 @@
 mod commands;
 mod view;
 
-use crate::agent::{self, Agent, Task};
+use crate::agent::{self, Agent, Answer, Question, Task};
 use crate::files::{self, File, Source};
 use crate::process;
+use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::skills::Skill;
-use crate::store::{Chat, Compact, Config, Corners, Disk, Message, Paths, Role, Sampling, Thinking, Tool, expand, title};
+use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Paths, Role, Sampling, Thinking, Tool, expand, title};
 use crate::theme;
 use eframe::egui;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -89,6 +90,18 @@ struct Active {
     summary: Option<Summary>,
     /// The agent was told to stop and has not ended yet.
     stopping: bool,
+    /// What the agent wants to do and may not yet.
+    questions: VecDeque<Question>,
+    /// Uses of tools that run in the sandbox.
+    sandboxed: HashSet<String>,
+}
+
+/// What the user can answer to a question of the agent.
+#[derive(Clone, Copy, PartialEq)]
+enum Choice {
+    Once,
+    Session,
+    Deny,
 }
 
 impl Active {
@@ -159,6 +172,10 @@ pub struct App {
     choosing: bool,
     /// The message of the open chat that the draft will replace.
     editing: Option<usize>,
+    /// What the user allowed in each session, until Huli closes.
+    allowed: HashMap<String, HashSet<String>>,
+    /// Commands that failed in the sandbox, by session.
+    failed: HashMap<String, HashSet<String>>,
     /// Sessions that were deleted while their agent worked, by its number.
     deleted: HashMap<u64, String>,
     skills: Vec<Skill>,
@@ -200,6 +217,8 @@ impl App {
             adding: 0,
             choosing: false,
             editing: None,
+            allowed: HashMap::new(),
+            failed: HashMap::new(),
             deleted: HashMap::new(),
             skills: Vec::new(),
             problem,
@@ -623,6 +642,8 @@ impl App {
                 tokens: 0,
                 summary,
                 stopping: false,
+                questions: VecDeque::new(),
+                sandboxed: HashSet::new(),
             });
             if full && self.is_compacting(&w.chat) {
                 self.waiting.push_front(w);
@@ -672,6 +693,8 @@ impl App {
             tokens: 0,
             summary: compact.then(|| Summary { text: String::new(), from: 0 }),
             stopping: false,
+            questions: VecDeque::new(),
+                sandboxed: HashSet::new(),
         });
     }
 
@@ -717,10 +740,18 @@ impl App {
             }
             (U::Tool(new), Some(m)) => {
                 a.sent = Instant::now();
+                if new.done && a.sandboxed.remove(&new.id) && new.failed {
+                    let command = m.tools.iter().find(|t| t.id == new.id).and_then(|t| t.args["command"].as_str());
+                    self.failed.entry(a.chat.clone()).or_default().extend(command.map(str::to_owned));
+                }
                 match m.tools.iter_mut().find(|t| t.id == new.id) {
-                    Some(t) => *t = Tool { args: std::mem::take(&mut t.args), ..new },
+                    Some(t) => *t = Tool { args: std::mem::take(&mut t.args), denied: t.denied, ..new },
                     None => m.tools.push(new),
                 }
+            }
+            (U::Ask(q), _) => {
+                a.questions.push_back(*q);
+                self.decide();
             }
             (U::Compacting, _) => a.summary = Some(Summary { text: String::new(), from: 0 }),
             (U::Compacted(result), last) => {
@@ -775,9 +806,75 @@ impl App {
             return;
         }
         let title = self.chats.iter().find(|c| c.id == a.chat).map(|c| c.title.clone()).unwrap_or_default();
-        std::thread::spawn(move || {
-            let _ = Command::new("notify-send").args(["-a", "huli", "-i", "huli", "--", "the reply is ready", &title]).status();
-        });
+        announce("the reply is ready", title);
+    }
+
+    /// The first open question of the open session.
+    fn question(&self) -> Option<&Question> {
+        self.active.as_ref().filter(|a| Some(&a.chat) == self.current.as_ref()).and_then(|a| a.questions.front())
+    }
+
+    fn is_asking(&self, id: &str) -> bool {
+        self.active.as_ref().is_some_and(|a| a.chat == id && !a.questions.is_empty())
+    }
+
+    /// Answers what the user has allowed already, and what the rules allow. The rest waits.
+    fn decide(&mut self) {
+        let Some(a) = &mut self.active else { return };
+        let Work::Agent(agent) = &a.work else { return };
+        if a.stopping {
+            a.questions.clear();
+        }
+        let (allowed, failed) = (self.allowed.get(&a.chat), self.failed.get(&a.chat));
+        while let Some(q) = a.questions.front() {
+            let known = q.scope().is_some_and(|s| allowed.is_some_and(|all| all.contains(&s)));
+            let again = q.input["command"].as_str().is_some_and(|c| failed.is_some_and(|all| all.contains(c)));
+            let answer = if known { Some(Answer::Allow) } else { rules::answer(q, &self.config, self.view.sandbox, again) };
+            let Some(answer) = answer else { break };
+            if answer == Answer::Sandbox {
+                a.sandboxed.insert(q.call.clone());
+            }
+            agent.answer(q.id.clone(), answer);
+            a.questions.pop_front();
+        }
+        let asks = !a.questions.is_empty();
+        if asks && !self.focused && self.config.notify {
+            let title = self.chats.iter().find(|c| c.id == a.chat).map(|c| c.title.clone()).unwrap_or_default();
+            announce("huli asks for your permission", title);
+        }
+    }
+
+    /// Whether the question is about a command that failed in the sandbox.
+    fn failed_before(&self, q: &Question) -> bool {
+        let failed = self.active.as_ref().and_then(|a| self.failed.get(&a.chat));
+        q.input["command"].as_str().is_some_and(|c| failed.is_some_and(|all| all.contains(c)))
+    }
+
+    fn set_access(&mut self, access: Access) {
+        let mut config = self.config.clone();
+        config.access = access;
+        self.set_config(config);
+        self.view.focus_input = true;
+    }
+
+    /// Answers the question with this number, if it is still open.
+    fn answer(&mut self, id: &str, choice: Choice) {
+        let Some(a) = &mut self.active else { return };
+        let Work::Agent(agent) = &a.work else { return };
+        let Some(q) = a.questions.pop_front_if(|q| q.id == id) else { return };
+        if choice == Choice::Session
+            && let Some(scope) = q.scope()
+        {
+            self.allowed.entry(a.chat.clone()).or_default().insert(scope);
+        }
+        agent.answer(q.id, if choice == Choice::Deny { Answer::Deny } else { Answer::Allow });
+        if choice == Choice::Deny
+            && let Some(m) = self.chats.iter_mut().find(|c| c.id == a.chat).and_then(|c| c.messages.last_mut())
+        {
+            m.tools.iter_mut().filter(|t| t.id == q.call).for_each(|t| t.denied = true);
+        }
+        self.view.focus_input = true;
+        self.decide();
     }
 
     /// Lets the model summarize the older messages of the open chat, to make room.
@@ -909,6 +1006,7 @@ impl App {
         {
             agent.stop();
             a.stopping = true;
+            a.questions.clear();
             return;
         }
         if self.is_compacting(&id) {
@@ -962,6 +1060,8 @@ impl App {
 
     fn delete(&mut self, id: &str) {
         self.waiting.retain(|w| w.chat != id);
+        self.allowed.remove(id);
+        self.failed.remove(id);
         let draft = Some(id.to_owned());
         let mut files = self.attached.remove(&draft).unwrap_or_default();
         if let Some(i) = self.chats.iter().position(|c| c.id == id) {
@@ -1028,6 +1128,8 @@ impl App {
         }
         self.config = config;
         self.disk.save_config(&self.config);
+        // More may be allowed now.
+        self.decide();
     }
 
     /// What the reply is waiting for, before its first token.
@@ -1044,6 +1146,12 @@ impl App {
             _ => "reading the message…".into(),
         }
     }
+}
+
+fn announce(what: &'static str, title: String) {
+    std::thread::spawn(move || {
+        let _ = Command::new("notify-send").args(["-a", "huli", "-i", "huli", "--", what, &title]).status();
+    });
 }
 
 /// A reply that took longer than this is announced.
