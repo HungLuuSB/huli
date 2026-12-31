@@ -242,6 +242,7 @@ impl ViewState {
         self.tools_open.clear();
         self.summary_open = false;
         self.replaces = None;
+        self.usage = false;
         self.found = None;
         self.jump = false;
         self.thumbs.clear();
