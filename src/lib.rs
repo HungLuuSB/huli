@@ -4,6 +4,7 @@ pub mod agent;
 pub mod app;
 pub mod diff;
 pub mod files;
+pub mod git;
 pub mod highlight;
 pub mod http;
 pub mod markdown;

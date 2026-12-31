@@ -86,6 +86,10 @@ project, so commit your work first.
 
 Stop ends the model's work, and every command it started.
 
+Huli warns when the folder has no git repository, or changes that are not committed. The output
+of a command shows while it runs, and a click on an edit shows what changed. The top bar shows how
+full the context is, with a button to compact it.
+
 Huli runs `pi` only while it works on a question, with its own settings and without your
 extensions, so your own setup of `pi` stays as it is. An `AGENTS.md` or `CLAUDE.md` in the
 project is read.

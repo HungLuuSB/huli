@@ -1,5 +1,6 @@
 //! Markdown for replies: parsed into blocks, drawn as selectable text.
 
+use crate::diff;
 use crate::highlight::{self, Token};
 use crate::theme::{bold, regular, t};
 use crate::ui::{Icon, Kind, button, panel};
@@ -265,11 +266,12 @@ fn code(ui: &mut Ui, i: usize, lang: &str, text: &str) {
 }
 
 /// Code or other text that keeps its lines, in a box of at most this height.
-pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32) {
+/// It stays at the end while more text comes.
+pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32, live: bool) {
     let t = t();
     panel(t.surface, t.line, Margin::same(1)).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ScrollArea::both().id_salt("box").max_height(height).show(ui, |ui| {
+        ScrollArea::both().id_salt("box").max_height(height).stick_to_bottom(live).show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.add(Label::new(code_job(lang, text)).extend());
             });
@@ -278,31 +280,81 @@ pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32) {
 }
 
 /// Exactly what would change or run, with signs that could hide something made visible.
-pub fn diff_box(ui: &mut Ui, lines: &[(char, String)], height: f32) {
+pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) {
     let t = t();
     let mut job = LayoutJob::default();
+    let line_height = Some((t.text * t.line_height).round());
+    let mut add = |text: &str, color| {
+        job.append(text, 0.0, TextFormat { font_id: regular(t.text), color, line_height, ..Default::default() });
+    };
+    // A command has no changes, and no numbers.
     let plain = lines.iter().all(|(kind, _)| *kind == ' ');
+    let known = lines.iter().filter(|l| l.0 == '…').filter_map(|l| l.1.parse::<usize>().ok()).max();
+    let digits = known.map_or(0, |n| (n + lines.len()).to_string().len());
+    let mut number = None;
+    let mut kinds = Vec::new();
     for (i, (kind, line)) in lines.iter().enumerate() {
+        if *kind == '…' {
+            number = line.parse::<usize>().ok();
+            if i == 0 {
+                continue;
+            }
+        }
+        if !kinds.is_empty() {
+            add("\n", t.muted);
+        }
+        kinds.push(*kind);
+        if *kind == '…' {
+            add(&format!("{:>digits$}", "…"), t.muted);
+            continue;
+        }
+        if digits > 0 {
+            // A line that goes has no place in the new text.
+            let n = number.filter(|_| *kind != '-').map(|n| n.to_string()).unwrap_or_default();
+            add(&format!("{n:>digits$} "), t.muted);
+        }
+        if *kind != '-' {
+            number = number.map(|n| n + 1);
+        }
         let color = match kind {
             '+' => t.added,
             '-' => t.error,
-            '…' => t.muted,
             _ if plain => t.ink,
             _ => t.muted,
         };
-        let line_height = Some((t.text * t.line_height).round());
         let sign = if plain { String::new() } else { format!("{kind} ") };
-        let end = if i + 1 < lines.len() { "\n" } else { "" };
-        let format = TextFormat { font_id: regular(t.text), color, line_height, ..Default::default() };
-        job.append(&format!("{sign}{}{end}", visible(line)), 0.0, format);
+        add(&format!("{sign}{}", visible(line)), color);
     }
     panel(t.bg, t.line, Margin::same(1)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         // Long lines are broken, so that no part of them is out of sight.
         ScrollArea::vertical().id_salt("diff").max_height(height).show(ui, |ui| {
+            let sides = ui.available_rect_before_wrap().x_range();
             egui::Frame::new().inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.add(Label::new(job).wrap());
+                job.wrap.max_width = ui.available_width();
+                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                let below = ui.painter().add(egui::Shape::Noop);
+                let place = ui.add(Label::new(galley.clone())).rect.min;
+                let mut kind = kinds.iter();
+                let mut now = kind.next();
+                let mut rows = Vec::new();
+                for row in &galley.rows {
+                    let color = match now {
+                        Some('+') => Some(t.added),
+                        Some('-') => Some(t.error),
+                        _ => None,
+                    };
+                    if let Some(color) = color {
+                        let y = place.y + row.pos.y;
+                        let r = egui::Rect::from_x_y_ranges(sides, y..=y + row.row.size.y);
+                        rows.push(egui::Shape::rect_filled(r, 0.0, color.gamma_multiply(0.1)));
+                    }
+                    if row.ends_with_newline {
+                        now = kind.next();
+                    }
+                }
+                ui.painter().set(below, egui::Shape::Vec(rows));
             });
         });
     });

@@ -3,7 +3,9 @@
 use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
 use super::{App, Choice, Mode};
 use crate::agent::installed;
+use crate::diff;
 use crate::files::{File, Kind as FileKind, Source};
+use crate::git::Git;
 use crate::markdown::{self, Block};
 use crate::server::State;
 use crate::store::{
@@ -18,6 +20,7 @@ use eframe::egui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Width of the info panel.
 const INFO: f32 = 240.0;
@@ -700,18 +703,43 @@ impl App {
                 self.start_server();
             }
             if let Some(folder) = self.current_chat().and_then(|c| c.folder.clone()) {
+                let git = self.git();
                 let label = short(&folder);
-                let galley = elided(ui, &label, regular(t().small), t().muted, ui.available_width() * 0.6);
+                let galley = elided(ui, &label, regular(t().small), t().muted, (ui.available_width() - 330.0).clamp(40.0, 360.0));
                 let (r, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
                 response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &label));
                 ui.painter().galley(r.min, galley, t().muted);
                 response.on_hover_text(folder.display().to_string());
+                if let Some((note, about)) = git.and_then(|g| Some((g.short()?, g.warning()?))) {
+                    let color = if git == Some(Git::Missing) { t().warning } else { t().muted };
+                    let note = RichText::new(format!("· {note}")).size(t().small).color(color);
+                    ui.add(Label::new(note).selectable(false)).on_hover_text(about);
+                }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
+                self.context_button(ui);
                 self.notice(ui);
             });
         });
+    }
+
+    /// How full the context of the session is, with a button to make room.
+    fn context_button(&mut self, ui: &mut Ui) {
+        let (used, about) = self.current_chat().filter(|c| c.folder.is_some()).map_or((0, false), |c| c.context());
+        let ctx = self.snapshot.ctx;
+        if used == 0 || ctx == 0 || self.view.settings.is_some() {
+            return;
+        }
+        let ready = self.can_send() && self.can_compact();
+        let b = button("compact").kind(Kind::Small).enabled(ready).show(ui);
+        if b.on_hover_text("summarize the older messages, to make room").clicked() {
+            self.compact(String::new());
+        }
+        let share = (used * 100).div_ceil(ctx).min(100);
+        let color = if share >= 70 { t().warning } else { t().muted };
+        let label = format!("context {}{share}%", if about { "~" } else { "" });
+        ui.add(Label::new(RichText::new(label).size(t().small).color(color)).selectable(false));
     }
 
     fn stop_button(&mut self, ui: &mut Ui, kind: Kind) {
@@ -835,6 +863,7 @@ impl App {
             State::Loading => "loading model",
             State::Reading => "reading",
             State::Generating => "writing",
+            State::Idle if self.active.is_some() => "working",
             State::Idle => "ready",
         };
         let waiting = match self.waiting.len() {
@@ -865,6 +894,10 @@ impl App {
             None => "Choose the folder of a project for the model to work in.",
         };
         welcome(ui, down, "start a session", about);
+        if let Some(warning) = self.git().and_then(Git::warning) {
+            ui.add_space(6.0);
+            ui.vertical_centered(|ui| text(ui, warning, t().small, t().warning));
+        }
         ui.add_space(14.0);
         let projects = self.projects();
         centered(ui, 420.0, |ui| {
@@ -902,6 +935,7 @@ impl App {
             .filter(|_| waiting)
             .and_then(|a| self.chats.iter().find(|c| c.id == a.chat))
             .map(|c| c.title.clone());
+        let since = self.active.as_ref().filter(|a| active && a.questions.is_empty() && !a.stopping).map(|a| a.sent);
         let can_retry = self.can_retry();
         let can_edit = self.can_edit();
         let mut edit = false;
@@ -948,7 +982,7 @@ impl App {
                             if blocks.0 != m.text.len() {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
-                            let style = Style { folder, shape, last, live, retry: last && can_retry };
+                            let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry };
                             retry |= reply(ui, m, &blocks.1, (open, &mut view.tools_open), &progress, style);
                         }
                     });
@@ -2143,6 +2177,8 @@ struct Style<'a> {
     shape: Messages,
     last: bool,
     live: bool,
+    /// When the tools of this reply began to run.
+    since: Option<Instant>,
     retry: bool,
 }
 
@@ -2156,7 +2192,7 @@ fn reply(
     style: Style<'_>,
 ) -> bool {
     let t = t();
-    let Style { folder, shape, last, live, retry: can_retry } = style;
+    let Style { folder, shape, last, live, since, retry: can_retry } = style;
     let mut retry = false;
     let frame = match shape {
         Messages::Boxes => panel(t.raised, t.line, Margin::symmetric(14, 9)),
@@ -2179,7 +2215,7 @@ fn reply(
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for tool in &m.tools {
-                    ui.push_id(&tool.id, |ui| tool_card(ui, tool, folder, tools_open));
+                    ui.push_id(&tool.id, |ui| tool_card(ui, tool, folder, since, tools_open));
                 }
             });
         }
@@ -2253,15 +2289,21 @@ fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
             let only = if get("glob").is_empty() { String::new() } else { format!(" ({})", get("glob")) };
             (format!("{}{place}{only}", get("pattern")), String::new())
         }
-        "ls" | "write" => (path.to_owned(), String::new()),
-        "edit" => (path.to_owned(), "diff".into()),
+        "ls" | "edit" => (path.to_owned(), String::new()),
+        "write" => {
+            let language = Path::new(path).extension().map(|e| e.to_string_lossy().into_owned());
+            (path.to_owned(), language.unwrap_or_default())
+        }
         "bash" => (get("command").to_owned(), String::new()),
         _ => (tool.args.to_string(), String::new()),
     }
 }
 
+/// Lines of a running command that show without opening it.
+const LIVE: usize = 8;
+
 /// One use of a tool: a line that opens to show what came back.
-fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, shown: &mut HashSet<String>) {
+fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Instant>, shown: &mut HashSet<String>) {
     let t = t();
     let (what, language) = describe(tool, folder);
     let open = shown.contains(&tool.id);
@@ -2273,13 +2315,24 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, shown: &mut HashSe
     }
     let icon = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), vec2(11.0, 11.0));
     (if open { Icon::Down } else { Icon::Right }).paint(p, icon, t.muted);
+    let ran = since.filter(|_| !tool.done && tool.name == "bash").map_or(0, |s| s.elapsed().as_secs());
+    if ran > 0 {
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+    let changes = if tool.name == "edit" && tool.done && !tool.failed { diff::read(&tool.output) } else { Vec::new() };
+    let changed = |sign| changes.iter().filter(|l| l.0 == sign).count();
+    let written = tool.args["content"].as_str().filter(|_| tool.name == "write" && tool.done && !tool.failed);
     let (note, color) = match () {
+        _ if ran > 0 => (duration(ran * 1000), t.muted),
         _ if !tool.done => ("…".to_owned(), t.muted),
         _ if tool.denied => ("denied".into(), t.error),
-        _ if tool.failed && tool.output == "stopped" => ("stopped".into(), t.muted),
+        _ if tool.failed && tool.output.ends_with("stopped") => ("stopped".into(), t.muted),
+        _ if !changes.is_empty() => (format!("+{} -{}", changed('+'), changed('-')), t.muted),
         _ if tool.failed => ("failed".into(), t.error),
-        _ if tool.lines == 1 => ("1 line".into(), t.muted),
-        _ => (format!("{} lines", tool.lines), t.muted),
+        _ => match written.map_or(tool.lines, |w| w.lines().count()) {
+            1 => ("1 line".into(), t.muted),
+            n => (format!("{n} lines"), t.muted),
+        },
     };
     let put = |text: &str, font, color, x: f32, room: f32| {
         let galley = elided(ui, text, font, color, room);
@@ -2295,9 +2348,19 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, shown: &mut HashSe
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !shown.remove(&tool.id) {
         shown.insert(tool.id.clone());
     }
-    if open && tool.done {
-        let output = if tool.output.is_empty() { "nothing" } else { tool.output.trim_end() };
-        markdown::code_box(ui, if tool.failed { "" } else { &language }, output, 320.0);
+    let output = if tool.output.is_empty() { "nothing" } else { tool.output.trim_end() };
+    match () {
+        _ if open && !changes.is_empty() => markdown::diff_box(ui, &changes, 320.0),
+        _ if open && tool.done => {
+            let language = if tool.failed { "" } else { &language };
+            markdown::code_box(ui, language, written.unwrap_or(output), 320.0, false);
+        }
+        // What a running command says shows by itself: its last lines, or all of it.
+        _ if !tool.done && !tool.output.is_empty() => {
+            let last = output.rmatch_indices('\n').nth(LIVE - 1).map_or(output, |(i, _)| &output[i + 1..]);
+            markdown::code_box(ui, "", if open { output } else { last }, 320.0, true);
+        }
+        _ => {}
     }
 }
 

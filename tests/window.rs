@@ -144,6 +144,10 @@ while read -r line; do
       say '{"type":"message_start","message":{"role":"assistant"}}'
       say '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"where is it"}}'
       say '{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","usage":{"output":5,"totalTokens":100}}}'
+      case "$line" in *digging*)
+        say '{"type":"tool_execution_start","toolCallId":"t0","toolName":"bash","args":{"command":"dig"}}'
+        say '{"type":"tool_execution_update","toolCallId":"t0","toolName":"bash","partialResult":{"content":[{"type":"text","text":"1 m\n2 m\n3 m\n4 m\n5 m\n6 m\n7 m\n8 m\n9 m"}]}}'
+        continue ;; esac
       say '{"type":"tool_execution_start","toolCallId":"t1","toolName":"read","args":{"path":"src/den.rs","limit":2}}'
       case "$line" in *slow*) continue ;; esac
       say '{"type":"tool_execution_end","toolCallId":"t1","toolName":"read","result":{"content":[{"type":"text","text":"fn den() {}\nfn paw() {}"}]},"isError":false}'
@@ -237,7 +241,8 @@ impl Window {
 
     #[track_caller]
     fn say(&mut self, text: &str) {
-        self.see("ready");
+        // "working" is another chat, which this one waits for.
+        self.until("the server", |h| ["ready", "working"].iter().any(|s| h.query_by_label_contains(s).is_some()));
         self.write(text);
         self.h.key_press(Key::Enter);
         self.h.run_steps(3);
@@ -540,6 +545,59 @@ fn stop_ends_the_agent() {
     w.until("the agent to end", |h| h.query_by_label("stop").is_none());
     w.say("again");
     w.see("it is in the den");
+}
+
+#[test]
+fn a_running_command_shows_its_output() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("session-live", port, None);
+    w.say("start digging");
+    w.see("9 m");
+    assert!(w.shows("2 m") && !w.shows("1 m"), "only the last lines");
+    w.click("bash dig");
+    w.see("1 m");
+    w.click("stop");
+    w.see("stopped");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    assert!(session(&w)[1]["tools"][0]["output"].as_str().unwrap().starts_with("1 m\n2 m"), "it stays");
+}
+
+#[test]
+fn git_and_the_context_are_watched() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("session-git", port, None);
+    let den = w.dir.join("den");
+    let git = |args: &[&str]| {
+        let own = ["-c", "user.name=fox", "-c", "user.email=fox@den", "-c", "commit.gpgsign=false"];
+        let out = std::process::Command::new("git").args(own).args(args).current_dir(&den).output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+    };
+    // Huli's own repository around it ignores this folder.
+    w.see("cannot be undone");
+    git(&["init", "-q"]);
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.see("not committed. Commit");
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "den"]);
+    w.say("where is the den?");
+    w.see("it is in the den");
+    w.see("context 3%");
+    w.until("the clean state", |h| h.query_all_by_label_contains("not committed").next().is_none());
+    std::fs::write(den.join("new.txt"), "x").unwrap();
+    w.say("and now?");
+    w.see("1 not committed");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    w.click("compact");
+    w.see("the messages above are summarized");
+    w.see("context ~1%");
+
+    // No repository at all.
+    let dir = std::env::temp_dir().join(format!("huli-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let found = huli::git::look(&dir);
+    std::fs::remove_dir(&dir).unwrap();
+    assert_eq!(found, huli::git::Git::Missing);
+    assert!(found.warning().unwrap().contains("cannot be undone"));
 }
 
 #[test]
@@ -868,6 +926,34 @@ fn auto_works_alone_inside_its_rules() {
     w.click("access full");
     w.click("ask");
     attempt(&mut w, "bash", bash("ls"), Some("deny"));
+}
+
+#[test]
+#[ignore = "needs the pi coding agent and bubblewrap"]
+fn output_shows_while_a_command_runs() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("live-output", port, Some("pi"));
+    let den = w.dir.join("den");
+    w.click("access ask");
+    w.click("auto");
+    w.say(&format!("use bash {}", json!({"command": "echo dig; until [ -e found ]; do sleep 0.1; done; echo bone"})));
+    let line = |h: &Harness<'static>, s: &str| h.query_all_by_label(s).next().is_some();
+    w.until("the first line", |h| line(h, "dig"));
+    assert!(!line(&w.h, "dig\nbone"));
+    std::fs::write(den.join("found"), "").unwrap();
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    assert_eq!(session(&w)[1]["tools"][0]["output"].as_str().unwrap().trim(), "dig\nbone");
+
+    // An edit shows its lines with numbers, before and after.
+    w.click("access auto");
+    w.click("ask");
+    let edit = json!({"path": "src/den.rs", "edits": [{"oldText": "fn paw() {}", "newText": "fn tail() {}\nfn ear() {}"}]});
+    w.say(&format!("use edit {edit}"));
+    w.see("- fn paw() {}\n2 + fn tail() {}\n3 + fn ear() {}");
+    w.click("allow once");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    w.click("edit src/den.rs");
+    w.see("1   fn den() {}\n  - fn paw() {}\n2 + fn tail() {}\n3 + fn ear() {}");
 }
 
 #[test]

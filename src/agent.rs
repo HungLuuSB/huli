@@ -27,7 +27,8 @@ const TOOLS: &str = "read,grep,find,ls,edit,write,bash";
 const PROMPT: &str = "You are Huli, a coding assistant in the user's project folder. Search with grep or find \
     first, then read only the parts you need. Do not guess what a file contains. A read file shows \
     the number of each line and a tab before it, which are not part of the file. Change files with edit, and use \
-    write only for new files. The user may be asked before a change or a command, so make few and small ones \
+    write only for new files. Use bash only for what the other tools cannot do, such as tests: they need no \
+    permission. Commands start in the project folder, so they need no cd. The user may be asked before a change or a command, so make few and small ones \
     that fit the task, and do not change anything when only a question was asked. When something is denied, do not \
     look for another way: say what you wanted to do, and stop. Answer briefly, and name files as path:line.";
 /// How long the agent may take to start, and to end after it was asked to.
@@ -80,6 +81,8 @@ pub enum Update {
     Written { tokens: u64, context: u64, cut: bool, error: Option<String> },
     /// A tool starts, or has ended.
     Tool(Tool),
+    /// What a tool has put out so far, and its number of lines.
+    Output(String, String, usize),
     /// The agent may only go on after an answer.
     Ask(Box<Question>),
     Compacting,
@@ -120,6 +123,8 @@ pub struct Question {
     pub git: bool,
     /// The text that "write" replaces.
     pub before: Option<String>,
+    /// The line where each part of an "edit" starts, or 0.
+    pub at: Vec<usize>,
     /// What changes in the file, or the command.
     #[serde(skip)]
     pub lines: Vec<diff::Line>,
@@ -137,16 +142,15 @@ impl Question {
             "bash" => q.lines = get(&q.input["command"]).split('\n').map(|l| (' ', l.to_owned())).collect(),
             "write" => q.lines = diff::lines(q.before.as_deref().unwrap_or(""), &get(&q.input["content"])),
             "edit" => {
-                for e in q.input["edits"].as_array().into_iter().flatten() {
-                    if !q.lines.is_empty() {
-                        q.lines.push(('…', String::new()));
-                    }
-                    q.lines.extend(diff::lines(&get(&e["oldText"]), &get(&e["newText"])));
+                for (i, e) in q.input["edits"].as_array().into_iter().flatten().enumerate() {
+                    let mut part = diff::lines(&get(&e["oldText"]), &get(&e["newText"]));
+                    diff::place(&mut part, q.at.get(i).copied().unwrap_or(0));
+                    q.lines.extend(part);
                 }
             }
             _ => return Some(q),
         }
-        if q.lines.is_empty() || q.lines.iter().all(|l| l.1.is_empty()) {
+        if q.lines.is_empty() || q.lines.iter().all(|l| l.0 == '…' || l.1.is_empty()) {
             // Never ask without showing what it is about.
             q.lines = format!("{:#}", q.input).lines().map(|l| (' ', l.to_owned())).collect();
         }
@@ -459,6 +463,7 @@ struct Record {
     tool_name: String,
     args: Value,
     result: Value,
+    partial_result: Value,
     is_error: bool,
 }
 
@@ -514,6 +519,10 @@ fn update(r: Record) -> Option<Update> {
         }
         "tool_execution_start" => {
             Some(Update::Tool(Tool { id: r.tool_call_id, name: r.tool_name, args: r.args, ..Default::default() }))
+        }
+        "tool_execution_update" => {
+            let (output, lines) = output(&r.partial_result, true);
+            (lines > 0).then_some(Update::Output(r.tool_call_id, output, lines))
         }
         "tool_execution_end" => {
             let (output, lines) = output(&r.result, r.tool_name == "bash");
@@ -591,6 +600,11 @@ mod tests {
         let Some(Update::Tool(t)) = done else { panic!() };
         assert_eq!((t.output.as_str(), t.lines, t.done, t.failed), ("a\nb", 2, true, false));
         assert_eq!(
+            read(r#"{"type":"tool_execution_update","toolCallId":"1","toolName":"bash","partialResult":{"content":[{"type":"text","text":"a\nb"}]}}"#),
+            Some(Update::Output("1".into(), "a\nb".into(), 2))
+        );
+        assert_eq!(read(r#"{"type":"tool_execution_update","toolCallId":"1","partialResult":{"content":[]}}"#), None);
+        assert_eq!(
             read(r#"{"type":"compaction_end","reason":"threshold","result":{"summary":"s","estimatedTokensAfter":70}}"#),
             Some(Update::Compacted(Ok(("s".into(), 70))))
         );
@@ -609,8 +623,12 @@ mod tests {
     fn a_session_allows_only_what_was_shown() {
         let ask = |v: Value| Question::read("7".into(), &v.to_string()).unwrap();
         let q = ask(json!({"huli": "ask", "tool": "edit", "path": "/p/a", "input": {"edits": [{"oldText": "a\nb", "newText": "a\nc"}]}}));
-        assert_eq!(q.lines, [(' ', "a".into()), ('-', "b".into()), ('+', "c".into())]);
+        assert_eq!(q.lines, [('…', "".into()), (' ', "a".into()), ('-', "b".into()), ('+', "c".into())]);
         assert_eq!(q.scope().as_deref(), Some("edits"));
+        let q = ask(json!({"huli": "ask", "tool": "edit", "at": [7], "input": {"edits": [{"oldText": "a", "newText": "b"}, {"oldText": "", "newText": ""}]}}));
+        assert_eq!(q.lines, [('…', "7".into()), ('-', "a".into()), ('+', "b".into())]);
+        let q = ask(json!({"huli": "ask", "tool": "edit", "at": [7], "input": {"edits": [{"oldText": "same", "newText": "same"}]}}));
+        assert!(q.lines.iter().any(|l| l.1.contains("same")), "something is always shown");
         assert_eq!(ask(json!({"huli": "ask", "tool": "write", "outside": true})).scope(), None);
         assert_eq!(ask(json!({"huli": "ask", "tool": "edit", "git": true})).scope(), None);
         let command = |c: &str| ask(json!({"huli": "ask", "tool": "bash", "input": {"command": c}})).scope();

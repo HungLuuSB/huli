@@ -5,6 +5,7 @@ mod view;
 
 use crate::agent::{self, Agent, Answer, Question, Task};
 use crate::files::{self, File, Source};
+use crate::git::{self, Git};
 use crate::process;
 use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
@@ -35,6 +36,8 @@ pub enum Event {
     Agent(u64, agent::Update),
     /// The files of a project.
     Listed(PathBuf, Vec<String>),
+    /// What git knows about a project.
+    Git(PathBuf, Git),
     /// The dialog for a project folder closed.
     Folder(Option<PathBuf>),
     ChatsLoaded(Vec<Chat>),
@@ -58,7 +61,7 @@ impl Events {
         let soon = matches!(
             e,
             Event::Chat(_, Update::Text(_) | Update::Thinking(_))
-                | Event::Agent(_, agent::Update::Text(_) | agent::Update::Thinking(_))
+                | Event::Agent(_, agent::Update::Text(_) | agent::Update::Thinking(_) | agent::Update::Output(..))
         );
         if self.tx.send(e).is_ok() {
             match soon {
@@ -163,6 +166,8 @@ pub struct App {
     folder: Option<PathBuf>,
     /// The files of a project, to mention them.
     listed: Option<(PathBuf, Vec<String>)>,
+    /// The project that git was asked about, and its answer.
+    git: Option<(PathBuf, Option<Git>)>,
     focused: bool,
     drafts: HashMap<Draft, String>,
     /// Files to send with the drafts.
@@ -211,6 +216,7 @@ impl App {
             other: Some(String::new()),
             folder: None,
             listed: None,
+            git: None,
             focused: true,
             drafts: HashMap::new(),
             attached: HashMap::new(),
@@ -289,6 +295,11 @@ impl App {
                 }
                 Event::Chat(..) | Event::Agent(..) => {}
                 Event::Listed(folder, files) => self.listed = Some((folder, files)),
+                Event::Git(folder, git) => {
+                    if let Some((_, known)) = self.git.as_mut().filter(|(f, _)| *f == folder) {
+                        *known = Some(git);
+                    }
+                }
                 Event::Folder(folder) => {
                     self.choosing = false;
                     if folder.is_some() {
@@ -306,6 +317,10 @@ impl App {
 
     /// Asks for the status often while something happens, and rarely otherwise.
     fn set_polling(&mut self, focused: bool) {
+        if focused && !self.focused {
+            // Something may have been committed in the meantime.
+            self.check_git();
+        }
         self.focused = focused;
         let busy = self.active.is_some() || self.server.is_some() && !self.snapshot.online() || self.unloading || self.reloading;
         let interval = Duration::from_millis(match (busy, focused) {
@@ -383,6 +398,26 @@ impl App {
             Some(c) => c.folder.as_ref(),
             None => self.folder.as_ref().filter(|_| self.mode() == Mode::Code),
         }
+    }
+
+    /// Asks git about the open project again. The last answer stays until then.
+    fn check_git(&mut self) {
+        let Some(folder) = self.project().cloned() else { return };
+        let known = self.git.take().filter(|(f, _)| *f == folder).and_then(|(_, git)| git);
+        self.git = Some((folder.clone(), known));
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let git = git::look(&folder);
+            events.send(Event::Git(folder, git));
+        });
+    }
+
+    /// What git knows about the open project. Asks when another one was opened.
+    fn git(&mut self) -> Option<Git> {
+        if self.project() != self.git.as_ref().map(|(folder, _)| folder) {
+            self.check_git();
+        }
+        self.git.as_ref().filter(|(folder, _)| Some(folder) == self.project())?.1
     }
 
     /// The folders of the last sessions.
@@ -735,6 +770,7 @@ impl App {
                 }
                 m.cut = cut;
                 m.error = error;
+                a.first = None;
                 a.sent = Instant::now();
                 self.disk.save(chat);
             }
@@ -747,6 +783,11 @@ impl App {
                 match m.tools.iter_mut().find(|t| t.id == new.id) {
                     Some(t) => *t = Tool { args: std::mem::take(&mut t.args), denied: t.denied, ..new },
                     None => m.tools.push(new),
+                }
+            }
+            (U::Output(id, output, lines), Some(m)) => {
+                if let Some(t) = m.tools.iter_mut().find(|t| t.id == id && !t.done) {
+                    (t.output, t.lines) = (output, lines);
                 }
             }
             (U::Ask(q), _) => {
@@ -780,7 +821,7 @@ impl App {
         if let Some(m) = chat.messages.last_mut().filter(|m| m.role == Role::Assistant) {
             for t in m.tools.iter_mut().filter(|t| !t.done) {
                 (t.done, t.failed) = (true, true);
-                t.output = "stopped".into();
+                t.output += if t.output.is_empty() { "stopped" } else { "\nstopped" };
             }
             m.stopped |= a.stopping;
             if a.stopping {
@@ -793,6 +834,7 @@ impl App {
             lost = problem;
         }
         self.touch(&a.chat);
+        self.check_git();
         if lost.is_some() {
             self.problem = lost;
         }
@@ -867,6 +909,7 @@ impl App {
         {
             self.allowed.entry(a.chat.clone()).or_default().insert(scope);
         }
+        a.sent = Instant::now();
         agent.answer(q.id, if choice == Choice::Deny { Answer::Deny } else { Answer::Allow });
         if choice == Choice::Deny
             && let Some(m) = self.chats.iter_mut().find(|c| c.id == a.chat).and_then(|c| c.messages.last_mut())
@@ -1088,6 +1131,7 @@ impl App {
         self.cancel_edit();
         self.current = id.or(self.blank());
         self.view.opened();
+        self.check_git();
     }
 
     fn start_server(&mut self) {
