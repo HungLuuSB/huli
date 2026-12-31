@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 /// Width of the files.
 const FILES: f32 = 250.0;
 
+/// How long a message that all is well stays.
+const SAID: Duration = Duration::from_secs(4);
 /// How far above its end a chat shows the button to go there.
 const FAR: f32 = 160.0;
 
@@ -1176,7 +1178,13 @@ impl App {
             (_, State::Offline) => ("the server is off".into(), true),
             _ if self.reloading => ("loading the model…".into(), false),
             (_, State::Loading) => ("loading the model…".into(), false),
-            _ => return,
+            _ => match self.said {
+                Some((what, at)) if at.elapsed() < SAID => {
+                    ui.ctx().request_repaint_after(SAID - at.elapsed());
+                    (what.into(), false)
+                }
+                _ => return,
+            },
         };
         let color = if bad { t.error } else { t.muted };
         let galley = elided(ui, &message, regular(t.small), color, ui.available_width() - 22.0);
@@ -2299,18 +2307,36 @@ fn field(ui: &mut Ui, name: &str, about: &str, add: &mut dyn FnMut(&mut Ui, f32)
     ui.add_space(4.0);
 }
 
-fn reply_settings(ui: &mut Ui, c: &mut Config) {
+/// A box for a text of several lines.
+fn long_text(ui: &mut Ui, value: &mut String, hint: &str, color: Color32) {
     let t = t();
-    heading(ui, "instructions");
-    text(ui, "for every chat. short ones make replies start sooner. code mode has its own", t.small, t.muted);
     panel(t.bg, t.line, Margin::symmetric(8, 6)).show(ui, |ui| {
-        egui::TextEdit::multiline(&mut c.system_prompt)
+        egui::TextEdit::multiline(value)
+            .hint_text(RichText::new(hint).color(t.muted))
+            .text_color(color)
             .desired_rows(3)
             .desired_width(f32::INFINITY)
             .frame(Frame::NONE)
             .margin(Margin::ZERO)
             .show(ui);
     });
+}
+
+fn reply_settings(ui: &mut Ui, c: &mut Config) {
+    let t = t();
+    heading(ui, "instructions");
+    text(ui, "for every chat. short ones make replies start sooner. code mode has its own", t.small, t.muted);
+    long_text(ui, &mut c.system_prompt, "", t.ink);
+    divider(ui);
+    heading(ui, "memory");
+    let size = c.remembered().chars().count().div_ceil(4) as u64;
+    let size = if size == 0 { String::new() } else { format!(". takes about {} tokens of the context", count(size)) };
+    field(ui, "remember", &format!("the model gets these notes in every chat and session. only you write them{size}"), &mut |ui, _| {
+        let options = [(true, "on".to_owned()), (false, "off".to_owned())];
+        c.memory = choices(ui, c.memory, &options).unwrap_or(c.memory);
+    });
+    let hint = "one note in each line, or type /remember and a note in any chat";
+    long_text(ui, &mut c.memories, hint, if c.memory { t.ink } else { t.muted });
     divider(ui);
     heading(ui, "web");
     let about = "the model may search the web and read pages, in chats and in code mode. searches and the addresses of \

@@ -267,6 +267,8 @@ pub struct App {
     deleted: HashMap<u64, String>,
     skills: Skills,
     problem: Option<String>,
+    /// Something that went well, shown for a moment.
+    said: Option<(&'static str, Instant)>,
     view: view::ViewState,
 }
 
@@ -320,6 +322,7 @@ impl App {
             deleted: HashMap::new(),
             skills: Skills::default(),
             problem,
+            said: None,
             view,
         }
     }
@@ -854,6 +857,9 @@ impl App {
         if self.own_command().is_some() {
             return self.run_command();
         }
+        if self.remember() {
+            return;
+        }
         if self.can_steer() {
             return self.steer();
         }
@@ -910,6 +916,19 @@ impl App {
         }
         self.touch(&id);
         self.ask(id, if planning { Part::Planning } else { Part::None });
+    }
+
+    /// Keeps the text after "/remember" for every chat. Returns false when the draft is something else.
+    fn remember(&mut self) -> bool {
+        let draft = self.drafts.get(&self.current).map_or("", |d| d.trim());
+        let Some(note) = draft.strip_prefix("/remember").filter(|n| n.starts_with(char::is_whitespace)) else { return false };
+        let mut config = self.config.clone();
+        config.remember(&note.split_whitespace().collect::<Vec<_>>().join(" "));
+        self.said = Some((if config.memory { "remembered" } else { "kept, but the memory is off in the settings" }, Instant::now()));
+        self.set_config(config);
+        self.drafts.remove(&self.current);
+        self.view.focus_input = true;
+        true
     }
 
     /// Whether the agent of the open session works and can get another message.
@@ -1216,6 +1235,7 @@ impl App {
             temperature: c.temperature,
             sampling: c.sampling.clone(),
             web: c.web,
+            memory: c.remembered(),
             helper: false,
             changes: false,
             undo: None,
@@ -1795,7 +1815,7 @@ impl App {
         } else if let Some(i) = self.chats.iter().position(|c| c.id == id) {
             let c = &mut self.chats[i];
             let kept: u64 = c.messages[from..].iter().map(Message::estimate).sum();
-            let context = (self.config.system_prompt.len() + summary.len()) as u64 / 4 + kept;
+            let context = (self.config.system_prompt.len() + self.config.remembered().len() + summary.len()) as u64 / 4 + kept;
             let seen = c.messages.len();
             c.compact = Some(Compact { summary, from, seen, context });
             self.disk.save(c);
@@ -2175,7 +2195,7 @@ fn named(chat: &Chat, q: &Question) -> bool {
 
 /// What a request for this chat needs besides its messages.
 fn options(config: &Config, server: &Snapshot, paths: &Paths, chat: &Chat) -> Options {
-    let mut system = config.system_prompt.trim().to_owned();
+    let mut system = config.system_prompt.trim().to_owned() + &config.remembered();
     if config.web {
         system += &format!("\n\n{}", web::instructions());
     }

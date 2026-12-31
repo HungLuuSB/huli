@@ -75,6 +75,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
   still takes, how much of its thinking limit is used, the speed, and the time
 - A dot in the list marks a chat whose reply was ready while you were in another one
 - The search looks through every message, and opens the chat at that place
+- A memory for what you want the model to know in every chat, which only you write and can switch off
 - What you typed and did not send is still there after you close Huli
 - Markdown, tables, and code blocks with highlighting and a copy button
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
@@ -238,6 +239,10 @@ stop it first, your text goes back into the message box.
 Python packages stay in the project: the commands of the model use its `.venv` or `venv`. If there is none, the model
 is told to make a `.venv` when you ask for one or when it needs packages.
 
+"undo" below a reply puts the files back as they were before that question, one question after the other, and "redo" brings the changes
+back. If a file has changed since, Huli names it and asks first. The model is told with your next message. Undo only knows the files that the model
+edited or wrote: what its commands did stays. The last 30 questions of a session can be undone.
+
 Stop ends the model's work, its helper, and every command it started.
 
 Huli warns when the folder has no git repository, or changes that are not committed. The output
@@ -299,6 +304,8 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/add` | add files or pictures |
 | `/retry` | ask for the last reply again |
 | `/copy` | copy the last reply |
+| `/undo`, `/redo` | in Code mode: take back what the model changed in the files, or bring it back |
+| `/remember I use fish` | add a note that the model gets in every chat and session. The "replies" page of the settings shows all notes and can switch them off |
 | `/unload` | free the video memory |
 | `/tools`, `/skills` | see what the model can do, what it has to ask for, and your skills |
 | `/settings` | open the settings |
@@ -322,6 +329,7 @@ The "tools" page of the settings lists your skills with their instructions, and 
 | `~/.config/huli/theme.toml` | your colors and sizes, optional |
 | `~/.local/share/huli/chats/` | saved chats and sessions, one JSON file each |
 | `~/.local/share/huli/agent/` | settings for `pi`, and its record of each session |
+| `~/.local/share/huli/undo/` | the files that the model changed as they were, for undo, deleted with their session |
 | `~/.local/share/huli/files/` | copies of files added to messages, deleted with their chat |
 | `~/.local/share/huli/server.log` | output of the server Huli started |
 

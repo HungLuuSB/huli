@@ -2236,6 +2236,60 @@ fn commands_are_listed_and_run() {
 }
 
 #[test]
+fn notes_of_the_user_go_into_every_chat() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("memory", port, "none");
+    w.see("ready");
+    let system = |seen: &Seen| seen.chats.lock().unwrap().last().unwrap()["messages"][0]["content"].as_str().unwrap().to_owned();
+    w.say("hello");
+    w.see("echo: hello");
+    assert!(!system(&seen).contains("remember"));
+    // Nothing is sent, and the box is free again.
+    w.say("/remember I live   in Hanoi");
+    w.see("remembered");
+    assert_eq!((draft(&w).as_str(), seen.chats.lock().unwrap().len()), ("", 1));
+    w.say("/remember metric units");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.say("a new chat");
+    w.see("echo: a new chat");
+    assert!(system(&seen).ends_with("The user asked you to remember this in every conversation:\n- I live in Hanoi\n- metric units"), "{}", system(&seen));
+
+    // It can be switched off, and keeps the notes.
+    w.click("settings");
+    w.click("replies settings");
+    w.see("tokens of the context");
+    w.h.get_all_by_label("off").next().unwrap().click();
+    w.h.run_steps(3);
+    w.click("save");
+    w.click("close");
+    w.say("and now");
+    w.see("echo: and now");
+    assert!(!system(&seen).contains("Hanoi"));
+    w.say("/remember a dog");
+    w.see("kept, but the memory is off in the settings");
+    let config = w.dir.join("config/config.toml");
+    w.until("the notes on the disk", |_| std::fs::read_to_string(&config).unwrap().contains("a dog"));
+    let saved = std::fs::read_to_string(&config).unwrap();
+    assert!(saved.contains("Hanoi") && saved.contains("memory = false"), "{saved}");
+}
+
+#[test]
+fn notes_of_the_user_go_to_the_agent() {
+    let (port, _) = fake_server();
+    let w = Window::project("memory-code", port, None);
+    let dir = w.dir.clone();
+    drop(w);
+    let agent_command = dir.join("pi").to_str().unwrap().to_owned();
+    let mut w = Window::with_config(dir, Config { port, agent_command, notify: false, memories: "- tabs, not spaces".into(), ..Default::default() });
+    w.see("start a session");
+    w.say("where is the den?");
+    w.see("it is in the den");
+    let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
+    assert!(log.contains("The user asked you to remember this") && log.contains("- tabs, not spaces"), "{log}");
+}
+
+#[test]
 fn skills_are_commands_that_add_their_instructions() {
     let (port, seen) = fake_server();
     let mut w = Window::open("skills", port, "none");

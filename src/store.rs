@@ -299,6 +299,9 @@ pub struct Config {
     /// The user's own SearXNG server to search with, instead of exa.ai.
     pub search_address: String,
     pub system_prompt: String,
+    /// Whether the model gets `memories`, the notes of the user for every chat and session.
+    pub memory: bool,
+    pub memories: String,
     pub temperature: f32,
     pub thinking: Thinking,
     /// Thinking tokens at most. 0 leaves the server's own limit.
@@ -470,6 +473,23 @@ pub const SERVER: &str = "rustingstrata";
 /// The script that older versions of Huli started when nothing else was set.
 const OLD_SERVER: &str = "~/.local/bin/qwenrs";
 
+impl Config {
+    /// What the model is told of the user's notes, after its instructions.
+    pub fn remembered(&self) -> String {
+        match self.memories.trim() {
+            notes if self.memory && !notes.is_empty() => format!("\n\nThe user asked you to remember this in every conversation:\n{notes}"),
+            _ => String::new(),
+        }
+    }
+
+    /// Adds a note.
+    pub fn remember(&mut self, note: &str) {
+        let notes = self.memories.trim_end();
+        let gap = if notes.is_empty() { "" } else { "\n" };
+        self.memories = format!("{notes}{gap}- {note}");
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -484,6 +504,8 @@ impl Default for Config {
             web: false,
             search_address: String::new(),
             system_prompt: "You are Huli, a helpful assistant. Answer clearly and to the point.".into(),
+            memory: true,
+            memories: String::new(),
             temperature: 0.7,
             thinking: Thinking::Off,
             thinking_budget: 0,

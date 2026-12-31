@@ -103,6 +103,8 @@ pub struct Job {
     pub sampling: Sampling,
     /// Offer the tools for the web, which ask Huli to do the work.
     pub web: bool,
+    /// What the user wants the model to know, to follow the instructions.
+    pub memory: String,
     /// This is a helper, which can only read and leaves no record.
     pub helper: bool,
     /// Add the changes that are not committed to the task.
@@ -439,6 +441,7 @@ fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
         tools += &format!(",{},{}", web::SEARCH, web::READ);
         prompt += &format!("\n\n{}", web::instructions());
     }
+    prompt += &job.memory;
     c.args(["--mode", "rpc", "--offline", "--provider", "huli", "--tools", &tools])
         .args(["--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-approve"])
         .args(["--model", &job.model, "--thinking", &job.thinking.name()])

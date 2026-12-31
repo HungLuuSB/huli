@@ -23,6 +23,7 @@ enum Action {
     Add,
     Retry,
     Undo(bool),
+    Remember,
     Copy,
     Unload,
     Settings,
@@ -33,7 +34,7 @@ enum Action {
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 18] = [
+const ALL: [(&str, &str, Action); 19] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/thinking", "choose how long the model thinks", Action::Think),
@@ -47,6 +48,7 @@ const ALL: [(&str, &str, Action); 18] = [
     ("/retry", "ask for the last reply again", Action::Retry),
     ("/undo", "in code mode: take back what the model changed in the files", Action::Undo(false)),
     ("/redo", "bring back what you undid", Action::Undo(true)),
+    ("/remember", "add a note about you that the model gets in every chat", Action::Remember),
     ("/copy", "copy the last reply", Action::Copy),
     ("/unload", "free the video memory", Action::Unload),
     ("/tools", "see what the model can do, and what it has to ask for", Action::Tools),
@@ -270,6 +272,7 @@ impl App {
         match &command.action {
             Action::Think => Some("/thinking ".to_owned()),
             Action::Plan => Some("/plan ".to_owned()),
+            Action::Remember => Some("/remember ".to_owned()),
             Action::Themes => Some("/theme ".to_owned()),
             Action::Layouts => Some("/layout ".to_owned()),
             Action::AutoCompacts => Some("/autocompact ".to_owned()),
@@ -322,7 +325,7 @@ impl App {
                 self.view.settings = Some(self.config.clone());
                 self.view.page = super::view::Page::Tools;
             }
-            Action::Think | Action::Plan | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) | Action::File(_) => {}
+            Action::Think | Action::Plan | Action::Remember | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) | Action::File(_) => {}
         }
     }
 
