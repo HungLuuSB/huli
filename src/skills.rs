@@ -21,6 +21,11 @@ impl Skill {
         self.body.chars().count() as u64 / 4
     }
 
+    /// The instructions.
+    pub fn text(&self) -> &str {
+        self.body.trim()
+    }
+
     /// The message to send for a question that uses this skill.
     pub fn prompt(&self, question: &str) -> String {
         let folder = self.path.parent().unwrap_or(Path::new("/")).display();
@@ -40,21 +45,42 @@ impl Skill {
     }
 }
 
+/// What is in the folder for the skills.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Skills {
+    pub all: Vec<Skill>,
+    /// The folders that can't be used, and why.
+    pub broken: Vec<(String, &'static str)>,
+}
+
 /// All skills in this folder. The first one with a name wins.
-pub fn load(folder: &Path) -> Vec<Skill> {
-    let mut skills: Vec<Skill> = Vec::new();
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path().join("SKILL.md");
-        if fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() <= LARGEST)
-            && let Ok(text) = fs::read_to_string(&path)
-            && let Some(skill) = parse(path, &text)
-            && skills.iter().all(|s| s.name != skill.name)
-        {
-            skills.push(skill);
+pub fn load(folder: &Path) -> Skills {
+    let mut skills = Skills::default();
+    let mut folders: Vec<PathBuf> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
+    folders.sort();
+    for folder in folders {
+        let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        if name.starts_with('.') || !folder.is_dir() {
+            continue;
+        }
+        match read(folder.join("SKILL.md")) {
+            Ok(s) if skills.all.iter().any(|other| other.name == s.name) => skills.broken.push((name, "another skill has the same name")),
+            Ok(s) => skills.all.push(s),
+            Err(why) => skills.broken.push((name, why)),
         }
     }
-    skills.sort_by(|a, b| a.name.cmp(&b.name));
+    skills.all.sort_by(|a, b| a.name.cmp(&b.name));
     skills
+}
+
+fn read(path: PathBuf) -> Result<Skill, &'static str> {
+    match fs::metadata(&path) {
+        Ok(m) if m.is_file() && m.len() > LARGEST => return Err("its SKILL.md is larger than 128 KB"),
+        Ok(m) if m.is_file() => {}
+        _ => return Err("there is no SKILL.md in it"),
+    }
+    let text = fs::read_to_string(&path).map_err(|_| "its SKILL.md can't be read")?;
+    parse(path, &text).ok_or("its SKILL.md has to start with a name, in small letters, and a description")
 }
 
 fn parse(path: PathBuf, text: &str) -> Option<Skill> {

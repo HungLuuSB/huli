@@ -25,13 +25,14 @@ enum Action {
     Copy,
     Unload,
     Settings,
+    Tools,
     /// Puts the skill's name into the message box, to be followed by a question.
     Skill(String),
     /// Completes the name of a file of the project.
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 14] = [
+const ALL: [(&str, &str, Action); 16] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/thinking", "choose how long the model thinks", Action::Think),
@@ -45,6 +46,8 @@ const ALL: [(&str, &str, Action); 14] = [
     ("/retry", "ask for the last reply again", Action::Retry),
     ("/copy", "copy the last reply", Action::Copy),
     ("/unload", "free the video memory", Action::Unload),
+    ("/tools", "see what the model can do, and what it has to ask for", Action::Tools),
+    ("/skills", "see your skills and their instructions", Action::Tools),
     ("/settings", "open the settings", Action::Settings),
 ];
 
@@ -183,10 +186,10 @@ impl App {
             ready: self.ready(action),
             action: action.clone(),
         });
-        let skills = self.skills.iter().map(|s| Command {
+        let skills = self.skills.all.iter().map(|s| Command {
             name: format!("/{}", s.name),
             about: s.about.clone(),
-            note: format!("skill, {:.1}k tokens", s.tokens() as f32 / 1000.0),
+            note: format!("skill, {} tokens", super::view::count(s.tokens())),
             ready: true,
             action: Action::Skill(s.name.clone()),
         });
@@ -235,7 +238,7 @@ impl App {
         let rest = text.strip_prefix('/')?;
         let rest = rest.strip_prefix("skill:").unwrap_or(rest);
         let (name, question) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        Some(self.skills.iter().find(|s| s.name == name)?.prompt(question.trim()))
+        Some(self.skills.all.iter().find(|s| s.name == name)?.prompt(question.trim()))
     }
 
     fn last_reply(&self) -> Option<&str> {
@@ -303,6 +306,10 @@ impl App {
             }
             Action::Unload => self.unload(),
             Action::Settings => self.view.settings = Some(self.config.clone()),
+            Action::Tools => {
+                self.view.settings = Some(self.config.clone());
+                self.view.page = super::view::Page::Tools;
+            }
             Action::Think | Action::Plan | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) | Action::File(_) => {}
         }
     }

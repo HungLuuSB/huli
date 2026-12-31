@@ -1,8 +1,9 @@
 //! Decides which of the agent's wishes need an answer from the user.
 
-use crate::agent::{Answer, Question};
+use crate::agent::{Answer, HELPER, Question};
 use crate::store::{Access, Config};
 use crate::web;
+use serde_json::json;
 
 /// What to answer by itself. `None` asks the user.
 ///
@@ -39,6 +40,24 @@ pub fn online(q: &Question, access: Access) -> Option<Answer> {
     }
 }
 
+/// Whether a tool of Code mode works by itself, in a few words for the user.
+pub fn standing(tool: &str, config: &Config, sandbox: bool) -> &'static str {
+    let known = Question { tool: tool.into(), input: json!({"command": "any"}), known: true, ..Default::default() };
+    let new = Question { known: false, ..known.clone() };
+    let free = |q: &Question| answer(q, config, sandbox, false);
+    match tool {
+        web::SEARCH | web::READ if !config.web => "off",
+        // These can only read. Outside of the project they ask, except with full access.
+        "read" | "ls" | "find" | "grep" | HELPER => "allowed",
+        _ => match (free(&known), free(&new)) {
+            (Some(Answer::Sandbox), _) => "in the sandbox",
+            (Some(Answer::Allow), Some(Answer::Allow)) => "allowed",
+            (Some(Answer::Allow), _) => "asks for new pages",
+            _ => "asks first",
+        },
+    }
+}
+
 /// The rules of a setting, each as its words.
 fn list(rules: &str) -> impl Iterator<Item = Vec<&str>> {
     rules.split(',').map(|r| r.split_whitespace().collect::<Vec<_>>()).filter(|r| !r.is_empty())
@@ -66,7 +85,6 @@ fn is_plain(command: &str, rule: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn config(access: Access) -> Config {
         Config { access, ask_first: "rm, git push".into(), run_freely: "cargo test, ls".into(), ..Default::default() }
@@ -74,6 +92,17 @@ mod tests {
 
     fn bash(command: &str) -> Question {
         Question { tool: "bash".into(), input: json!({"command": command}), ..Default::default() }
+    }
+
+    #[test]
+    fn tells_what_a_tool_may_do() {
+        let all = |c: &Config, sandbox| ["read", "edit", "bash", web::SEARCH, web::READ].map(|t| standing(t, c, sandbox));
+        assert_eq!(all(&config(Access::Ask), true), ["allowed", "asks first", "asks first", "off", "off"]);
+        let on = |access| Config { web: true, ..config(access) };
+        assert_eq!(all(&on(Access::Ask), true), ["allowed", "asks first", "asks first", "asks first", "asks first"]);
+        assert_eq!(all(&on(Access::Auto), true), ["allowed", "allowed", "in the sandbox", "allowed", "asks for new pages"]);
+        assert_eq!(standing("bash", &on(Access::Auto), false), "asks first");
+        assert_eq!(all(&on(Access::Full), true), ["allowed"; 5]);
     }
 
     #[test]

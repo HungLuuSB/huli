@@ -26,6 +26,19 @@ use std::time::{Duration, Instant};
 const GUARD: &str = include_str!("../assets/guard.ts");
 /// Reading in the project is free. The guard asks about everything else.
 const TOOLS: &str = "read,grep,find,ls,edit,write,bash";
+/// All tools the model can have, with a few words for the user.
+pub const ABOUT: [(&str, &str); 10] = [
+    ("read", "reads a file"),
+    ("ls", "lists a folder"),
+    ("find", "finds files by their name"),
+    ("grep", "searches the text of files"),
+    ("edit", "changes a part of a file"),
+    ("write", "writes a whole file"),
+    ("bash", "runs a command"),
+    (HELPER, "gives a side task to another agent, which can only read"),
+    (web::SEARCH, "searches the web"),
+    (web::READ, "reads a page of the web"),
+];
 /// Instead of the agent's own instructions, which are long and point to its manual.
 const PROMPT: &str = "You are Huli, a coding assistant in the user's project folder. Search with grep or find \
     first, then read only the parts you need. Do not guess what a file contains. A read file shows \
@@ -719,6 +732,15 @@ mod tests {
 
     fn read(line: &str) -> Option<Update> {
         update(serde_json::from_str(line).unwrap())
+    }
+
+    #[test]
+    fn every_tool_is_explained() {
+        let mut given: Vec<&str> = TOOLS.split(',').chain([HELPER, web::SEARCH, web::READ]).collect();
+        let mut told: Vec<&str> = ABOUT.iter().map(|(name, _)| *name).collect();
+        given.sort_unstable();
+        told.sort_unstable();
+        assert_eq!(given, told);
     }
 
     #[test]

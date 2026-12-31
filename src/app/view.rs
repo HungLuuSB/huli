@@ -2,13 +2,14 @@
 
 use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
 use super::{App, Choice, Mode, Progress};
-use crate::agent::{HELPER, installed};
+use crate::agent::{self, HELPER, installed};
 use crate::complete::Found;
 use crate::diff;
 use crate::files::{File, Kind as FileKind, Source};
 use crate::git::Git;
 use crate::markdown::{self, Block};
 use crate::process;
+use crate::rules;
 use crate::server::State;
 use crate::shell::RUN;
 use crate::store::{
@@ -35,16 +36,23 @@ const FAR: f32 = 160.0;
 
 /// The pages of the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Page {
+pub enum Page {
     Look,
     Replies,
     Code,
+    Tools,
     Server,
     About,
 }
 
-const PAGES: [(Page, &str); 5] =
-    [(Page::Look, "look"), (Page::Replies, "replies"), (Page::Code, "code"), (Page::Server, "server"), (Page::About, "about")];
+const PAGES: [(Page, &str); 6] = [
+    (Page::Look, "look"),
+    (Page::Replies, "replies"),
+    (Page::Code, "code"),
+    (Page::Tools, "tools"),
+    (Page::Server, "server"),
+    (Page::About, "about"),
+];
 
 /// The options for the last word of a command in the message box.
 pub struct Completion {
@@ -130,7 +138,9 @@ pub struct ViewState {
     /// Whether the colors of the theme are being changed in the settings.
     customize: bool,
     /// The open page of the settings.
-    page: Page,
+    pub page: Page,
+    /// The skills were read again for the page that shows them.
+    skills_read: bool,
     /// The color code being typed: its key and text.
     code: Option<(&'static str, String)>,
     /// A color was changed and is not saved yet.
@@ -177,6 +187,7 @@ impl Default for ViewState {
             wanted: Vec::new(),
             customize: false,
             page: Page::Look,
+            skills_read: false,
             code: None,
             recolored: false,
             room: false,
@@ -213,6 +224,7 @@ impl ViewState {
         self.summary_open = false;
         self.thumbs.clear();
         self.settings = None;
+        self.skills_read = false;
         self.page_of = None;
         self.confirm = None;
         self.focus_input = true;
@@ -1955,6 +1967,68 @@ impl App {
         }
     }
 
+    /// What the model can do, and the skills it can use.
+    fn tools_and_skills(&mut self, ui: &mut Ui) {
+        let t = t();
+        heading(ui, "tools");
+        let access = self.config.access;
+        let mut about = format!("what the model can do in code mode, with access {}. a chat only has the two for the web", access.name());
+        if access != Access::Full {
+            about += ". the tools for files also ask when a file is outside of the project";
+        }
+        text(ui, about, t.small, t.muted);
+        ui.add_space(6.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (name, about) in agent::ABOUT {
+            let standing = rules::standing(name, &self.config, self.view.sandbox);
+            let color = match (standing, name) {
+                ("off", _) => t.muted,
+                ("allowed", "bash" | "edit" | "write") if access == Access::Full => t.warning,
+                _ => t.ink,
+            };
+            tool_row(ui, name, about, standing, color);
+        }
+        ui.spacing_mut().item_spacing.y = 6.0;
+        divider(ui);
+        heading(ui, "skills");
+        let about = "instructions for one kind of task. type / and the name, then your question. in code mode the model can \
+                     also choose one by itself";
+        text(ui, about, t.small, t.muted);
+        ui.add_space(6.0);
+        let width = ui.available_width();
+        let names = self.skills.all.iter().map(|s| s.name.chars().count()).max().unwrap_or(0);
+        let names = (names as f32 * t.text * 0.6 + 2.0).min(width * 0.35);
+        for s in &self.skills.all {
+            let key = format!("skill {}", s.name);
+            let open = self.view.tools_open.contains(&key);
+            let note = format!("{} tokens", count(s.tokens()));
+            if line(ui, [&s.name, &s.about, &note], names, width, open, true).clicked() {
+                if open { self.view.tools_open.remove(&key) } else { self.view.tools_open.insert(key.clone()) };
+            }
+            if open {
+                text(ui, s.about.as_str(), t.small, t.muted);
+                panel(t.surface, t.line, Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ScrollArea::vertical().id_salt(&key).max_height(320.0).min_scrolled_height(320.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        text(ui, s.text(), t.small, t.ink);
+                    });
+                });
+                ui.add_space(6.0);
+            }
+        }
+        for (name, why) in &self.skills.broken {
+            text(ui, format!("{name} can't be used: {why}"), t.small, t.warning);
+        }
+        if self.skills == Default::default() {
+            text(ui, "none yet. a skill is a folder with a SKILL.md in it, and belongs here:", t.small, t.muted);
+            text(ui, self.paths.skills().display().to_string(), t.small, t.ink);
+        }
+        ui.add_space(4.0);
+        if button("open folder").icon(Icon::Folder).kind(Kind::Small).show(ui).clicked() {
+            self.open_skills();
+        }
+    }
+
     fn settings_pages(&mut self, ui: &mut Ui) {
         let t = t();
         centered(ui, t.empty, |ui| {
@@ -2017,6 +2091,10 @@ impl App {
             // The next look asks again.
             self.arguments = None;
         }
+        if page == Page::Tools && !self.view.skills_read {
+            self.disk.load_skills();
+        }
+        self.view.skills_read = page == Page::Tools && keep;
         ScrollArea::vertical().id_salt(("settings", page)).auto_shrink(false).show(ui, |ui| {
             centered(ui, t.empty, |ui| {
                 ui.add_space(12.0);
@@ -2037,6 +2115,7 @@ impl App {
                     }
                     Page::Replies => reply_settings(ui, &mut c),
                     Page::Code => access_settings(ui, &mut c, self.view.sandbox),
+                    Page::Tools => self.tools_and_skills(ui),
                     Page::Server => {
                         heading(ui, "model");
                         self.model_settings(ui);
@@ -2074,6 +2153,23 @@ impl App {
             self.view.focus_input = true;
         }
     }
+}
+
+/// What a tool does, and whether it asks.
+fn tool_row(ui: &mut Ui, name: &str, about: &str, standing: &str, color: Color32) {
+    let t = t();
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, format!("{name}: {about}, {standing}")));
+    let standing = elided(ui, standing, regular(t.small), color, 150.0);
+    // As far from the edges as the skills below.
+    let r = r.shrink2(vec2(10.0, 0.0));
+    let room = r.width() - 118.0 - standing.size().x - 12.0;
+    let put = |x: f32, galley: std::sync::Arc<egui::Galley>, color| {
+        ui.painter().galley(pos2(x, r.center().y - galley.size().y / 2.0).round(), galley, color);
+    };
+    put(r.left(), elided(ui, name, regular(t.text), t.ink, 112.0), t.ink);
+    put(r.left() + 118.0, elided(ui, about, regular(t.small), t.muted, room), t.muted);
+    put(r.right() - standing.size().x, standing, color);
 }
 
 /// The options that the running server was started with.

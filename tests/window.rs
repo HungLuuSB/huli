@@ -2073,6 +2073,19 @@ fn skills_are_commands_that_add_their_instructions() {
     let folder = w.dir.join("config/skills/tidy");
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("SKILL.md"), "---\nname: tidy\ndescription: Clean up a folder\n---\nSort by date.").unwrap();
+    // One that can't be used.
+    std::fs::create_dir_all(w.dir.join("config/skills/empty")).unwrap();
+    w.write("/tools");
+    w.h.key_press(Key::Enter);
+    w.see("bash: runs a command, asks first");
+    w.see("read: reads a file, allowed");
+    w.see("web_search: searches the web, off");
+    w.see("empty can't be used: there is no SKILL.md in it");
+    assert!(!w.shows("Sort by date."));
+    w.click("tidy");
+    w.see("Sort by date.");
+    w.click("tidy");
+    w.click("close");
     w.write("/");
     w.write("ti");
     w.see("/tidy");

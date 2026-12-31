@@ -84,6 +84,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Reads, searches and edits files, and runs commands, with every change shown as a red and green diff
 - The files of the project at the side: read one or look at a picture with a click, mention it to the model, and see what has changed since
   the last commit in red and green
+- One page shows every tool and skill of the model, and which of them work without asking
 - Three levels of access: ask before everything, work alone in a sandbox, or full access
 - `/plan` for larger work: check the steps first, then let the model do them one by one
 - Helpers that search the project or review your changes without filling the conversation
@@ -296,6 +297,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/retry` | ask for the last reply again |
 | `/copy` | copy the last reply |
 | `/unload` | free the video memory |
+| `/tools`, `/skills` | see what the model can do, what it has to ask for, and your skills |
 | `/settings` | open the settings |
 | `!cargo test` | in Code mode: run a command in the project, and give the result to the model with your next message |
 | `!!cargo test` | the same, but keep the result from the model |
@@ -307,6 +309,7 @@ A skill is a folder with a `SKILL.md`, in the
 [Agent Skills](https://agentskills.io) format. Put yours into
 `~/.config/huli/skills`. A chat has no tools, so the model explains the steps of
 a skill instead of doing them. In Code mode it can also choose a skill by itself.
+The "tools" page of the settings lists your skills with their instructions, and says why one can't be used.
 
 ### Files and colors
 

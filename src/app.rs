@@ -12,7 +12,7 @@ use crate::process;
 use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::shell::{self, Shell};
-use crate::skills::Skill;
+use crate::skills::Skills;
 use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, Paths, Role, Sampling, Thinking, Tool, Unsent, expand, last_mode, list, title};
 use crate::theme;
 use crate::tree;
@@ -60,7 +60,7 @@ pub enum Event {
     ChatsLoaded(Vec<Chat>),
     /// What was in the message boxes when Huli closed.
     Unsent(Vec<Unsent>),
-    Skills(Vec<Skill>),
+    Skills(Skills),
     Problem(String),
     /// What a command of the user puts out: its chat, its number there, and the output.
     Shell(String, String, shell::Output),
@@ -258,7 +258,7 @@ pub struct App {
     failed: HashMap<String, HashSet<String>>,
     /// Sessions that were deleted while their agent worked, by its number.
     deleted: HashMap<u64, String>,
-    skills: Vec<Skill>,
+    skills: Skills,
     problem: Option<String>,
     view: view::ViewState,
 }
@@ -310,7 +310,7 @@ impl App {
             allowed: HashMap::new(),
             failed: HashMap::new(),
             deleted: HashMap::new(),
-            skills: Vec::new(),
+            skills: Skills::default(),
             problem,
             view,
         }
@@ -1956,6 +1956,17 @@ impl App {
     fn unload(&mut self) {
         self.unloading = true;
         server::unload(self.config.port, self.events.clone());
+    }
+
+    /// Shows the folder for the skills in the file manager, and makes it first if there is none.
+    fn open_skills(&self) {
+        let (folder, events) = (self.paths.skills(), self.events.clone());
+        std::thread::spawn(move || {
+            let opened = std::fs::create_dir_all(&folder).and_then(|()| Command::new("xdg-open").arg(&folder).status());
+            if !opened.is_ok_and(|s| s.success()) {
+                events.send(Event::Problem(format!("cannot open the folder {}", folder.display())));
+            }
+        });
     }
 
     /// What the running server was started with. Empty until that is known.
