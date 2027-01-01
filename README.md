@@ -53,6 +53,10 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 ![Code mode: the model found a bug and asks before it changes the file](screenshots/code.png)
 
+**Tasks**: the model works through your list alone, each task in its own copy of the project. You keep the results you like:
+
+![The page with the tasks: one that is being done, three to review, and two that wait](screenshots/tasks.png)
+
 | Files | Terminal |
 |---|---|
 | ![The changes of a file since the last commit, in red and green](screenshots/files.png) | ![The output of two commands, run with an exclamation mark](screenshots/terminal.png) |

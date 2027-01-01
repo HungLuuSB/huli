@@ -107,11 +107,11 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | Part | Keys |
 |---|---|
 | `text` | `text`, and `style`: `heading` for the top of a page, `title` for a section, `dim` or `error`. With an `id`, it can be clicked |
-| `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked. A `size` up to 1 is a share of the room that is left ², with `title` and `note` below it. Nothing scrolls around such a picture, and with `"round": true` it is a circle, from Huli 0.5.1 on |
+| `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked. A `size` up to 1 is a share of the room that is left ², with `title` and `note` below it. Nothing scrolls around such a picture, and with `"round": true` it is a circle, from Huli 0.6.0 on |
 | `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one. With `"dot": true` ², a dot shows that, and not a border. With `"main": true` ², it is a full circle |
 | `row` | `items`: parts next to each other, and `align`: `start`, `center` or `end` |
 | `columns` | `columns`: lists of parts next to each other, and `widths`: the share of each, such as `[3, 1]`. 0 is as wide as the picture at the top of it. In a narrow place, columns without such a picture go below each other |
-| `slider` | `id`, `value`, `max`, and the texts `from` and `to` at its ends. With `start`, the Unix time at which it was at 0, it moves on by itself, a second for each, from Huli 0.5.1 on. With an `icon` ² in front of it, a click on that is told. With a `width` ², a row that is too narrow leaves it out. One without texts at the start of `bar` is the upper edge of the bar ² |
+| `slider` | `id`, `value`, `max`, and the texts `from` and `to` at its ends. With `start`, the Unix time at which it was at 0, it moves on by itself, a second for each, from Huli 0.6.0 on. With an `icon` ² in front of it, a click on that is told. With a `width` ², a row that is too narrow leaves it out. One without texts at the start of `bar` is the upper edge of the bar ² |
 | `input` | `id` and `hint`. With `"clear": true`, Enter empties it. With `"focus": true`, it has the cursor when it shows up |
 | `list` | `id` and `items`, each with `id`, `text`, `note`, and `on` for the chosen one. Also `image`, `end` for a text at the right, and `actions`: buttons under the pointer, each with `id`, `icon` and `text`. One with `"on": true` stays without the pointer. With `"near": true` ², they stand right behind the text. With `"slide": true`, a `text` that is too long slides by when the pointer is on it |
 | `grid` | `id` and `items` like in a list, as cards with a picture. `rows` is the most rows to show |
