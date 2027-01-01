@@ -500,13 +500,18 @@ fn a_second_chat_waits_for_the_first() {
     w.see("ready");
     // The first one was ready while the second one was open, also for the next start.
     assert_eq!(w.h.query_all_by_label("new reply").count(), 1);
+    w.see("something new");
     let dir = w.dir.clone();
     drop(w);
     let mut w = Window::reopen(dir, port, "none");
     w.see("new reply");
-    w.click("slow one");
+    w.click("notifications");
+    w.see("slow one: new reply · ");
+    w.h.get_by_label_contains("slow one: new reply").click();
+    w.h.run_steps(3);
     w.see("echo: slow one");
-    assert!(!w.shows("new reply"));
+    assert!(!w.shows("new reply") && !w.shows("something new"));
+    w.see("nothing new.");
     assert_eq!(seen.most_at_once.load(SeqCst), 1);
 }
 
@@ -689,7 +694,15 @@ fn layout_choices_apply_at_once_and_are_kept() {
     w.h.key_press_modifiers(Modifiers::CTRL, Key::B);
     w.h.run_steps(3);
     assert!(w.h.query_by_label("huli").is_none());
-    w.click("show sidebar");
+    // Only the icons stay, at the same side.
+    w.click("conversations");
+    assert!(x(&w) > 900.0);
+    w.click("conversations");
+    assert!(w.h.query_by_label("huli").is_none());
+    w.click("settings");
+    w.click("skills");
+    w.see("none yet. a skill is a folder");
+    w.click("conversations");
     w.see("no chats yet");
     let file = w.dir.join("config/config.toml");
     drop(w);
@@ -2708,6 +2721,16 @@ fn skills_are_commands_that_add_their_instructions() {
     w.see("Sort by date.");
     w.click("tidy");
     w.click("close");
+    // A click on a skill puts it in front of the words.
+    w.click("skills");
+    w.write("my shelf");
+    w.click("tidy: Clean up a folder");
+    assert_eq!(draft(&w), "/tidy my shelf");
+    w.click("tidy: Clean up a folder");
+    assert_eq!(draft(&w), "/tidy my shelf");
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.h.key_press(Key::Backspace);
+    w.click("conversations");
     w.write("/");
     w.write("ti");
     w.see("/tidy");

@@ -2,7 +2,7 @@
 
 use super::commands::Command;
 use super::view::line;
-use super::{App, Mode};
+use super::App;
 use crate::theme::t;
 use crate::ui::{input, panel};
 use eframe::egui::{self, Id, Key, Label, Margin, Modifiers, RichText, ScrollArea, Ui, pos2};
@@ -90,11 +90,7 @@ impl App {
     fn go(&mut self, ctx: &egui::Context, target: Target) {
         self.view.focus_input = true;
         match target {
-            Target::Chat(id) => {
-                let Some(chat) = self.chats.iter().find(|c| c.id == id) else { return };
-                self.set_mode(if chat.folder.is_some() { Mode::Code } else { Mode::Chat });
-                self.open(Some(id));
-            }
+            Target::Chat(id) => self.visit(id),
             Target::Folder(folder) => self.open_folder(folder),
             Target::File(path) => self.show_file(path),
             Target::Command(c) => {

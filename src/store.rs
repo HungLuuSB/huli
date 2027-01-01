@@ -317,6 +317,8 @@ pub struct Config {
     pub theme: String,
     pub sampling: Sampling,
     pub layout: Layout,
+    /// Only the icons of the sidebar are shown.
+    pub side_closed: bool,
     /// Changed colors, by theme.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, Changes>,
@@ -517,6 +519,7 @@ impl Default for Config {
             theme: theme::NAMES[0].into(),
             sampling: Sampling::default(),
             layout: Layout::default(),
+            side_closed: false,
             colors: BTreeMap::new(),
         }
     }

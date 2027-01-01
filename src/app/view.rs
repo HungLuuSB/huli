@@ -2,6 +2,7 @@
 
 use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
 use super::jump::Jump;
+use super::rail::Side;
 use super::{App, Choice, Mode, Progress};
 use crate::agent::{self, ASK, HELPER, installed};
 use crate::complete::Found;
@@ -126,6 +127,8 @@ impl Notes {
 
 pub struct ViewState {
     pub mode: Mode,
+    /// What the sidebar shows.
+    pub side: Side,
     search: String,
     hits: Search,
     /// The message that a search has led to, and how far down in it the words are.
@@ -212,6 +215,7 @@ impl Default for ViewState {
     fn default() -> Self {
         Self {
             mode: Mode::Chat,
+            side: Side::Chats,
             search: String::new(),
             hits: Search::default(),
             found: None,
@@ -345,7 +349,7 @@ pub fn short(path: &Path) -> String {
 }
 
 /// The heading a chat is listed under.
-fn day(updated: i64) -> &'static str {
+pub fn day(updated: i64) -> &'static str {
     let today = Local::now().date_naive();
     let date = Local.timestamp_opt(updated, 0).single().map_or(today, |d| d.date_naive());
     match (today - date).num_days() {
@@ -435,10 +439,10 @@ impl App {
         let mut below = gap;
         match layout.chats {
             Chats::Left => {
-                fixed(Panel::left("side"), t.sidebar + more, tile(to_left)).show(ui, |ui| self.sidebar(ui));
+                fixed(Panel::left("side"), self.side_width() + more, tile(to_left)).show(ui, |ui| self.side(ui));
             }
             Chats::Right => {
-                fixed(Panel::right("side"), t.sidebar + more, tile(to_right)).show(ui, |ui| self.sidebar(ui));
+                fixed(Panel::right("side"), self.side_width() + more, tile(to_right)).show(ui, |ui| self.side(ui));
             }
             Chats::Top => {
                 let outer = Margin { left: gap, right: gap, top: gap, bottom: 0 };
@@ -627,10 +631,19 @@ impl App {
 
     fn toggle_sidebar(&mut self) {
         let mut config = self.config.clone();
-        config.layout.chats = match config.layout.chats {
-            Chats::Hidden => Chats::Left,
-            _ => Chats::Hidden,
-        };
+        match config.layout.chats {
+            Chats::Hidden => (config.layout.chats, config.side_closed) = (Chats::Left, false),
+            Chats::Top => config.layout.chats = Chats::Hidden,
+            Chats::Left | Chats::Right => config.side_closed = !config.side_closed,
+        }
+        self.arrange(config);
+    }
+
+    /// Moves the panels, also for the settings that are open and not saved yet.
+    pub fn arrange(&mut self, config: Config) {
+        if let Some(c) = &mut self.view.settings {
+            (c.layout, c.side_closed) = (config.layout.clone(), config.side_closed);
+        }
         self.set_config(config);
     }
 
@@ -640,37 +653,19 @@ impl App {
             Files::Hidden => Files::Right,
             _ => Files::Hidden,
         };
-        self.set_config(config);
+        self.arrange(config);
     }
 
-    fn sidebar(&mut self, ui: &mut Ui) {
+    pub fn sidebar(&mut self, ui: &mut Ui) {
         let t = t();
-        let edge = ui.max_rect();
-        if self.config.layout.panels == Panels::Lines {
-            let x = if self.config.layout.chats == Chats::Right { edge.left() + 0.5 } else { edge.right() - 0.5 };
-            ui.painter().vline(x, edge.y_range(), Stroke::new(1.0, t.line));
-        }
         ui.spacing_mut().item_spacing.y = 0.0;
         let width = t.sidebar - 20.0;
-        Panel::bottom("side_foot")
-            .exact_size(42.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().inner_margin(Margin { left: 10, right: 0, top: 4, bottom: 0 }))
-            .show(ui, |ui| {
-                if button("settings").icon(Icon::Sliders).kind(Kind::Row).width(width).show(ui).clicked() {
-                    self.toggle_settings();
-                }
-            });
         Frame::new().inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
             ui.set_width(width);
             ui.add_space(10.0);
             ui.allocate_ui_with_layout(vec2(width, 24.0), Layout::left_to_right(Align::Center), |ui| {
                 ui.set_min_height(24.0);
                 ui.add_space(9.0);
-                ui.spacing_mut().item_spacing.x = 8.0;
-                let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                fox(ui.painter(), r);
                 ui.add(Label::new(RichText::new("huli").font(bold(t.text)).color(t.ink)).selectable(false));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.mode_switch(ui));
             });
@@ -689,7 +684,7 @@ impl App {
         if self.view.mode == Mode::Code { "new session" } else { "new chat" }
     }
 
-    fn toggle_settings(&mut self) {
+    pub fn toggle_settings(&mut self) {
         self.view.settings = match self.view.settings {
             Some(_) => None,
             None => Some(self.config.clone()),
@@ -718,6 +713,7 @@ impl App {
                 if icon_button(Icon::Sliders, "settings").show(ui).clicked() {
                     self.toggle_settings();
                 }
+                self.news_menu(ui);
                 if icon_button(Icon::Plus, self.new_label()).show(ui).clicked() {
                     self.open(None);
                 }
@@ -1282,16 +1278,15 @@ impl App {
 
     fn top_bar(&mut self, ui: &mut Ui) {
         let hidden = self.config.layout.chats == Chats::Hidden;
+        let closed = self.config.side_closed && self.config.layout.chats != Chats::Top;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.add_space(10.0);
-            if hidden {
-                if icon_button(Icon::Side, "show sidebar").show(ui).clicked() {
-                    self.toggle_sidebar();
-                }
-                if icon_button(Icon::Plus, self.new_label()).show(ui).clicked() {
-                    self.open(None);
-                }
+            if hidden && icon_button(Icon::Side, "show sidebar").show(ui).clicked() {
+                self.toggle_sidebar();
+            }
+            if (hidden || closed) && icon_button(Icon::Plus, self.new_label()).show(ui).clicked() {
+                self.open(None);
             }
             if self.snapshot.online() {
                 self.model_menu(ui);
@@ -3228,7 +3223,14 @@ fn layout_preview(ui: &mut Ui, preset: Preset, width: f32, on: bool) -> bool {
                 }
             };
             part(side);
-            lines(side.shrink(5.0), 5, 1.0);
+            let (rail, list) = match l.chats {
+                Chats::Left => (side.left() + 4.0, side.with_min_x(side.left() + 4.0)),
+                _ => (side.right() - 4.0, side.with_max_x(side.right() - 4.0)),
+            };
+            for i in 0..3 {
+                fill(Rect::from_center_size(pos2(rail, side.top() + 6.0 + i as f32 * 6.0), vec2(2.0, 2.0)), if i == 0 { t.accent } else { dim });
+            }
+            lines(list.shrink(5.0), 5, 1.0);
             rest = other;
             if l.chats == Chats::Left { rest.min.x += gap } else { rest.max.x -= gap }
         }
@@ -3345,7 +3347,7 @@ fn welcome(ui: &mut Ui, down: f32, title: &str, about: &str) {
     });
 }
 
-fn time(m: &Message) -> String {
+pub fn time(m: &Message) -> String {
     Local.timestamp_opt(m.at, 0).single().map(|d| d.format("%H:%M").to_string()).unwrap_or_default()
 }
 

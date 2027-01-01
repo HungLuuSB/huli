@@ -3,6 +3,7 @@
 mod commands;
 mod commit;
 mod jump;
+mod rail;
 mod view;
 
 use crate::agent::{self, Agent, Answer, Question, Task};

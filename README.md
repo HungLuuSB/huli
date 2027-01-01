@@ -78,7 +78,9 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Replies appear as they are written, and you can stop, retry, copy, or edit your last question
 - A line above the message box shows what the model does: how much of your message it has read and about how long that
   still takes, how much of its thinking limit is used, the speed, and the time
-- A dot in the list marks a chat whose reply was ready while you were in another one
+- Icons at the side for your conversations, the notifications, your skills and the settings. A click on the open one
+  leaves only the icons
+- The notifications list the replies that were ready while you were in another chat, and the questions that wait for you
 - The search looks through every message, and opens the chat at that place
 - Ctrl+K finds chats, sessions, projects, files and commands by their name
 - A memory for what you want the model to know in every chat, which only you write and can switch off
@@ -308,7 +310,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | Ctrl+V | paste text or a picture |
 | Ctrl+K | find a chat, a file or a command by its name |
 | Ctrl+N | new chat or session |
-| Ctrl+B | show or hide the sidebar |
+| Ctrl+B | show the sidebar, or only its icons |
 | Ctrl+E | in Code mode: show or hide the files |
 | Ctrl+F | find words in the open file, Enter and Shift+Enter go to the next and the previous one |
 
