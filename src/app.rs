@@ -561,7 +561,7 @@ impl App {
         for u in &all {
             let known = |id: &String| id.is_empty() || self.chats.iter().any(|c| c.id == *id);
             if !u.chat.as_ref().is_none_or(known) {
-                self.disk.remove(&u.files);
+                self.remove_files(u.files.clone());
                 continue;
             }
             // Something may have been typed already.
@@ -1051,19 +1051,21 @@ impl App {
         let skill = if code { self.skill_call(&message.text) } else { self.with_skill(&message.text) };
         message.prompt = request.or(skill).unwrap_or_default();
         message.files = attached;
+        let mut not_used = Vec::new();
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
         if let Some(from) = editing.filter(|i| *i < chat.messages.len()) {
             chat.changed(from);
             let mut old: Vec<File> = chat.messages.drain(from..).flat_map(|m| m.files).collect();
             old.retain(|f| !message.files.contains(f));
-            self.disk.remove(&old);
             self.view.forget(from);
+            not_used = old;
         }
         chat.messages.push(message);
         chat.name_after_question();
         if task_given {
             chat.plan = Some(Plan::default());
         }
+        self.remove_files(not_used);
         self.touch(&id);
         self.ask(id, if planning { Part::Planning } else { Part::None });
     }
@@ -1197,9 +1199,13 @@ impl App {
         if let Some(files) = self.attached.get_mut(&self.current) {
             files.retain(|f| f != file);
         }
-        if !self.chats.iter().flat_map(|c| &c.messages).any(|m| m.files.contains(file)) {
-            self.disk.remove(std::slice::from_ref(file));
-        }
+        self.remove_files(vec![file.clone()]);
+    }
+
+    /// Deletes the copies of these files. One that a message of any chat still has stays.
+    fn remove_files(&self, mut files: Vec<File>) {
+        files.retain(|f| !self.chats.iter().flat_map(|c| &c.messages).any(|m| m.files.iter().any(|x| x.copy == f.copy)));
+        self.disk.remove(&files);
     }
 
     fn choose_model(&mut self, start: bool) {
@@ -2250,6 +2256,25 @@ impl App {
         }
     }
 
+    /// Keeps a chat at the top of the list, or not any more.
+    fn pin(&mut self, id: &str) {
+        if let Some(c) = self.chats.iter_mut().find(|c| c.id == id) {
+            c.pinned = !c.pinned;
+            self.disk.save(c);
+        }
+    }
+
+    /// Goes on from this reply in a new chat. The one that is open stays as it is.
+    fn branch(&mut self, reply: usize) {
+        let Some(new) = self.current_chat().map(|c| c.branch(reply)) else { return };
+        let id = new.id.clone();
+        self.disk.save(&new);
+        self.chats.insert(0, new);
+        self.open(Some(id));
+        self.view.follow = true;
+        self.view.focus_input = true;
+    }
+
     fn delete(&mut self, id: &str) {
         self.waiting.retain(|w| w.chat != id);
         self.allowed.remove(id);
@@ -2264,7 +2289,7 @@ impl App {
             files.extend(a.steers.drain(..).flat_map(|m| m.files));
         }
         self.disk.delete(id);
-        self.disk.remove(&files);
+        self.remove_files(files);
         self.drafts.remove(&draft);
         self.notes.remove(&draft);
         if self.current.as_deref() == Some(id) {

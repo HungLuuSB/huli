@@ -811,12 +811,16 @@ impl App {
         });
     }
 
+    fn pinned_first(&self) -> impl Iterator<Item = &Chat> {
+        self.chats.iter().filter(|c| c.pinned).chain(self.chats.iter().filter(|c| !c.pinned))
+    }
+
     /// As many of the newest chats as fit, and always the open one.
     fn tab_list(&mut self, ui: &mut Ui) {
         let t = t();
         let width = 150.0;
         let fit = ((ui.available_width() / width).floor() as usize).max(1);
-        let mut shown: Vec<(String, String)> = self.chats.iter().filter(|c| self.fits(c)).take(fit).map(|c| (c.id.clone(), c.title.clone())).collect();
+        let mut shown: Vec<(String, String)> = self.pinned_first().filter(|c| self.fits(c)).take(fit).map(|c| (c.id.clone(), c.title.clone())).collect();
         if let Some(c) = self.current_chat().filter(|c| shown.iter().all(|(id, _)| *id != c.id)) {
             shown.pop();
             shown.push((c.id.clone(), c.title.clone()));
@@ -1222,11 +1226,11 @@ impl App {
             let folder = c.folder.as_deref().map(short).unwrap_or_default();
             find.is_empty() || c.title.to_lowercase().contains(&find) || folder.to_lowercase().contains(&find) || self.view.hits.hit(&c.id).is_some()
         };
-        let shown = self.chats.iter().filter(|c| self.fits(c)).filter(found);
-        // Chats are listed by day, sessions by project.
+        let shown = self.pinned_first().filter(|c| self.fits(c)).filter(found);
+        // Chats are listed by day, sessions by project, and pinned ones above all others.
         let mut rows: Vec<(String, String, String)> = shown
             .map(|c| {
-                let heading = c.folder.as_deref().map_or_else(|| day(c.updated).to_owned(), short);
+                let heading = if c.pinned { "pinned".to_owned() } else { c.folder.as_deref().map_or_else(|| day(c.updated).to_owned(), short) };
                 (c.id.clone(), c.title.clone(), heading)
             })
             .collect();
@@ -1317,7 +1321,7 @@ impl App {
             _ => "",
         };
         let unread = state.is_empty() && !on && self.chats.iter().any(|c| c.id == id && c.unread);
-        let buttons = if confirm { 108.0 } else if hot { 52.0 } else if unread { 16.0 } else { state.chars().count() as f32 * 7.5 };
+        let buttons = if confirm { 108.0 } else if hot { 78.0 } else if unread { 16.0 } else { state.chars().count() as f32 * 7.5 };
         let color = if on || hot || unread { t.ink } else { t.muted };
         let galley = elided(ui, title, regular(t.text), color, row.width() - 16.0 - buttons);
         ui.painter().galley(pos2(row.left() + 9.0, row.center().y - galley.size().y / 2.0).round(), galley, color);
@@ -1342,6 +1346,11 @@ impl App {
             }
             if icon_button(Icon::Edit, "rename chat").show(&mut side).clicked() {
                 self.view.rename = Some((id.to_owned(), title.to_owned()));
+            }
+            let pinned = self.chats.iter().any(|c| c.id == id && c.pinned);
+            if icon_button(Icon::Pin, if pinned { "unpin chat" } else { "pin chat" }).show(&mut side).clicked() {
+                self.pin(id);
+                self.view.focus_input = true;
             }
         } else if !state.is_empty() {
             side.add(Label::new(RichText::new(state).size(t.label).color(t.muted)).selectable(false));
@@ -1761,13 +1770,14 @@ impl App {
                             if blocks.0 != m.text.len() {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
-                            let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry, undo: undo == Some(i), redo: redo == Some(i) };
-                            asked = asked.take().or(reply(ui, m, &blocks.1, (open, &mut view.tools_open, &mut notes), style));
+                            let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry, branch: folder.is_none() && !m.text.is_empty(), undo: undo == Some(i), redo: redo == Some(i) };
+                            let clicked = reply(ui, m, &blocks.1, (open, &mut view.tools_open, &mut notes), style);
+                            asked = asked.take().or(clicked.map(|a| (i, a)));
                             let turn = m.changed.as_ref().map(|c| (c.turn, c.undone));
                             if let Some((_, files)) = view.replaces.as_ref().filter(|(of, _)| turn.is_some_and(|(t, _)| t == *of)) {
                                 let redo = turn.is_some_and(|(_, undone)| undone);
                                 if let Some(yes) = ask_to_replace(ui, files, redo) {
-                                    asked = Some(if yes { Asked::Undo { redo, force: true } } else { Asked::Keep });
+                                    asked = Some((i, if yes { Asked::Undo { redo, force: true } } else { Asked::Keep }));
                                 }
                             }
                         }
@@ -1820,10 +1830,11 @@ impl App {
             self.share(i);
         }
         match asked {
-            Some(Asked::Retry) => self.retry(),
-            Some(Asked::Undo { redo, force }) => self.undo(redo, force),
-            Some(Asked::Keep) => self.view.replaces = None,
-            Some(Asked::Show(path, turn)) => {
+            Some((_, Asked::Retry)) => self.retry(),
+            Some((i, Asked::Branch)) => self.branch(i),
+            Some((_, Asked::Undo { redo, force })) => self.undo(redo, force),
+            Some((_, Asked::Keep)) => self.view.replaces = None,
+            Some((_, Asked::Show(path, turn))) => {
                 let since = self.current.as_ref().map(|id| self.paths.undo(id).join(turn.to_string()));
                 self.show_file(path, since);
             }
@@ -3733,6 +3744,8 @@ struct Style<'a> {
     /// When the tools of this reply began to run.
     since: Option<Instant>,
     retry: bool,
+    /// Whether a new chat can go on from here.
+    branch: bool,
     /// Whether its changes can be undone, or done again.
     undo: bool,
     redo: bool,
@@ -3741,6 +3754,7 @@ struct Style<'a> {
 /// What the user clicked at a reply.
 enum Asked {
     Retry,
+    Branch,
     Undo { redo: bool, force: bool },
     /// Leave the files as they are.
     Keep,
@@ -3779,7 +3793,7 @@ fn reply(
     style: Style<'_>,
 ) -> Option<Asked> {
     let t = t();
-    let Style { folder, shape, last, live, since, retry: can_retry, undo, redo } = style;
+    let Style { folder, shape, last, live, since, retry: can_retry, branch, undo, redo } = style;
     let mut asked = None;
     let frame = match shape {
         Messages::Boxes => panel(t.raised, t.line, Margin::symmetric(14, 9)),
@@ -3832,6 +3846,10 @@ fn reply(
             }
             if can_retry && button("retry").icon(Icon::Retry).kind(Kind::Quiet).show(ui).clicked() {
                 asked = Some(Asked::Retry);
+            }
+            let about = "go on from here in a new chat. this one stays as it is";
+            if branch && button("branch").icon(Icon::Branch).kind(Kind::Quiet).show(ui).on_hover_text(about).clicked() {
+                asked = Some(Asked::Branch);
             }
             for (can, name, icon) in [(undo, "undo", Icon::Undo), (redo, "redo", Icon::Redo)] {
                 let files = m.changed.as_ref().map_or(String::new(), |c| c.files.join(", "));

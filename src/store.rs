@@ -169,6 +169,9 @@ pub struct Chat {
     /// Its last reply was complete while something else was open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
+    /// It stays at the top of the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
 }
 
 /// What is written in a message box and not sent.
@@ -209,7 +212,19 @@ impl Chat {
             plan: None,
             preset: None,
             unread: false,
+            pinned: false,
         }
+    }
+
+    /// A new chat with everything up to this message. Both have the same copies of the files.
+    pub fn branch(&self, last: usize) -> Self {
+        let mut new = Self::new("");
+        new.title = self.title.clone();
+        new.messages = self.messages.iter().take(last + 1).cloned().collect();
+        // A summary that was made later would tell of what is not there.
+        new.compact = self.compact.clone().filter(|c| c.seen <= new.messages.len());
+        new.preset = self.preset.clone();
+        new
     }
 
     /// Names a session that began with a command of the user after its first question. A name that

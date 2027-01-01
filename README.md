@@ -82,6 +82,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 **Chat**
 
 - Replies appear as they are written, and you can stop, retry, copy, or edit your last question
+- "branch" below a reply goes on from there in a new chat, and the old one stays as it is
+- Pinned chats stay at the top of the list
 - A line above the message box shows what the model does: how much of your message it has read and about how long that
   still takes, how much of its thinking limit is used, the speed, and the time
 - Icons at the side for your conversations, the notifications, your skills and the settings. A click on the open one
@@ -129,7 +131,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 **Extensions**
 
 - Add your own icon with a panel or a whole page, and your own commands, with a small program in any language. [EXTENSIONS.md](EXTENSIONS.md) shows how
-- [Huli player](https://github.com/HungLuuSB/huli-player) is one of them: music from YouTube Music, with a small dock below the list of chats
+- [Huli player](https://github.com/HungLuuSB/huli-player) is one of them: music from YouTube Music that starts at once, with a small dock below the list of chats
 
 ## Benchmarks
 

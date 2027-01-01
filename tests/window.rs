@@ -722,6 +722,86 @@ fn chats_can_be_found_renamed_and_deleted() {
     assert_eq!(titles, ["beta"]);
 }
 
+/// Shows the buttons of a row in the list, and clicks one.
+fn in_row(w: &mut Window, row: &str, button: &str) {
+    let at = w.h.get_all_by_label(row).map(|n| n.rect().center()).min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    w.h.hover_at(at);
+    w.h.run_steps(3);
+    w.click(button);
+    w.h.run_steps(3);
+}
+
+#[test]
+fn a_pinned_chat_stays_at_the_top() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("pinned", port, "none");
+    w.say("alpha");
+    w.see("echo: alpha");
+    w.see("ready");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.say("beta");
+    w.see("echo: beta");
+    w.see("ready");
+    let top = |w: &Window, a: &str| w.h.get_all_by_label(a).map(|n| n.rect().top()).fold(f32::MAX, f32::min);
+    let in_list = |w: &Window, a: &str| w.h.get_all_by_label(a).filter(|n| n.rect().left() < 250.0).map(|n| n.rect().top()).fold(f32::MAX, f32::min);
+    assert!(in_list(&w, "beta") < in_list(&w, "alpha"), "the newest one is first");
+    in_row(&mut w, "alpha", "pin chat");
+    assert!(in_list(&w, "alpha") < in_list(&w, "beta"));
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::reopen(dir, port, "none");
+    w.see("alpha");
+    assert!(top(&w, "alpha") < top(&w, "beta"), "also after a restart");
+    in_row(&mut w, "alpha", "unpin chat");
+    assert!(in_list(&w, "beta") < in_list(&w, "alpha"));
+}
+
+#[test]
+fn a_branch_goes_on_from_an_earlier_reply() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("branch", port, "none");
+    w.see("ready");
+    w.h.event(picture());
+    w.see("remove picture");
+    w.say("one");
+    w.see("echo: one");
+    w.see("ready");
+    w.say("two");
+    w.see("echo: two");
+    w.see("ready");
+    // The first reply shows its buttons under the pointer.
+    let at = w.h.get_by_label("echo: one").rect().center();
+    w.h.hover_at(at);
+    w.h.run_steps(3);
+    let first = w.h.get_all_by_label("branch").map(|n| n.rect()).min_by(|a, b| a.top().total_cmp(&b.top())).unwrap().center();
+    w.h.hover_at(first);
+    w.h.run_steps(2);
+    for pressed in [true, false] {
+        w.h.event(Event::PointerButton { pos: first, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        w.h.run_steps(2);
+    }
+    w.until("the branch", |h| h.query_by_label("echo: two").is_none());
+    w.see("echo: one");
+    w.say("three");
+    w.see("echo: three");
+    w.see("ready");
+    let asked = seen.chats.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(asked.contains("one") && asked.contains("three") && !asked.contains("two"), "{asked}");
+
+    // Without the first chat, the branch still has its picture. Without both, it is gone.
+    let count = || std::fs::read_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("branch/data/files")).unwrap().count();
+    assert_eq!((w.saved().len(), count()), (2, 1));
+    for left in [1, 0] {
+        in_row(&mut w, "one", "delete chat");
+        w.click("delete");
+        w.until("the chat to go", |_| Window::saved_in(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("branch")).len() == left);
+        w.h.run_steps(5);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(count(), left, "the copy of the picture");
+    }
+}
+
 fn alive(pid: &str) -> bool {
     Path::new("/proc").join(pid.trim()).exists()
 }
