@@ -444,6 +444,8 @@ fn a_line_shows_how_far_the_model_is() {
     w.h.run_steps(3);
     w.h.get_by_label_contains(" in all").hover();
     w.see("thinking 8");
+    let dir = w.dir.clone();
+    w.until("the times on the disk", |_| Window::saved_in(&dir).first().is_some_and(|c| c["messages"][1]["times"].is_array()));
     let times = w.saved()[0]["messages"][1]["times"].clone();
     let time = |what: &str| times.as_array().unwrap().iter().find(|t| t[0] == what).map_or(0, |t| t[1].as_u64().unwrap());
     assert!((1400..2200).contains(&time("reading")) && (700..1300).contains(&time("thinking")) && (600..1500).contains(&time("writing")), "{times}");
@@ -769,9 +771,13 @@ fn an_older_question_is_changed_in_a_new_chat() {
     assert!(w.shows("echo: first") && !w.shows("echo: third"));
     let asked = seen.chats.lock().unwrap().last().unwrap()["messages"].to_string();
     assert!(asked.contains("echo: first") && !asked.contains("third"), "{asked}");
-    let mut lengths: Vec<_> = w.saved().iter().map(|c| c["messages"].as_array().unwrap().len()).collect();
-    lengths.sort();
-    assert_eq!(lengths, [4, 6], "the first chat is as it was");
+    // The first chat is as it was. Chats are written in the background.
+    let dir = w.dir.clone();
+    w.until("both chats on the disk", |_| {
+        let mut lengths: Vec<_> = Window::saved_in(&dir).iter().map(|c| c["messages"].as_array().unwrap().len()).collect();
+        lengths.sort();
+        lengths == [4, 6]
+    });
 }
 
 #[test]
@@ -874,7 +880,9 @@ fn a_branch_goes_on_from_an_earlier_reply() {
 
     // Without the first chat, the branch still has its picture. Without both, it is gone.
     let count = || std::fs::read_dir(Path::new(env!("CARGO_TARGET_TMPDIR")).join("branch/data/files")).unwrap().count();
-    assert_eq!((w.saved().len(), count()), (2, 1));
+    let dir = w.dir.clone();
+    w.until("both chats on the disk", |_| Window::saved_in(&dir).len() == 2);
+    assert_eq!(count(), 1);
     for left in [1, 0] {
         in_row(&mut w, "one", "delete chat");
         w.click("delete");
@@ -1598,6 +1606,8 @@ fn changed_lines_take_notes_for_the_model() {
     w.say("please fix");
     w.see("it is in the den");
     assert!(!w.shows("note on "), "they were sent");
+    let dir = w.dir.clone();
+    w.until("the session", |_| !Window::saved_in(&dir).is_empty());
     let text = w.saved()[0]["messages"][0]["text"].as_str().unwrap().to_owned();
     assert_eq!(text, "please fix\n\nNotes on the code:\n\nsrc/den.rs:3\n+ fn nose() {}\ncall it snout\n\nsrc/den.rs:2\n- fn paw() {}\nkeep the paw");
     // A note alone is enough for a message.
