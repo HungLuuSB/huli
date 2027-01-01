@@ -178,6 +178,7 @@ impl App {
     }
 
     fn skills_side(&mut self, ui: &mut Ui) {
+        self.watch_own(ui);
         Panel::bottom("skills_foot")
             .exact_size(42.0)
             .resizable(false)

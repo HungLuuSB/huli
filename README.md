@@ -367,7 +367,7 @@ The "tools" page of the settings lists your skills with their instructions, and 
 
 A preset gives the model a role. Choose one below the message box or with `/preset`. Every chat remembers its own.
 "huli" is the settings as they are, "coder huli" and "teacher huli" come with the app, and "save as preset" on the
-"replies" page of the settings makes a new one. Open one there to change its instructions. Each is one JSON file in `~/.config/huli/presets`, which you can share:
+"replies" page of the settings makes a new one. Click one there to see and change all of it, or to delete it. Each is one JSON file in `~/.config/huli/presets`, which you can share:
 
 ```json
 {

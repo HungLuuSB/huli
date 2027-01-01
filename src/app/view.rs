@@ -138,7 +138,7 @@ pub struct ViewState {
     jump: bool,
     rename: Option<(String, String)>,
     /// The chat whose delete button was pressed once.
-    confirm: Option<String>,
+    pub confirm: Option<String>,
     pub settings: Option<Config>,
     /// The marked line of the command list, and the text it belongs to.
     marked: (usize, String),
@@ -198,8 +198,10 @@ pub struct ViewState {
     pub page: Page,
     /// The name of the preset that is being made, and whether it is only for the model that runs.
     pub preset_name: String,
-    /// Changed instructions of presets that are not saved yet, by name.
-    pub preset_drafts: HashMap<String, String>,
+    /// When the folders of presets and skills were last read, while a list of them is shown.
+    pub watched: Option<Instant>,
+    /// Presets with changes that are not saved yet, by name.
+    pub preset_drafts: HashMap<String, crate::presets::Preset>,
     pub preset_model: bool,
     /// The skills were read again for the page that shows them.
     skills_read: bool,
@@ -259,6 +261,7 @@ impl Default for ViewState {
             customize: false,
             page: Page::Look,
             preset_name: String::new(),
+            watched: None,
             preset_drafts: HashMap::new(),
             preset_model: false,
             skills_read: false,
@@ -2289,6 +2292,9 @@ impl App {
     /// Moves the mark in the command list. Returns the line to complete with Tab, and the one
     /// picked with Enter.
     fn command_keys(&mut self, ui: &mut Ui, count: usize, focused: bool) -> [Option<usize>; 2] {
+        if self.drafts.get(&self.current).is_some_and(|d| d.starts_with("/preset")) {
+            self.watch_own(ui);
+        }
         let draft = self.drafts.get(&self.current).map_or("", |d| d.as_str());
         if self.view.marked.1 != draft {
             if draft == "/" {
@@ -2467,6 +2473,7 @@ impl App {
 
     /// What the model can do, and the skills it can use.
     fn tools_and_skills(&mut self, ui: &mut Ui) {
+        self.watch_own(ui);
         let t = t();
         heading(ui, "tools");
         let access = self.config.access;
@@ -2617,6 +2624,7 @@ impl App {
                         self.preset_settings(ui, &c);
                         // One may have been chosen there.
                         (c.chat_preset, c.code_preset) = (self.config.chat_preset.clone(), self.config.code_preset.clone());
+                        c.preset_thinking = self.config.preset_thinking.clone();
                         divider(ui);
                         reply_settings(ui, &mut c);
                     }
@@ -2813,7 +2821,7 @@ fn reply_settings(ui: &mut Ui, c: &mut Config) {
     });
     divider(ui);
     heading(ui, "parameters");
-    text(ui, "drag a number, or click to type. auto leaves it to the server", t.small, t.muted);
+    text(ui, "for every chat whose preset has no others. drag a number, or click to type. auto leaves it to the server", t.small, t.muted);
     parameters(ui, c);
     let d = Config::default();
     let own = (d.temperature, d.thinking_budget, d.sampling);
@@ -2906,13 +2914,13 @@ fn inputs(images: bool) -> &'static str {
 }
 
 /// A row of the settings: a name and its control.
-fn setting(ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)) {
+pub fn setting(ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)) {
     let width = ui.available_width();
     setting_in(ui, vec2(width, 24.0), name, add);
 }
 
 /// The same with a fixed size, for taller controls and for several next to each other.
-fn setting_in(ui: &mut Ui, size: egui::Vec2, name: &str, add: &mut dyn FnMut(&mut Ui)) {
+pub fn setting_in(ui: &mut Ui, size: egui::Vec2, name: &str, add: &mut dyn FnMut(&mut Ui)) {
     let t = t();
     ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
         ui.set_min_size(size);
@@ -2923,7 +2931,7 @@ fn setting_in(ui: &mut Ui, size: egui::Vec2, name: &str, add: &mut dyn FnMut(&mu
     });
 }
 
-fn parameters(ui: &mut Ui, c: &mut Config) {
+pub fn parameters(ui: &mut Ui, c: &mut Config) {
     let t = t();
     let about = |ui: &mut Ui, s: &str| {
         ui.add_space(6.0);

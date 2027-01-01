@@ -104,6 +104,27 @@ impl Preset {
         }
     }
 
+    /// Takes over what the user has changed while it was over the settings. The rest stays unsaid.
+    pub fn take(&mut self, before: &Config, after: &Config) {
+        fn put<T: Clone + PartialEq>(to: &mut Option<T>, before: &T, after: &T) {
+            if before != after {
+                *to = Some(after.clone());
+            }
+        }
+        put(&mut self.thinking_budget, &before.thinking_budget, &after.thinking_budget);
+        put(&mut self.temperature, &before.temperature, &after.temperature);
+        let (b, a) = (&before.sampling, &after.sampling);
+        put(&mut self.top_p, &b.top_p, &a.top_p);
+        put(&mut self.top_k, &b.top_k, &a.top_k);
+        put(&mut self.min_p, &b.min_p, &a.min_p);
+        put(&mut self.repeat_penalty, &b.repeat_penalty, &a.repeat_penalty);
+        put(&mut self.presence_penalty, &b.presence_penalty, &a.presence_penalty);
+        put(&mut self.frequency_penalty, &b.frequency_penalty, &a.frequency_penalty);
+        put(&mut self.dry_multiplier, &b.dry_multiplier, &a.dry_multiplier);
+        put(&mut self.max_tokens, &b.max_tokens, &a.max_tokens);
+        put(&mut self.stop, &b.stop, &a.stop);
+    }
+
     /// Puts it over the settings.
     pub fn apply(&self, c: &mut Config) {
         fn put<T: Clone>(to: &mut T, from: &Option<T>) {
@@ -134,6 +155,11 @@ impl Preset {
 
     pub fn is_built_in(&self) -> bool {
         self.file.is_none()
+    }
+
+    /// The file that holds it, if it has one.
+    pub fn file(&self) -> Option<&Path> {
+        self.file.as_deref()
     }
 
     /// Its settings, in words.
@@ -242,6 +268,14 @@ mod tests {
         assert_eq!(p.ignored(), "access, server_command, web");
         assert_eq!(p.facts(), "model fox 1b · temperature 9.0 · thinking low · top k 20");
         assert!(p.is_for("Fox-1B-IQ2") && !p.is_for("Hen-1B") && !Preset::default().is_for("Fox"));
+        // Only what was changed becomes its own.
+        let mut mine: Preset = parse(r#"{"name": "x", "top_k": 20}"#).unwrap();
+        let mut before = own.clone();
+        mine.apply(&mut before);
+        let mut after = before.clone();
+        (after.sampling.top_k, after.sampling.min_p) = (0, 0.1);
+        mine.take(&before, &after);
+        assert_eq!(mine.facts(), "min p 0.1 · top k 0");
         assert!(serde_json::to_string(&p).unwrap().contains(r#""server_command":"rm""#), "kept when it is changed");
         // What it does not say stays.
         let mut c = own.clone();

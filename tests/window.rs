@@ -558,7 +558,12 @@ fn a_chat_remembers_its_preset() {
     w.see("wise fox also asks for this, which a preset can't change: access");
     w.see("odd.json can't be used: ");
     w.click("wise fox");
-    w.see("temperature 0.1 · thinking high");
+    // All of it, also what comes from the settings.
+    for name in ["thinking", "by itself with", "save preset"] {
+        w.see(name);
+    }
+    assert_eq!(w.h.query_all_by_label("top p").count(), 2, "its own, and those of the settings");
+    assert!(w.h.query_all_by_value("0.10").count() == 1 && !w.shows("not saved yet"));
     w.click("wise fox");
     let y = w.h.get_by_label("save as preset").rect().center().y;
     w.h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| (n.rect().center().y - y).abs() < 8.0).unwrap().focus();
@@ -578,6 +583,10 @@ fn a_chat_remembers_its_preset() {
     w.click("save preset");
     w.until("the new text", |_| std::fs::read_to_string(folder.join("my-own.json")).unwrap().contains("Speak like an owl."));
     w.until("the saved state", |h| h.query_by_label("not saved yet").is_none());
+    w.click("high");
+    w.see("not saved yet");
+    w.click("save preset");
+    w.until("the new level", |_| std::fs::read_to_string(folder.join("my-own.json")).unwrap().contains("\"high\""));
     w.click("close");
     w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
     w.click("settings");
@@ -598,6 +607,22 @@ fn a_chat_remembers_its_preset() {
     let mut w = Window::reopen(dir.clone(), port, "none");
     w.click("who are you");
     w.see("as wise fox");
+    // A file that is deleted leaves the list, and so does one deleted here.
+    w.click("settings");
+    w.click("replies settings");
+    w.see("wise fox");
+    w.see("My Own");
+    std::fs::remove_file(folder.join("my-own.json")).unwrap();
+    w.until("the shorter list", |h| h.query_by_label("My Own").is_none());
+    w.click("delete wise fox");
+    w.click("keep");
+    assert!(w.shows("wise fox"), "it asks first");
+    w.click("delete wise fox");
+    w.click("delete");
+    w.until("the empty list", |h| h.query_by_label("wise fox").is_none());
+    assert!(!folder.join("fox.json").exists() && w.shows("teacher huli") && !w.shows("delete teacher huli"));
+    w.click("close");
+    w.see("as huli");
     assert!(Window::saved_in(&dir).iter().any(|c| c["preset"] == "wise fox"));
 }
 

@@ -632,9 +632,10 @@ enum Job {
     Config(Box<Config>),
     Mode(Mode),
     Unsent(Vec<Unsent>),
-    /// Reads the skills and the presets.
+    /// Reads the skills and the presets, and tells when something has changed.
     Skills,
     Preset(Box<presets::Preset>),
+    RemovePreset(PathBuf),
     /// The files of a project.
     List(PathBuf),
 }
@@ -655,9 +656,14 @@ impl Disk {
             if let Some(p) = problems {
                 events.send(Event::Problem(p));
             }
-            let own = || {
-                events.send(Event::Skills(skills::load(&paths.skills())));
-                events.send(Event::Presets(presets::load(&paths.presets())));
+            let mut known = None;
+            let mut own = || {
+                let (skills, presets) = (skills::load(&paths.skills()), presets::load(&paths.presets()));
+                if known.as_ref() != Some(&(skills.clone(), presets.clone())) {
+                    known = Some((skills.clone(), presets.clone()));
+                    events.send(Event::Skills(skills));
+                    events.send(Event::Presets(presets));
+                }
             };
             own();
             for job in rx {
@@ -667,6 +673,7 @@ impl Disk {
                         Ok(())
                     }
                     Job::Preset(p) => p.save(&paths.presets()).inspect(|()| own()),
+                    Job::RemovePreset(file) => remove(file).inspect(|()| own()),
                     Job::Save(c) => serde_json::to_vec_pretty(c)
                         .map_err(io::Error::other)
                         .and_then(|b| write(&paths.chats().join(format!("{}.json", c.id)), &b)),
@@ -695,6 +702,7 @@ impl Disk {
                         Job::Remove(_) => "delete the copy of a file",
                         Job::Config(_) | Job::Mode(_) => "save the settings",
                         Job::Preset(_) => "save the preset",
+                        Job::RemovePreset(_) => "delete the preset",
                         Job::Skills | Job::List(_) => "read the folder",
                     };
                     events.send(Event::Problem(format!("cannot {what}: {e}")));
@@ -726,6 +734,10 @@ impl Disk {
 
     pub fn save_preset(&self, preset: presets::Preset) {
         self.send(Job::Preset(Box::new(preset)));
+    }
+
+    pub fn remove_preset(&self, file: PathBuf) {
+        self.send(Job::RemovePreset(file));
     }
 
     /// Reads the skills and presets again, so that edited ones are up to date.

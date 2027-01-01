@@ -445,7 +445,10 @@ impl App {
                 Event::Unsent(all) => self.restore(all),
                 Event::Shell(chat, tool, output) => self.ran(&chat, &tool, output),
                 Event::Skills(s) => self.skills = s,
-                Event::Presets(p) => self.presets = p,
+                Event::Presets(p) => {
+                    self.view.preset_drafts.retain(|name, _| p.all.iter().any(|p| p.name == *name));
+                    self.presets = p;
+                }
                 Event::Undone(id, turn, result) => self.undone(&id, turn, result),
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
@@ -567,8 +570,9 @@ impl App {
     /// Asks for the status often while something happens, and rarely otherwise.
     fn set_polling(&mut self, focused: bool) {
         if focused && !self.focused {
-            // Something may have been committed in the meantime.
+            // Something may have been committed in the meantime, or a preset or a skill was changed.
             self.check_git();
+            self.disk.load_skills();
         }
         self.focused = focused;
         let busy = self.active.is_some() || self.server.is_some() && !self.snapshot.online() || self.unloading || self.reloading;
