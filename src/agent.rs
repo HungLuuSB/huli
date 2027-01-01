@@ -51,6 +51,11 @@ const PROMPT: &str = "You are Huli, a coding assistant in the user's project fol
     look for another way: say what you wanted to do, and stop. When the user asks for a helper, call helper first, \
     without looking yourself: it sees the project, and with changes: true also what is not committed. When a decision is the \
     user's and changes what you do, call ask_user with a few choices. Decide small things yourself. Answer briefly, and name files as path:line.";
+/// For a task from the queue.
+const ALONE: &str = "You work alone on this task, in a copy of the project that is only yours. Nobody can answer a question, and the \
+    user looks at the result later. So do the whole task, decide open points yourself, and do not commit. Commands run without \
+    internet. When you have changed something, run the tests that fit, and repair what you broke. End with a short report: what \
+    you changed, what you decided, and what you could not do or test.";
 /// The tool that hands a task to a helper: an agent that starts fresh, can only read, and gives
 /// back its answer.
 pub const HELPER: &str = "helper";
@@ -114,6 +119,8 @@ pub struct Job {
     pub web: bool,
     /// What the user wants the model to know, to follow the instructions.
     pub memory: String,
+    /// Nobody is there to answer: this is a task from the queue.
+    pub alone: bool,
     /// This is a helper, which can only read and leaves no record.
     pub helper: bool,
     /// Add the changes that are not committed to the task.
@@ -460,6 +467,10 @@ fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
     if job.web {
         tools += &format!(",{},{}", web::SEARCH, web::READ);
         prompt += &format!("\n\n{}", web::instructions());
+    }
+    if job.alone {
+        prompt += &format!("\n\n{ALONE}");
+        c.env("HULI_ALONE", "1");
     }
     prompt += &job.memory;
     c.args(["--mode", "rpc", "--offline", "--provider", "huli", "--tools", &tools])

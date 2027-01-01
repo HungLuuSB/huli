@@ -97,6 +97,7 @@ impl App {
     /// what has changed since then.
     pub fn show_file(&mut self, path: String, since: Option<PathBuf>) {
         self.check_tabs();
+        self.view.tasks = false;
         self.view.tabs.open(path, since);
         self.show_tab(self.view.tabs.at);
     }

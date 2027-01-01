@@ -44,6 +44,9 @@ pub struct Errand {
     /// The commit that the copy was made from. Empty while there is no copy.
     pub base: String,
     pub files: Vec<Touched>,
+    /// Files that the check makes by itself. They are no result.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
     /// How often the model had to repair it.
@@ -272,15 +275,15 @@ pub fn remove(project: &Path, all: &Path) {
     let _ = fs::remove_dir_all(all);
 }
 
-/// The files that differ from the commit at the start, without what git ignores.
-pub fn touched(folder: &Path, base: &str) -> Vec<Touched> {
+/// The files that differ from the commit at the start, without what git ignores and what the check has made.
+pub fn touched(folder: &Path, base: &str, made: &[String]) -> Vec<Touched> {
     let args = ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--relative", base, "--", "."];
     let old = git(folder, &args).unwrap_or_default();
     let new = git(folder, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     let names = [old, new].map(|n| String::from_utf8_lossy(&n).into_owned());
     let mut names: Vec<&str> = names.iter().flat_map(|n| n.split('\0')).filter(|n| !n.is_empty()).collect();
     // What Python leaves behind is no work.
-    names.retain(|n| !n.split('/').any(|part| part == "__pycache__"));
+    names.retain(|n| !n.split('/').any(|part| part == "__pycache__") && !made.iter().any(|m| m == n));
     names.sort_unstable();
     names.dedup();
     let text = |bytes: Option<Vec<u8>>| String::from_utf8(bytes.unwrap_or_default()).ok().filter(|t| t.len() < 1 << 20 && !t.contains('\0'));
@@ -323,12 +326,12 @@ pub enum Kept {
 
 /// Brings the changes of a copy into the project: all of them, or none. What the user has changed there
 /// since then stays. `undo` gets the copies that can take it back.
-pub fn keep(folder: &Path, project: &Path, base: &str, undo: &Path) -> Result<Kept, String> {
+pub fn keep(folder: &Path, project: &Path, base: &str, made: &[String], undo: &Path) -> Result<Kept, String> {
     let project = project.canonicalize().map_err(|e| format!("cannot find the project: {e}"))?;
     let failed = |e: io::Error| format!("cannot keep the files: {e}");
     let _ = fs::remove_dir_all(undo);
     fs::create_dir_all(undo).map_err(failed)?;
-    let files = touched(folder, base);
+    let files = touched(folder, base, made);
     let (mut differs, mut count) = (Vec::new(), 0);
     for f in &files {
         let (from, to) = (folder.join(&f.path), project.join(&f.path));
@@ -458,7 +461,7 @@ mod tests {
         assert!(!copy.join("new.txt").exists());
         let pth = fs::read_to_string(copy.join(".venv/lib/python3/site-packages/den.pth")).unwrap();
         assert_eq!(pth, format!("{}\n{}2/x\n", copy.display().to_string().trim_end_matches('/'), dir.join("wood").display()));
-        assert!(touched(&copy, &base).is_empty());
+        assert!(touched(&copy, &base, &[]).is_empty());
 
         // The model changes, adds and removes files, and the user changes another place of the same file.
         fs::write(copy.join("a.txt"), "one\ntwo\nthree\nfour\nFIVE\n").unwrap();
@@ -470,11 +473,11 @@ mod tests {
         fs::set_permissions(copy.join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
         fs::write(den.join("a.txt"), "ONE\ntwo\nthree\nfour\nfive\n").unwrap();
         let names = |all: &[Touched]| all.iter().map(|t| (t.path.clone(), t.lines)).collect::<Vec<_>>();
-        let all = touched(&copy, &base);
+        let all = touched(&copy, &base, &[]);
         let expected = [("a.txt", (1, 1)), ("b.txt", (0, 1)), ("run.sh", (0, 0)), ("x/y.txt", (1, 0))];
         assert_eq!(names(&all), expected.map(|(n, l)| (n.to_owned(), Some(l))));
         let undo = dir.join("undo");
-        assert_eq!(keep(&copy, &den, &base, &undo), Ok(Kept::Done(all)));
+        assert_eq!(keep(&copy, &den, &base, &[], &undo), Ok(Kept::Done(all)));
         let read = |name: &str| fs::read_to_string(den.join(name)).ok();
         assert_eq!(read("a.txt").as_deref(), Some("ONE\ntwo\nthree\nfour\nFIVE\n"));
         assert_eq!((read("b.txt"), read("x/y.txt").as_deref(), read("z.log")), (None, Some("y\n"), None));
@@ -501,7 +504,7 @@ mod tests {
         fs::write(den.join("a.txt"), "uno\ntwo\nthree\nfour\nfive\n").unwrap();
         fs::write(den.join("c.txt"), "mine\n").unwrap();
         let undo = dir.join("undo");
-        assert_eq!(keep(&copy, &den, &base, &undo), Ok(Kept::Differs(vec!["a.txt".into(), "c.txt".into()])));
+        assert_eq!(keep(&copy, &den, &base, &[], &undo), Ok(Kept::Differs(vec!["a.txt".into(), "c.txt".into()])));
         assert_eq!(fs::read_to_string(den.join("b.txt")).unwrap(), "bee\n");
 
         // A link may not lead the files somewhere else.
@@ -511,7 +514,7 @@ mod tests {
         fs::create_dir_all(copy.join("way")).unwrap();
         fs::write(copy.join("way/f"), "f").unwrap();
         std::os::unix::fs::symlink(dir.join("out"), den.join("way")).unwrap();
-        assert!(keep(&copy, &den, &base, &undo).is_err_and(|e| e.contains("is a link")));
+        assert!(keep(&copy, &den, &base, &[], &undo).is_err_and(|e| e.contains("is a link")));
         assert!(!dir.join("out/f").exists() && !den.join("c.txt").exists());
         fs::remove_dir_all(dir).unwrap();
     }

@@ -217,6 +217,8 @@ pub struct ViewState {
     pub panel_told: Option<String>,
     /// The extension whose page is open in place of the conversation.
     pub page_of: Option<String>,
+    /// The page of the tasks is open in place of the conversation.
+    pub tasks: bool,
     pub pictures: super::extension::Pictures,
     pub fonts_asked: bool,
     pub preset_name: String,
@@ -289,6 +291,7 @@ impl Default for ViewState {
             panel_shown: None,
             panel_told: None,
             page_of: None,
+            tasks: false,
             pictures: Default::default(),
             fonts_asked: false,
             preset_name: String::new(),
@@ -341,6 +344,7 @@ impl ViewState {
         self.thumbs.clear();
         self.settings = None;
         self.page_of = None;
+        self.tasks = false;
         self.skills_read = false;
         self.tabs.at = None;
         self.confirm = None;
@@ -468,6 +472,9 @@ impl App {
         if escape && self.view.jumping.is_none() && page.is_some() {
             self.view.page_of = None;
             self.view.focus_input = true;
+        } else if escape && self.view.jumping.is_none() && self.tasks_open() {
+            self.view.tasks = false;
+            self.view.focus_input = true;
         } else if escape && (self.view.jumping.take().is_some() || self.view.noting.take().is_some()) {
             self.view.focus_input = true;
         } else if escape && !self.commands().is_empty() && self.view.settings.is_none() {
@@ -543,7 +550,8 @@ impl App {
         let main = tile(Margin { left: gap, right: gap, top: gap, bottom: below });
         egui::CentralPanel::default().frame(main).show(ui, |ui| {
             fixed(Panel::top("top"), 44.0, Frame::new()).show(ui, |ui| self.top_bar(ui));
-            let chat = self.view.settings.is_none();
+            let tasks = self.tasks_open();
+            let chat = self.view.settings.is_none() && !tasks;
             let empty = self.current_chat().is_none_or(|c| c.messages.is_empty());
             let file = chat && self.view.tabs.at.is_some();
             let middle = layout.input == Input::Center && empty && !file;
@@ -566,6 +574,8 @@ impl App {
             egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
                 if self.view.settings.is_some() {
                     self.settings(ui);
+                } else if tasks {
+                    self.tasks_page(ui);
                 } else if file {
                     self.page(ui);
                 } else if !empty {
@@ -710,7 +720,7 @@ impl App {
         }
     }
 
-    fn column(&self) -> f32 {
+    pub fn column(&self) -> f32 {
         t().column * [0.8, 1.0, 1.4, 100.0][self.config.layout.width as usize]
     }
 
@@ -799,6 +809,7 @@ impl App {
                     self.toggle_settings();
                 }
                 self.news_menu(ui);
+                self.tasks_button(ui);
                 self.extension_menus(ui);
                 if icon_button(Icon::Plus, self.new_label()).show(ui).clicked() {
                     self.open(None);
@@ -1223,14 +1234,14 @@ impl App {
             ui.ctx().request_repaint();
         }
         let found = |c: &&Chat| {
-            let folder = c.folder.as_deref().map(short).unwrap_or_default();
+            let folder = c.project().map(|p| short(p)).unwrap_or_default();
             find.is_empty() || c.title.to_lowercase().contains(&find) || folder.to_lowercase().contains(&find) || self.view.hits.hit(&c.id).is_some()
         };
         let shown = self.pinned_first().filter(|c| self.fits(c)).filter(found);
         // Chats are listed by day, sessions by project, and pinned ones above all others.
         let mut rows: Vec<(String, String, String)> = shown
             .map(|c| {
-                let heading = if c.pinned { "pinned".to_owned() } else { c.folder.as_deref().map_or_else(|| day(c.updated).to_owned(), short) };
+                let heading = if c.pinned { "pinned".to_owned() } else { c.project().map_or_else(|| day(c.updated).to_owned(), |p| short(p)) };
                 (c.id.clone(), c.title.clone(), heading)
             })
             .collect();
@@ -1314,13 +1325,15 @@ impl App {
             ui.painter().galley(pos2(whole.left() + 9.0, row.bottom() - 4.0).round(), galley, t.muted);
         }
         let confirm = self.view.confirm.as_deref() == Some(id);
-        let state = match (self.is_active(id) || self.is_running(id), self.is_waiting(id)) {
+        let (new, task) = self.chats.iter().find(|c| c.id == id).map_or((false, false), |c| (c.unread && !on, c.errand.is_some()));
+        let state = match (self.is_active(id) || self.is_running(id) || self.is_prepared(id), self.is_waiting(id)) {
             _ if self.is_asking(id) => "asks",
             (true, _) => "…",
             (_, true) => "waiting",
+            _ if task && !new => "review",
             _ => "",
         };
-        let unread = state.is_empty() && !on && self.chats.iter().any(|c| c.id == id && c.unread);
+        let unread = state.is_empty() && new;
         let buttons = if confirm { 108.0 } else if hot { 78.0 } else if unread { 16.0 } else { state.chars().count() as f32 * 7.5 };
         let color = if on || hot || unread { t.ink } else { t.muted };
         let galley = elided(ui, title, regular(t.text), color, row.width() - 16.0 - buttons);
@@ -1390,9 +1403,10 @@ impl App {
             } else {
                 self.start_button(ui);
             }
-            if let Some(folder) = self.current_chat().and_then(|c| c.folder.clone()) {
-                let git = self.git();
-                let label = short(&folder);
+            let chat = self.current_chat().filter(|_| !self.tasks_open());
+            if let Some((folder, project, copy)) = chat.and_then(|c| Some((c.folder.clone()?, short(c.project()?), c.errand.is_some()))) {
+                let git = self.git().filter(|_| !copy);
+                let label = if copy { format!("{project} · a copy") } else { project };
                 let galley = elided(ui, &label, regular(t().small), t().muted, (ui.available_width() - 330.0).clamp(40.0, 360.0));
                 let (r, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
                 response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &label));
@@ -1427,7 +1441,7 @@ impl App {
     fn context_button(&mut self, ui: &mut Ui) {
         let (used, about) = self.current_chat().filter(|c| c.folder.is_some()).map_or((0, false), |c| c.context());
         let ctx = self.snapshot.ctx;
-        if used == 0 || ctx == 0 || self.view.settings.is_some() {
+        if used == 0 || ctx == 0 || self.view.settings.is_some() || self.tasks_open() {
             return;
         }
         let ready = self.can_send() && self.can_compact();
@@ -1703,6 +1717,7 @@ impl App {
             .map(|c| c.title.clone());
         let since = self.active.as_ref().filter(|a| active && a.questions.is_empty() && !a.stopping).map(|a| a.sent);
         let running = self.shells.get(&id).map(|s| s.started);
+        let preparing = self.preparing(&id);
         let can_retry = self.can_retry();
         let can_edit = self.can_edit();
         let mut edit = None;
@@ -1802,6 +1817,9 @@ impl App {
                 if !steers.is_empty() {
                     ui.spacing_mut().item_spacing.y = gap;
                     text(ui, "waiting: the model reads this before its next step", t.small, t.muted);
+                }
+                if let Some(what) = &preparing {
+                    text(ui, what.as_str(), t.small, t.muted);
                 }
                 if waiting {
                     let who = ahead.map_or_else(|| "another reply".to_owned(), |a| format!("“{a}”"));
@@ -1971,6 +1989,7 @@ impl App {
         centered(ui, self.column(), |ui| {
             self.approval(ui);
             self.plan(ui);
+            self.result_box(ui);
             self.usage(ui);
             self.commit_box(ui);
             if let Some(p) = &progress {

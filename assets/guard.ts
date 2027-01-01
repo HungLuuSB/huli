@@ -86,7 +86,7 @@ function sandboxed(command: string): string {
     ["--", "bash", "-c", command],
   ];
   const note = "[This ran without internet and could only write into the project. If it failed because of that, "
-    + "run exactly the same command again: then the user is asked to allow it.]";
+    + (alone ? "find another way, or go on without it and say so in your report.]" : "run exactly the same command again: then the user is asked to allow it.]");
   return `bwrap ${args.flat().map(quote).join(" ")}\ncode=$?\n[ $code -eq 0 ] || echo ${quote(note)}\nexit $code`;
 }
 
@@ -106,7 +106,13 @@ function numbered(text: string, first: number): string {
   return lines.map((l, i) => (i < end ? `${first + i}\t${l}` : l)).join("\n") + (cut < 0 ? "" : text.slice(cut));
 }
 
-const denied = "The user denied this, and nothing was done. Do not try it again or reach the same in another way. Say what you wanted to do, and wait.";
+/** Nobody can answer: this is a task from the queue, in a copy of the project. */
+const alone = Boolean(process.env.HULI_ALONE);
+delete process.env.HULI_ALONE;
+const nobody = "This is not allowed for a task, and nobody is there to allow it. Find a way that stays in the project folder "
+  + "and needs no internet, or go on without it and say so in your report.";
+
+const denied = alone ? nobody : "The user denied this, and nothing was done. Do not try it again or reach the same in another way. Say what you wanted to do, and wait.";
 
 /** A tool that Huli does: it asks the user if it has to, and hands back the text. */
 function huli(pi: ExtensionAPI, name: string, description: string, parameters: ReturnType<typeof Type.Object>) {

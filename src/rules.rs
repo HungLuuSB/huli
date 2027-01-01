@@ -30,6 +30,22 @@ pub fn answer(q: &Question, config: &Config, sandbox: bool, failed: bool) -> Opt
     }
 }
 
+/// The same for a task from the queue, where nobody can be asked, whatever the access is. It may do what
+/// it wants in its copy of the project, and commands only run in the sandbox.
+pub fn alone(q: &Question, config: &Config, sandbox: bool) -> Answer {
+    let allowed = match q.tool.as_str() {
+        tool if web::is_web(tool) => online(q, Access::Auto).is_some(),
+        "bash" => match q.input["command"].as_str() {
+            Some(command) if list(&config.run_freely).any(|rule| is_plain(command, &rule)) => true,
+            Some(_) if sandbox => return Answer::Sandbox,
+            _ => false,
+        },
+        "edit" | "write" => !q.outside && !q.git,
+        _ => false,
+    };
+    if allowed { Answer::Allow } else { Answer::Deny }
+}
+
 /// The same for the web. A page that nobody named yet may be an address the model made up, and
 /// could carry something private out in its name.
 pub fn online(q: &Question, access: Access) -> Option<Answer> {
@@ -92,6 +108,20 @@ mod tests {
 
     fn bash(command: &str) -> Question {
         Question { tool: "bash".into(), input: json!({"command": command}), ..Default::default() }
+    }
+
+    #[test]
+    fn a_task_asks_nobody_and_stays_in_its_copy() {
+        let edit = |outside, git| Question { tool: "edit".into(), outside, git, ..Default::default() };
+        let read = Question { tool: "read".into(), outside: true, ..Default::default() };
+        for access in [Access::Ask, Access::Auto, Access::Full] {
+            let c = config(access);
+            assert_eq!(alone(&edit(false, false), &c, true), Answer::Allow);
+            assert_eq!([edit(true, false), edit(false, true), read.clone()].map(|q| alone(&q, &c, true)), [Answer::Deny; 3]);
+            // Words that ask first elsewhere only reach the copy here.
+            assert_eq!(["rm -r src", "curl x"].map(|c2| alone(&bash(c2), &c, true)), [Answer::Sandbox; 2]);
+            assert_eq!((alone(&bash("make"), &c, false), alone(&bash("cargo test --lib"), &c, false)), (Answer::Deny, Answer::Allow));
+        }
     }
 
     #[test]

@@ -91,7 +91,15 @@ impl App {
                 self.toggle_side(side, on);
             }
         }
-        let first = Rect::from_center_size(pos2(x, all.top() + 66.0 + SIDES.len() as f32 * 40.0), vec2(34.0, 34.0));
+        let place = |i: usize| Rect::from_center_size(pos2(x, all.top() + 66.0 + i as f32 * 40.0), vec2(34.0, 34.0));
+        let r = place(SIDES.len());
+        if rail_button(ui, r, &|p, r, c| Icon::List.paint(p, r, c), "tasks", self.tasks_open()).clicked() {
+            self.toggle_tasks();
+        }
+        if self.has_results() {
+            dot(ui, r);
+        }
+        let first = place(SIDES.len() + 1);
         self.extension_icons(ui, first, all.bottom() - 46.0);
         let r = Rect::from_center_size(pos2(x, all.bottom() - 25.0), vec2(34.0, 34.0));
         if rail_button(ui, r, &|p, r, c| Icon::Sliders.paint(p, r, c), "settings", self.view.settings.is_some()).clicked() {
@@ -125,13 +133,17 @@ impl App {
             let last = c.messages.last();
             let (what, color) = match last.and_then(|m| m.error.as_deref()) {
                 _ if self.is_asking(&c.id) => ("needs your answer".into(), t.accent),
+                _ if let Some(e) = &c.errand => {
+                    let (about, color) = self.about_result(e);
+                    (format!("task: {about}"), color)
+                }
                 Some(e) => (format!("failed: {}", e.lines().next().unwrap_or_default()), t.warning),
                 None => {
                     let at = match day(c.updated) {
                         "today" => last.map(time).unwrap_or_default(),
                         day => day.to_owned(),
                     };
-                    let place = c.folder.as_deref().map(|f| format!(" · {}", short(f))).unwrap_or_default();
+                    let place = c.project().map(|f| format!(" · {}", short(f))).unwrap_or_default();
                     (format!("new reply · {at}{place}"), t.muted)
                 }
             };

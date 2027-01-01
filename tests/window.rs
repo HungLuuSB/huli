@@ -119,7 +119,9 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             if last.contains("hidden read") {
                 std::thread::sleep(Duration::from_millis(3500));
             }
-            let r = match calls.or(turn.as_deref()) {
+            // What a check puts out can say how it is repaired.
+            let repair = last.lines().find_map(|l| l.strip_prefix("repair: ")).filter(|_| message["role"] == "user");
+            let r = match calls.or(turn.as_deref()).or(repair) {
                 Some(calls) => use_tools(&mut c, calls.split("\nuse ").filter_map(|l| l.split_once(' '))),
                 None => stream(&mut c, &last),
             };
@@ -205,6 +207,7 @@ while read -r line; do
         *'Only make a plan'*) answer='I read it.\n\n1. **dig** a den\n2. fly to the moon\n3. line it' ;;
         *'Do step 2 now'*moon*) answer='stuck: foxes cannot fly' ;;
       esac
+      case "$line" in *'grow a tail'*) echo tail >> tail.txt ;; esac
       say '{"type":"message_start","message":{"role":"user"}}'
       say '{"type":"message_start","message":{"role":"assistant"}}'
       say '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"where is it"}}'
@@ -4006,4 +4009,155 @@ done"#;
     w.until("its end", |_| !Path::new("/proc").join(pid.trim()).exists());
     w.click("close");
     assert!(!w.shows("foxes"));
+}
+
+#[test]
+fn tasks_work_in_copies_until_their_results_are_kept() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("tasks", port, None);
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
+    let _ = commit_all(&den);
+    // What git knows of the copies. It fails to list them while one goes.
+    let copies = || std::fs::read_dir(den.join(".git/worktrees")).map_or(0, Iterator::count);
+    w.see("ready");
+    w.click("tasks");
+    w.see("no tasks yet");
+    w.write("- grow a tail\n- look around\n- dig");
+    w.h.key_press(Key::Enter);
+    w.see("task 3: dig");
+    w.click("do task 3 earlier");
+    w.see("task 2: dig");
+    w.click("remove task 2");
+    w.until("two tasks", |h| h.query_by_label("task 3: look around").is_none());
+    w.click("change task 2");
+    w.write(" twice");
+    w.h.key_press(Key::Enter);
+    w.see("task 2: look around twice");
+
+    // They wait for the user, also after Huli was closed.
+    drop(w);
+    let config = Config { port, agent_command: dir.join("pi").display().to_string(), notify: false, ..Default::default() };
+    let mut w = Window::with_config(dir.clone(), config.clone());
+    w.see("ready");
+    w.click("tasks");
+    w.see("task 2: look around twice");
+    w.click("start tasks");
+    w.see("open look around twice: nothing changed");
+    w.see("open grow a tail: 1 file +1 -0");
+    assert!(!den.join("tail.txt").exists());
+    let log = std::fs::read_to_string(dir.join("pi.log")).unwrap();
+    assert!(log.lines().filter(|l| l.contains(" --mode rpc ")).all(|l| l.split(" --mode").next().unwrap().contains("data/tasks/")), "{log}");
+    assert_eq!(copies(), 2);
+
+    // The result is in the session of the task, and comes into the project.
+    w.h.get_by_label_contains("open grow a tail").click();
+    w.see("it is in the den");
+    w.see("result tail.txt +1 -0");
+    w.click("keep");
+    w.see("kept: 1 file changed in your project");
+    assert_eq!(std::fs::read_to_string(den.join("tail.txt")).unwrap(), "tail\n");
+    w.until("the copy to go", |_| copies() == 1);
+    w.until("the session on the disk", |_| Window::saved_in(&dir).iter().any(|c| c.get("errand").is_none()));
+    let kept = w.saved().into_iter().find(|c| c["title"] == "grow a tail").unwrap();
+    assert_eq!((&kept["folder"], kept.get("errand")), (&json!(den), None));
+    w.click("undo");
+    w.until("the file to go", |_| !den.join("tail.txt").exists());
+
+    // The session goes on in the project.
+    w.say("and now?");
+    w.until("the answer", |_| std::fs::read_to_string(dir.join("pi.log")).unwrap().lines().any(|l| l.starts_with(&format!("{} --mode", den.display()))));
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+
+    // Once more, and then not at all.
+    w.click("tasks");
+    w.click("run again");
+    w.until("the new result", |h| h.query_by_label_contains("open look around twice").is_some() && h.query_by_label("run again").is_some());
+    w.click("throw away");
+    w.click("throw it away");
+    w.until("the session to go", |h| h.query_by_label_contains("open look around").is_none());
+    w.until("the copies to go", |_| copies() == 0 && std::fs::read_dir(dir.join("data/tasks")).unwrap().next().is_none());
+
+    // One can be stopped, and one that was cut off says so.
+    w.h.get_by_role(egui::accesskit::Role::MultilineTextInput).focus();
+    w.write("slow one");
+    w.h.key_press(Key::Enter);
+    w.click("start tasks");
+    w.see("the model works");
+    w.click("stop the task");
+    w.see("open slow one: not done");
+    w.see("stopped by you");
+    w.click("run again");
+    w.see("the model works");
+    drop(w);
+    let mut w = Window::with_config(dir.clone(), config);
+    w.see("ready");
+    w.click("tasks");
+    w.see("Huli was closed before it was done");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    w.write("/tasks grow a tail");
+    w.h.key_press(Key::Enter);
+    w.click("tasks");
+    w.see("task 1: grow a tail");
+}
+
+#[test]
+#[ignore = "needs the pi coding agent and bubblewrap"]
+fn the_real_agent_does_tasks_and_repairs_what_the_check_finds() {
+    let (port, seen) = fake_server();
+    let mut w = Window::project("real-tasks", port, Some("pi"));
+    w.patience = Duration::from_secs(25);
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
+    // It passes at first, then it finds the tail, until there are paws.
+    let check = "#!/bin/sh\necho x > made.txt\n[ -e tail.txt ] || exit 0\n[ -e paws.txt ] && exit 0\necho 'repair: write {\"path\":\"paws.txt\",\"content\":\"four\\n\"}'\nexit 1\n";
+    std::fs::write(den.join("check.sh"), check).unwrap();
+    std::fs::write(den.join("long.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\n").unwrap();
+    let _ = commit_all(&den);
+    w.see("ready");
+    w.click("tasks");
+    let y = w.h.get_by_label("check").rect().center().y;
+    w.h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| (n.rect().center().y - y).abs() < 8.0).unwrap().focus();
+    w.write("sh check.sh");
+    let outside = dir.join("outside.txt");
+    let all = [
+        ("write", json!({"path": "tail.txt", "content": "red\n"})),
+        ("edit", json!({"path": "long.txt", "edits": [{"oldText": "1\n", "newText": "one\n"}]})),
+        ("write", json!({"path": outside, "content": "no"})),
+        ("bash", json!({"command": "rm check.sh; git commit -qam x; echo bash > bash.txt; git checkout check.sh || git show HEAD:check.sh > check.sh"})),
+    ];
+    let lines: Vec<_> = all.iter().map(|(tool, args)| format!("{tool} {args}")).collect();
+    w.h.get_by_role(egui::accesskit::Role::MultilineTextInput).focus();
+    w.write(&format!("turns {}\n{}", lines.len(), lines.join("\n")));
+    w.h.key_press(Key::Enter);
+    w.click("start tasks");
+    w.see("check passed");
+    w.until("the session on the disk", |_| Window::saved_in(&dir).first().is_some_and(|c| c["errand"]["open"] == false));
+    let chat = w.saved().remove(0);
+    let errand = &chat["errand"];
+    assert_eq!((&errand["tries"], &errand["check"]["before"]), (&json!(1), &json!(true)), "{chat:#}");
+    let files: Vec<_> = errand["files"].as_array().unwrap().iter().map(|f| f["path"].as_str().unwrap()).collect();
+    assert_eq!(files, ["bash.txt", "long.txt", "paws.txt", "tail.txt"]);
+    assert!(!outside.exists() && !den.join("tail.txt").exists() && !den.join("made.txt").exists());
+    let asked = seen.chats.lock().unwrap()[0]["messages"][0]["content"].to_string();
+    assert!(asked.contains("You work alone on this task"), "{asked}");
+
+    // The user has changed another line of the same file meanwhile.
+    std::fs::write(den.join("long.txt"), "1\n2\n3\n4\n5\n6\n7\n8\nnine\n").unwrap();
+    w.click("keep");
+    w.see("kept: 4 files changed in your project");
+    assert_eq!(std::fs::read_to_string(den.join("long.txt")).unwrap(), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
+    assert!(den.join("paws.txt").exists() && !den.join("made.txt").exists());
+
+    // The real agent goes on with the session in the project.
+    w.click("conversations");
+    w.h.run_steps(2);
+    w.click("conversations");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    let id = chat["title"].as_str().unwrap().to_owned();
+    w.click(&id);
+    w.say("use bash {\"command\":\"pwd\"}");
+    w.click("allow once");
+    w.see(&format!("echo: {}", den.canonicalize().unwrap().display()));
+    w.until("the end", |h| h.query_by_label("stop").is_none());
 }

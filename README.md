@@ -33,6 +33,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - **Undo.** One click puts the files back as they were before the model changed them.
 - **Works alone, within limits.** In "auto" the model edits the project without asking, and its commands run in a
   sandbox: no internet, and write access only to the project.
+- **A queue for your tasks.** Write down what has to be done and go away. The model does one after the other, each in its own
+  copy of the project, and Huli runs your tests on the result. Your files only change when you keep it.
 - **Careful with context.** Short instructions, helpers for side tasks and automatic summaries leave more
   room for your work, which matters with a local model.
 - **Native.** One program of 17 MB, made with [egui](https://github.com/emilk/egui). No Electron and no web view.
@@ -116,6 +118,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - One page shows every tool and skill of the model, and which of them work without asking
 - Three levels of access: ask before everything, work alone in a sandbox, or full access
 - `/plan` for larger work: check the steps first, then let the model do them one by one
+- Tasks that the model does alone while you do something else. Each works in its own copy, your tests run before and after it, and the model repairs what it broke. Then you keep the result or throw it away
 - Helpers that search the project or review your changes without filling the conversation
 - Shows the output of a command while it runs, opens a long one to its full height, and Stop also ends everything the model started
 - Warns when your work is not saved in git
@@ -174,7 +177,7 @@ sudo pacman -S --needed git rust curl fontconfig ttf-jetbrains-mono-nerd ripgrep
 |---|---|
 | [RustingStrata](https://github.com/RustingStudio/RustingStrata) and a GGUF model | the model server |
 | [pi](https://pi.dev), `ripgrep`, `fd` | Code mode |
-| `bubblewrap` | the sandbox of the "auto" access |
+| `bubblewrap` | the sandbox of the "auto" access and of tasks |
 | `curl` | web search |
 | `poppler`, `grim` and `slurp`, `ffmpeg` | optional: PDFs, screenshots, videos |
 
@@ -271,6 +274,26 @@ a list of steps. Change, remove or add steps, or write what should be different.
 gets one step after the other, with the same questions as always, and checks the result at the end. The plan
 pauses when you stop or deny something, or when the model is stuck.
 
+#### Tasks
+
+The list icon at the side, or `/tasks`, opens the page for tasks. Write one and press Enter, or paste a list with `-` before each.
+"start tasks" lets the model do them one after the other. Small ones with a clear end work best.
+
+- **Each task has its own copy of the project**, made by git from your last commit. What you have not committed is not in it. Files that git
+  ignores come along when the disk can share them (btrfs, XFS), otherwise only `.venv`, `venv` and `node_modules`.
+- **Nobody is asked.** The model may change everything in its copy. Commands run in the sandbox, without internet. What it may not do is
+  refused, and it says so in its report. It can only search the web when that is switched on.
+- **The check** is a command such as `cargo test`. Huli guesses it, and you can change it. It runs before the model starts and after
+  it is done. If the task broke it, the model gets the output and up to two more tries.
+- **Then it is yours.** A click on a task shows the conversation and every change. You can also write what should be different. "keep" brings the
+  changes into your project, without a commit, and "undo" takes them back. When you have changed other lines of the same files since, both stay. When it is
+  the same place, Huli names the file and changes nothing.
+
+Your own chats go first. A task ends after an hour at the latest, and the tasks pause when two in a row fail. After a start of Huli they
+wait until you start them again. Tasks need a git repository with a commit, and the check needs `bubblewrap`.
+
+#### More
+
 The model can give a side task to a helper, such as "use a helper to find where prices are calculated"
 or "let a helper review my changes". A helper starts without the conversation, only reads, and gives back
 a short answer, so the context stays small. It knows the changes that are not committed when it reviews.
@@ -356,6 +379,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 |---|---|
 | `/new`, `/clear` | start a new chat or session with an empty context, the old one stays in the list |
 | `/plan add a login` | in Code mode: make a plan first, and start it when you agree |
+| `/tasks add a test for the empty list` | in Code mode: add a task for the model to do alone. Without a text it opens the page |
 | `/web` | let the model search the web, or not any more |
 | `/preset teacher` | choose who the model is in this chat, with a list of all presets |
 | `/thinking low` | set the thinking to one of the levels of your model |

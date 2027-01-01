@@ -7,6 +7,7 @@ use crate::notes::Note;
 use crate::plan::Plan;
 use crate::presets;
 use crate::skills;
+use crate::tasks::{Errand, Queue};
 use crate::theme::{self, Changes};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -184,6 +185,9 @@ pub struct Chat {
     /// It stays at the top of the list.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// It works on a task from the queue, in a copy of the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub errand: Option<Errand>,
 }
 
 /// What is written in a message box and not sent.
@@ -225,7 +229,13 @@ impl Chat {
             preset: None,
             unread: false,
             pinned: false,
+            errand: None,
         }
+    }
+
+    /// The project of a session, also when it works in a copy of it.
+    pub fn project(&self) -> Option<&PathBuf> {
+        self.errand.as_ref().map(|e| &e.project).or(self.folder.as_ref())
     }
 
     /// A new chat with this many of the messages. Both have the same copies of the files.
@@ -656,6 +666,15 @@ impl Paths {
         self.data.join("unsent.json")
     }
 
+    fn queue(&self) -> PathBuf {
+        self.data.join("queue.json")
+    }
+
+    /// Where the copies for a task are.
+    pub fn copy(&self, id: &str) -> PathBuf {
+        self.data.join("tasks").join(id)
+    }
+
     fn mode(&self) -> PathBuf {
         self.data.join("mode")
     }
@@ -743,6 +762,7 @@ enum Job {
     Config(Box<Config>),
     Mode(Mode),
     Unsent(Vec<Unsent>),
+    Queue(Box<Queue>),
     /// Reads the skills and the presets, and tells when something has changed.
     Skills,
     Preset(Box<presets::Preset>),
@@ -764,6 +784,11 @@ impl Disk {
             let (chats, problems) = load_chats(&paths.chats());
             events.send(Event::ChatsLoaded(chats));
             events.send(Event::Unsent(load_unsent(&paths)));
+            match fs::read(paths.queue()).map(|b| serde_json::from_slice(&b)) {
+                Ok(Ok(queue)) => events.send(Event::Queue(queue)),
+                Ok(Err(e)) => events.send(Event::Problem(format!("the saved tasks cannot be read: {e}"))),
+                Err(_) => {}
+            }
             if let Some(p) = problems {
                 events.send(Event::Problem(p));
             }
@@ -813,11 +838,13 @@ impl Disk {
                     Job::Unsent(all) => {
                         serde_json::to_vec_pretty(all).map_err(io::Error::other).and_then(|b| write(&paths.unsent(), &b))
                     }
+                    Job::Queue(all) => serde_json::to_vec_pretty(all).map_err(io::Error::other).and_then(|b| write(&paths.queue(), &b)),
                     Job::Mode(m) => write(&paths.mode(), if *m == Mode::Code { b"code\n" } else { b"chat\n" }),
                 };
                 if let Err(e) = result {
                     let what = match job {
                         Job::Save(_) => "save the chat",
+                        Job::Queue(_) => "save the tasks",
                         Job::Unsent(_) => "save the text that is not sent",
                         Job::Delete(_) => "delete the chat",
                         Job::Remove(_) => "delete the copy of a file",
@@ -876,6 +903,10 @@ impl Disk {
 
     pub fn save_unsent(&self, all: Vec<Unsent>) {
         self.send(Job::Unsent(all));
+    }
+
+    pub fn save_queue(&self, queue: &Queue) {
+        self.send(Job::Queue(Box::new(queue.clone())));
     }
 
     pub fn save_mode(&self, mode: Mode) {

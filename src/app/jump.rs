@@ -59,7 +59,7 @@ impl App {
         let words = words.trim().to_lowercase();
         let chats = self.chats.iter().filter(|c| Some(&c.id) != self.current.as_ref()).map(|c| Place {
             name: c.title.clone(),
-            about: c.folder.as_deref().map(super::view::short).unwrap_or_default(),
+            about: c.project().map(|p| super::view::short(p)).unwrap_or_default(),
             kind: if c.folder.is_some() { "session" } else { "chat" },
             target: Target::Chat(c.id.clone()),
         });

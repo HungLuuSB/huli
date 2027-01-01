@@ -18,6 +18,7 @@ enum Action {
     Presets,
     Preset(String),
     Plan,
+    Tasks,
     Web,
     Compact,
     AutoCompacts,
@@ -41,13 +42,14 @@ enum Action {
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 23] = [
+const ALL: [(&str, &str, Action); 24] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/go", "find a chat, a file or a command by its name, also with ctrl+k", Action::Go),
     ("/thinking", "choose how long the model thinks", Action::Think),
     ("/preset", "choose who the model is: instructions and parameters under one name", Action::Presets),
     ("/plan", "in code mode: make a plan first, and start it when you agree", Action::Plan),
+    ("/tasks", "in code mode: let the model do several things alone, each in its own copy of the project", Action::Tasks),
     ("/web", "let the model search the web, or not any more", Action::Web),
     ("/theme", "choose the colors", Action::Themes),
     ("/layout", "choose where things are", Action::Layouts),
@@ -355,6 +357,7 @@ impl App {
             Action::Compact => self.compact(String::new()),
             Action::Context => self.view.usage = true,
             Action::Commit => self.toggle_commit(),
+            Action::Tasks => self.toggle_tasks(),
             Action::Go => {
                 self.view.jumping = Some(Default::default());
                 self.view.focus_input = false; // the box takes the cursor

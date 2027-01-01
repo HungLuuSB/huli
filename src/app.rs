@@ -5,6 +5,7 @@ mod commit;
 mod extension;
 mod jump;
 mod preset;
+mod queue;
 mod rail;
 mod setup;
 mod tabs;
@@ -25,6 +26,7 @@ use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::shell::{self, Shell};
 use crate::skills::Skills;
 use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, Paths, Role, Sampling, Thinking, Tool, Unsent, expand, last_mode, list, title};
+use crate::tasks;
 use crate::theme;
 use crate::tree;
 use crate::undo;
@@ -95,6 +97,18 @@ pub enum Event {
     Problem(String),
     /// What a command of the user puts out: its chat, its number there, and the output.
     Shell(String, String, shell::Output),
+    /// The tasks that waited when Huli closed.
+    Queue(tasks::Queue),
+    /// Whether tasks can work in a project, and the command that most likely tests it.
+    About(PathBuf, bool, String),
+    /// The copy of a project for a task, with the commit it was made from.
+    Copied(String, PathBuf, Result<(PathBuf, String), String>),
+    /// What the check of a task puts out.
+    Checked(u64, String, shell::Output),
+    /// The files that a task has changed.
+    Touched(String, Vec<tasks::Touched>),
+    /// The result of a task was taken over into the project.
+    Kept(String, Result<tasks::Kept, String>),
 }
 
 /// The chat a draft belongs to. `None` is the new chat, and an empty id the new session.
@@ -114,6 +128,7 @@ impl Events {
             e,
             Event::Chat(_, Update::Text(_) | Update::Thinking(_))
                 | Event::Shell(_, _, shell::Output { failed: None, .. })
+                | Event::Checked(_, _, shell::Output { failed: None, .. })
                 | Event::Agent(_, agent::Update::Text(_) | agent::Update::Thinking(_) | agent::Update::Piece | agent::Update::Output(..))
         );
         if self.tx.send(e).is_ok() {
@@ -250,6 +265,8 @@ enum Part {
     Planning,
     /// It does one step.
     Step,
+    /// It works alone on a task from the queue.
+    Task,
 }
 
 pub struct App {
@@ -324,6 +341,7 @@ pub struct App {
     problem: Option<String>,
     /// Something that went well, shown for a moment.
     said: Option<(Cow<'static, str>, Instant)>,
+    tasks: queue::Tasks,
     view: view::ViewState,
 }
 
@@ -384,6 +402,7 @@ impl App {
             running: BTreeMap::new(),
             problem,
             said: None,
+            tasks: queue::Tasks::default(),
             view,
         }
     }
@@ -463,11 +482,18 @@ impl App {
                     let known: Vec<_> = self.chats.iter().map(|c| c.id.clone()).collect();
                     self.chats.extend(saved.into_iter().filter(|c| !known.contains(&c.id)));
                     if self.folder.is_none() {
-                        self.folder = self.chats.iter().find_map(|c| c.folder.clone());
+                        self.folder = self.chats.iter().find_map(|c| c.project().cloned());
                     }
+                    self.resume_tasks();
                 }
                 Event::Unsent(all) => self.restore(all),
                 Event::Shell(chat, tool, output) => self.ran(&chat, &tool, output),
+                Event::Queue(all) => self.saved_queue(all),
+                Event::About(project, can, guess) => self.about_project(project, can, guess),
+                Event::Copied(id, project, copy) => self.copied(&id, project, copy),
+                Event::Checked(number, id, output) => self.checked(number, &id, output),
+                Event::Touched(id, files) => self.touched(&id, files),
+                Event::Kept(id, result) => self.kept(&id, result),
                 Event::Skills(s) => self.skills = s,
                 Event::Presets(p) => {
                     self.view.preset_drafts.retain(|name, _| p.all.iter().any(|p| p.name == *name));
@@ -498,6 +524,7 @@ impl App {
                     // It may have written the record of its deleted session again.
                     if let Some(chat) = self.deleted.remove(&id) {
                         self.disk.delete(&chat);
+                        self.ended(&chat);
                     }
                 }
                 Event::Web(id, question, result) if self.active.as_ref().is_some_and(|a| a.id == id) => self.brought(&question, result),
@@ -510,6 +537,7 @@ impl App {
                 }
                 Event::Listed(..) => {}
                 Event::Git(folder, git, changes) => {
+                    self.look_again(&folder);
                     if let Some((_, known)) = self.git.as_mut().filter(|(f, _)| *f == folder) {
                         *known = Some(git);
                         self.changes = changes;
@@ -554,6 +582,10 @@ impl App {
             }
         }
         self.hear_extensions();
+        self.watch_task();
+        if self.active.is_none() && self.waiting.is_empty() {
+            self.next_task();
+        }
     }
 
     /// Puts back what was not sent when Huli closed.
@@ -651,7 +683,7 @@ impl App {
 
     /// Whether the open chat is being answered or waits for that, or runs a command.
     fn is_busy(&self) -> bool {
-        self.current.as_deref().is_some_and(|id| self.is_active(id) || self.is_waiting(id) || self.is_running(id))
+        self.current.as_deref().is_some_and(|id| self.is_active(id) || self.is_waiting(id) || self.is_running(id) || self.is_prepared(id))
     }
 
     fn mode(&self) -> Mode {
@@ -781,7 +813,7 @@ impl App {
     /// The folders of the last sessions.
     fn projects(&self) -> Vec<PathBuf> {
         let mut all: Vec<PathBuf> = Vec::new();
-        for f in self.folder.iter().chain(self.chats.iter().filter_map(|c| c.folder.as_ref())) {
+        for f in self.folder.iter().chain(self.chats.iter().filter_map(Chat::project)) {
             if !all.contains(f) {
                 all.push(f.clone());
             }
@@ -908,8 +940,8 @@ impl App {
         let (skip, now) = (mark.len(), format!("{mark}{typed}"));
         let (mut at, first) = self.view.recalled.take().filter(|r| r.2 == now).map_or((0, now.clone()), |r| (r.0, r.1));
         let (mark, typed) = first.split_at(skip);
-        let project = self.project();
-        let messages = self.chats.iter().filter(|c| c.folder.as_ref() == project).flat_map(|c| c.messages.iter().rev());
+        let project = self.home();
+        let messages = self.chats.iter().filter(|c| c.project() == project.as_ref()).flat_map(|c| c.messages.iter().rev());
         let mut runs: Vec<_> = messages
             .filter(|m| m.role == Role::User)
             .flat_map(|m| m.tools.iter().map(|t| (m.at, t.args["command"].as_str().unwrap_or_default())))
@@ -1001,7 +1033,7 @@ impl App {
         if self.own_command().is_some() {
             return self.run_command();
         }
-        if self.remember() || self.call_extension() {
+        if self.remember() || self.write_tasks() || self.call_extension() {
             return;
         }
         if self.question().is_some_and(|q| q.tool == agent::ASK) {
@@ -1397,6 +1429,7 @@ impl App {
             }
             return;
         }
+        self.next_task();
     }
 
     fn start_agent(&mut self, w: Waiting, folder: PathBuf) {
@@ -1414,7 +1447,7 @@ impl App {
             }
         };
         let undo = turn.map(|t| self.paths.undo(&w.chat).join(t.to_string()));
-        let job = agent::Job { undo, ..self.job(folder, self.paths.session(&w.chat), task, Some(&w.chat)) };
+        let job = agent::Job { undo, alone: w.part == Part::Task, ..self.job(folder, self.paths.session(&w.chat), task, Some(&w.chat)) };
         self.next_id += 1;
         self.active = Some(Active {
             id: self.next_id,
@@ -1463,6 +1496,7 @@ impl App {
             sampling: c.sampling.clone(),
             web: c.web,
             memory: chat.map(|id| self.told(id)).unwrap_or_default() + &c.remembered(),
+            alone: false,
             helper: false,
             changes: false,
             undo: None,
@@ -1676,7 +1710,10 @@ impl App {
                 events.send(Event::Counted(id, turn, lines));
             });
         }
-        self.mark(&a.chat);
+        let task = a.part == Part::Task;
+        if !task {
+            self.mark(&a.chat);
+        }
         self.touch(&a.chat);
         self.check_git();
         if lost.is_some() {
@@ -1698,9 +1735,10 @@ impl App {
             self.waiting.push_front(Waiting { chat: a.chat.clone(), compact: None, part: Part::None });
         } else {
             self.give_back(&a.chat, steers);
-            if !self.go_on(&a) {
+            if !task && !self.go_on(&a) {
                 self.tell(&a);
             }
+            self.worked(&a);
         }
         self.next();
     }
@@ -1708,7 +1746,7 @@ impl App {
     /// Whether changes of the agent in the open session can be undone, or done again.
     fn can_undo(&self, redo: bool) -> bool {
         let Some(chat) = self.current_chat() else { return false };
-        !self.undoing && !self.is_active(&chat.id) && !self.is_waiting(&chat.id) && chat.changed_last(redo).is_some()
+        !self.undoing && !self.is_active(&chat.id) && !self.is_waiting(&chat.id) && !self.is_prepared(&chat.id) && chat.changed_last(redo).is_some()
     }
 
     /// Takes back what the agent changed in its last turn, or brings that back.
@@ -1736,6 +1774,7 @@ impl App {
                 }
                 self.disk.save(chat);
                 self.check_git();
+                self.check_again(id);
             }
             Ok(undo::Outcome::Changed(_)) if self.current.as_deref() != Some(id) => {}
             Ok(undo::Outcome::Changed(files)) => {
@@ -1857,6 +1896,10 @@ impl App {
                 a.questions.clear();
             }
             let Some(q) = a.questions.front() else { return };
+            if a.part == Part::Task && q.tool == agent::ASK {
+                self.tell_model(None);
+                continue;
+            }
             let (allowed, failed) = (self.allowed.get(&a.chat), self.failed.get(&a.chat));
             let known = q.scope().is_some_and(|s| allowed.is_some_and(|all| all.contains(&s)));
             let again = q.input["command"].as_str().is_some_and(|c| failed.is_some_and(|all| all.contains(c)));
@@ -1868,6 +1911,7 @@ impl App {
                 _ if q.tool == agent::ASK => None,
                 // It can only read, and asks by itself for everything else.
                 _ if q.tool == agent::HELPER => Some(Answer::Allow),
+                _ if a.part == Part::Task => Some(rules::alone(q, &self.config, self.view.sandbox)),
                 _ if a.part == Part::Planning && changes => Some(Answer::Plan),
                 _ if known => Some(Answer::Allow),
                 Work::Agent(_) => rules::answer(q, &self.config, self.view.sandbox, again),
@@ -2216,6 +2260,9 @@ impl App {
         if let Some(shell) = self.shells.get_mut(&id) {
             return shell.stop();
         }
+        if self.stop_preparing(&id) {
+            return;
+        }
         if let Some(a) = &mut self.active
             && a.chat == id
             && let Work::Agent(agent) = &a.work
@@ -2306,6 +2353,10 @@ impl App {
     }
 
     fn delete(&mut self, id: &str) {
+        if self.is_keeping(id) {
+            return;
+        }
+        self.delete_copy(id);
         self.waiting.retain(|w| w.chat != id);
         self.allowed.remove(id);
         self.failed.remove(id);
@@ -2656,6 +2707,7 @@ impl Drop for App {
     /// Keeps what was written so far when the window closes.
     fn drop(&mut self) {
         self.waiting.clear();
+        self.end_checks();
         // All at once, so that closing waits for the slowest one only.
         self.running.values_mut().for_each(Running::stop);
         let shells = std::mem::take(&mut self.shells);

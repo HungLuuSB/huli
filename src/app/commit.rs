@@ -57,7 +57,7 @@ fn clean(message: &str) -> String {
 
 impl App {
     pub fn can_commit(&self) -> bool {
-        self.project().is_some() && !self.changes.is_empty()
+        self.project().is_some() && self.current_chat().is_none_or(|c| c.errand.is_none()) && !self.changes.is_empty()
     }
 
     /// Opens the box for a commit, or closes it.
