@@ -22,6 +22,7 @@ pub mod server;
 pub mod shell;
 pub mod skills;
 pub mod store;
+pub mod tasks;
 pub mod theme;
 pub mod tree;
 pub mod ui;

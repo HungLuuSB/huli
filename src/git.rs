@@ -13,7 +13,7 @@ pub enum Git {
 }
 
 /// What git prints for this, if it works.
-fn git(folder: &Path, args: &[&str]) -> Option<Vec<u8>> {
+pub fn run(folder: &Path, args: &[&str]) -> Option<Vec<u8>> {
     let out = Command::new("git")
         // Neither run a program that the repository names, nor write into it.
         .args(["-c", "core.fsmonitor=false", "--no-optional-locks"])
@@ -27,8 +27,8 @@ fn git(folder: &Path, args: &[&str]) -> Option<Vec<u8>> {
 }
 
 /// A folder that a repository around it ignores is not kept by it.
-fn is_ignored(folder: &Path) -> bool {
-    git(folder, &["check-ignore", "-q", "."]).is_some()
+pub fn is_ignored(folder: &Path) -> bool {
+    run(folder, &["check-ignore", "-q", "."]).is_some()
 }
 
 /// A file that differs from the last commit, or a new folder with a "/" at its end.
@@ -72,9 +72,9 @@ pub fn uncommitted(folder: &Path) -> Vec<Change> {
 
 fn status(folder: &Path, more: &[&str]) -> Option<Vec<Change>> {
     let args = [&["status", "--porcelain", "-z"], more, &["--", "."]].concat();
-    let out = git(folder, &args).filter(|_| !is_ignored(folder))?;
+    let out = run(folder, &args).filter(|_| !is_ignored(folder))?;
     // Git names the files from the top of the repository.
-    let top = git(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default();
+    let top = run(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default();
     Some(changed(&String::from_utf8_lossy(&out), String::from_utf8_lossy(&top).trim_end_matches('\n')))
 }
 
@@ -112,7 +112,7 @@ const MOST_SAID: usize = 30;
 /// Commits exactly these files as they are now. What else was made ready for a commit stays so.
 pub fn commit(folder: &Path, message: &str, files: &[Change]) -> Result<(), String> {
     // Git has to know a new file before it can be named.
-    let known = git(folder, &["ls-files", "-z"]).unwrap_or_default();
+    let known = run(folder, &["ls-files", "-z"]).unwrap_or_default();
     let known: std::collections::HashSet<&[u8]> = known.split(|b| *b == 0).collect();
     let new: Vec<&Change> = files.iter().filter(|f| f.new && !known.contains(f.path.as_bytes())).collect();
     if !new.is_empty() {
@@ -130,7 +130,7 @@ const DESCRIBED: usize = 12_000;
 
 /// What these files change, as text for the model that writes the message of their commit.
 pub fn describe(folder: &Path, files: &[Change]) -> String {
-    let text = |args: &[&str]| git(folder, args).map(|o| String::from_utf8_lossy(&o).into_owned()).unwrap_or_default();
+    let text = |args: &[&str]| run(folder, args).map(|o| String::from_utf8_lossy(&o).into_owned()).unwrap_or_default();
     let mut out = String::new();
     let earlier = text(&["log", "-5", "--format=- %s"]);
     if !earlier.is_empty() {
@@ -180,7 +180,7 @@ fn changed(status: &str, top: &str) -> Vec<Change> {
 
 /// A file as it is in the last commit.
 pub fn before(folder: &Path, path: &str) -> Option<String> {
-    String::from_utf8(git(folder, &["cat-file", "blob", &format!("HEAD:./{path}")])?).ok()
+    String::from_utf8(run(folder, &["cat-file", "blob", &format!("HEAD:./{path}")])?).ok()
 }
 
 /// Characters of changes that are worth reading at once.
@@ -188,7 +188,7 @@ const LONGEST: usize = 30_000;
 
 /// The changes that are not committed, as text for the model.
 pub fn changes(folder: &Path) -> String {
-    let text = |args: &[&str]| git(folder, args).map(|o| String::from_utf8_lossy(&o).into_owned());
+    let text = |args: &[&str]| run(folder, args).map(|o| String::from_utf8_lossy(&o).into_owned());
     let Some(new) = text(&["ls-files", "--others", "--exclude-standard"]).filter(|_| !is_ignored(folder)) else {
         return "This folder has no git repository, so nobody knows what has changed.".into();
     };
