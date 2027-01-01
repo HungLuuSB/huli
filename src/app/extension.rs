@@ -1116,7 +1116,8 @@ impl Pen<'_> {
             return;
         }
         let hot = ui.rect_contains_pointer(r);
-        if hot || e.on {
+        // A song that plays has another color, so that only the one under the pointer looks chosen.
+        if hot || e.on && !tall {
             ui.painter().rect_filled(r.expand2(vec2(6.0, 0.0)), t.radius * 0.6, t.surface);
         }
         let mut left = r.left();
