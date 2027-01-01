@@ -209,8 +209,13 @@ fn snapshot(top: &Path) -> Result<String, String> {
     let head = line(tell(top, &["rev-parse", "HEAD"])?);
     let place = |name: &str| tell(top, &["rev-parse", "--git-path", name]).map(|p| top.join(line(p)));
     let (index, own) = (place("index")?, place(&format!("huli-index-{}-{:?}", std::process::id(), std::thread::current().id()))?);
-    // With the known state of the files it does not have to read all of them.
-    let _ = fs::copy(index, &own);
+    // With the known state of the files it does not have to read all of them. The time of the index tells git
+    // which files may have changed right after it was written, so the copy needs the same.
+    let time = index.metadata().and_then(|m| m.modified());
+    let same = time.and_then(|t| fs::copy(&index, &own).and_then(|_| fs::File::options().write(true).open(&own)?.set_modified(t)));
+    if same.is_err() {
+        let _ = fs::remove_file(&own);
+    }
     let tree = tell_with(top, &["add", "-A"], Some(&own)).and_then(|_| tell_with(top, &["write-tree"], Some(&own)));
     let _ = fs::remove_file(&own);
     let tree = line(tree?);
@@ -630,6 +635,24 @@ mod tests {
         remove(&den, &dir.join("tasks/1"));
         assert!(!dir.join("tasks/1").exists());
         assert_eq!(line(tell(&den, &["worktree", "list"]).unwrap()).lines().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_change_right_after_a_commit_is_seen() {
+        let (dir, den) = project("soon");
+        let git = |args: &[&str]| tell(&den, &[&["-c", "user.name=t", "-c", "user.email=t@t"], args].concat()).unwrap();
+        // Both in one second, which is as exact as git is, and the same size.
+        let part = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().subsec_millis();
+        while part() > 300 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::write(den.join("b.txt"), "ape\n").unwrap();
+        git(&["commit", "-qam", "x"]);
+        fs::write(den.join("b.txt"), "cat\n").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1050));
+        let now = snapshot(&dir.join("wood")).unwrap();
+        assert_eq!(line(git(&["show", &format!("{now}:den/b.txt")])), "cat");
         fs::remove_dir_all(dir).unwrap();
     }
 
