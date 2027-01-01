@@ -211,6 +211,12 @@ enum Choice {
 }
 
 impl Active {
+    /// How long it has been thinking. Never 0, which means that nobody measured it: the thoughts and
+    /// the answer can arrive together.
+    fn thought(&self) -> u64 {
+        self.first.map_or(0, |t| (t.elapsed().as_millis() as u64).max(1))
+    }
+
     /// Another piece of the reply came.
     fn count(&mut self, m: &mut Message) {
         self.tokens += 1;
@@ -1621,7 +1627,7 @@ impl App {
                 a.count(m);
                 a.calling = tool;
                 if m.think_ms == 0 && !m.thinking.is_empty() {
-                    m.think_ms = a.first.map_or(0, |t| t.elapsed().as_millis() as u64);
+                    m.think_ms = a.thought();
                 }
             }
             (U::Piece, Some(m)) => a.count(m),
@@ -1632,7 +1638,7 @@ impl App {
             (U::Text(s), Some(m)) => {
                 a.count(m);
                 if m.text.is_empty() && !m.thinking.is_empty() {
-                    m.think_ms = a.first.map_or(0, |t| t.elapsed().as_millis() as u64);
+                    m.think_ms = a.thought();
                 }
                 m.text += &s;
             }
@@ -1644,7 +1650,7 @@ impl App {
                 m.context = context;
                 m.per_second = if s > 0.0 { m.tokens as f32 / s } else { 0.0 };
                 if m.think_ms == 0 && !m.thinking.is_empty() {
-                    m.think_ms = (s * 1000.0) as u64;
+                    m.think_ms = ((s * 1000.0) as u64).max(1);
                 }
                 m.cut = cut;
                 m.error = error;
@@ -2192,14 +2198,14 @@ impl App {
             Update::Thinking(s) => m.thinking += &s,
             Update::Text(s) => {
                 if m.text.is_empty() && !m.thinking.is_empty() {
-                    m.think_ms = a.first.map_or(0, |t| t.elapsed().as_millis() as u64);
+                    m.think_ms = a.thought();
                 }
                 m.text += &s;
             }
             Update::Tools(tools) => {
                 a.used += tools.len();
                 if m.think_ms == 0 && !m.thinking.is_empty() {
-                    m.think_ms = a.first.map_or(0, |t| t.elapsed().as_millis() as u64);
+                    m.think_ms = a.thought();
                 }
                 m.tools = tools;
             }
@@ -2239,7 +2245,7 @@ impl App {
                     m.per_second = a.tokens as f32 / s;
                 }
                 if m.think_ms == 0 && !m.thinking.is_empty() {
-                    m.think_ms = (s * 1000.0) as u64;
+                    m.think_ms = ((s * 1000.0) as u64).max(1);
                 }
             }
         }
