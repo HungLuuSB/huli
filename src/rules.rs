@@ -1,6 +1,6 @@
 //! Decides which of the agent's wishes need an answer from the user.
 
-use crate::agent::{Answer, HELPER, Question};
+use crate::agent::{ASK, Answer, HELPER, Question};
 use crate::store::{Access, Config};
 use crate::web;
 use serde_json::json;
@@ -48,7 +48,7 @@ pub fn standing(tool: &str, config: &Config, sandbox: bool) -> &'static str {
     match tool {
         web::SEARCH | web::READ if !config.web => "off",
         // These can only read. Outside of the project they ask, except with full access.
-        "read" | "ls" | "find" | "grep" | HELPER => "allowed",
+        "read" | "ls" | "find" | "grep" | HELPER | ASK => "allowed",
         _ => match (free(&known), free(&new)) {
             (Some(Answer::Sandbox), _) => "in the sandbox",
             (Some(Answer::Allow), Some(Answer::Allow)) => "allowed",

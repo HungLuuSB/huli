@@ -78,7 +78,7 @@ impl App {
         let files = files.map(|f| Place { name: f.clone(), about: String::new(), kind: "file", target: Target::File(f.clone()) });
         // A command that goes on in the message box would replace what is written there.
         let blank = self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty());
-        let commands = self.all_commands().into_iter().filter(|c| c.ready && c.name != "/clear" && (blank || !self.goes_on(c)));
+        let commands = self.all_commands().into_iter().filter(|c| c.ready && !["/clear", "/go"].contains(&c.name.as_str()) && (blank || !self.goes_on(c)));
         let commands = commands.map(|c| Place { name: c.name.clone(), about: c.about.clone(), kind: "command", target: Target::Command(c) });
         let all = chats.chain(projects).chain(files).chain(commands);
         let mut all: Vec<(u8, Place)> = all.filter_map(|p| Some((rank(&words, &p.name, &p.about)?, p))).collect();

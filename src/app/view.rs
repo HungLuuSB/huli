@@ -3,7 +3,7 @@
 use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
 use super::jump::Jump;
 use super::{App, Choice, Mode, Progress};
-use crate::agent::{self, HELPER, installed};
+use crate::agent::{self, ASK, HELPER, installed};
 use crate::complete::Found;
 use crate::diff;
 use crate::files::{File, Kind as FileKind, Source};
@@ -148,6 +148,8 @@ pub struct ViewState {
     pub find: Option<Find>,
     /// Whether the open file shows only what has changed in it.
     pub compared: bool,
+    /// The question of the model that is open, and the marked choice.
+    choice: (String, Option<usize>),
     /// The box that finds places, while it is open.
     pub jumping: Option<Jump>,
     /// The note that is being written.
@@ -226,6 +228,7 @@ impl Default for ViewState {
             full: false,
             find: None,
             compared: false,
+            choice: Default::default(),
             jumping: None,
             noting: None,
             in_sight: 0..0,
@@ -669,7 +672,7 @@ impl App {
                 self.open(None);
             }
             ui.add_space(4.0);
-            input(ui, &mut self.view.search, "search", width).on_hover_text("words in the messages of these chats. ctrl+k finds chats, files and commands by their name");
+            input(ui, &mut self.view.search, "search", width);
             ui.add_space(4.0);
         });
         self.chat_list(ui);
@@ -1775,6 +1778,7 @@ impl App {
         let commands = self.commands();
         let hint = match self.view.mode {
             Mode::Chat => "message, or / for commands",
+            Mode::Code if self.question().is_some_and(|q| q.tool == ASK) => "write your own answer",
             Mode::Code if self.plan_open() => "write to change the plan",
             Mode::Code if self.can_steer() => "write to the model while it works",
             Mode::Code => "ask about the project, @ file, / command, ! terminal",
@@ -1892,6 +1896,7 @@ impl App {
                             _ if terminal && self.project().is_none() => "choose a folder first",
                             _ if terminal && busy => "commands can run when this is done",
                             _ if terminal => "",
+                            _ if steer && self.question().is_some_and(|q| q.tool == ASK) => "this answers the question",
                             _ if steer => "the model reads this before its next step",
                             (false, _) => "start the server to send",
                             _ if self.view.mode == Mode::Code && self.project().is_none() => "choose a folder first",
@@ -1928,6 +1933,9 @@ impl App {
     fn approval(&mut self, ui: &mut Ui) {
         let t = t();
         let Some(q) = self.question() else { return };
+        if q.tool == ASK {
+            return self.choose(ui);
+        }
         let place = match q.outside {
             true => short(Path::new(&q.path)),
             false => q.name.clone(),
@@ -2004,6 +2012,69 @@ impl App {
         if let Some(answer) = answer {
             let id = q.id.clone();
             self.answer(&id, answer);
+        }
+    }
+
+    /// A question of the model, with its choices. Another answer is written in the message box.
+    fn choose(&mut self, ui: &mut Ui) {
+        let t = t();
+        let Some(q) = self.question().cloned() else { return };
+        let choices = q.choices();
+        if self.view.choice.0 != q.id {
+            self.view.choice = (q.id.clone(), None);
+        }
+        let count = choices.len();
+        let mut mark = self.view.choice.1;
+        // The arrows and enter belong to the message box as soon as something is in it.
+        let free = self.has_nothing() && ui.memory(|m| m.has_focus(Id::unique("message")));
+        let [up, down, enter] = match free && count > 0 {
+            true => [Key::ArrowUp, Key::ArrowDown, Key::Enter].map(|k| ui.input_mut(|i| i.consume_key(Modifiers::NONE, k))),
+            false => [false; 3],
+        };
+        if up || down {
+            mark = Some(mark.map_or(if down { 0 } else { count - 1 }, |m| (m + if down { 1 } else { count - 1 }) % count));
+        }
+        let mut picked = mark.filter(|_| enter);
+        let mut skip = false;
+        panel(t.raised, t.accent, Margin::symmetric(14, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let height = ui.ctx().content_rect().height();
+            ScrollArea::vertical().id_salt("question").max_height(height * 0.2).show(ui, |ui| text(ui, q.input["question"].as_str().unwrap_or_default(), t.text, t.ink));
+            ScrollArea::vertical().id_salt("choices").max_height(height * 0.3).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (i, choice) in choices.iter().enumerate() {
+                    let width = ui.available_width();
+                    let job = egui::text::LayoutJob::simple((*choice).to_owned(), regular(t.text), t.ink, width - 44.0);
+                    let galley = ui.fonts_mut(|f| f.layout_job(job));
+                    let (r, response) = ui.allocate_exact_size(vec2(width, galley.size().y + 10.0), Sense::click());
+                    let on = mark == Some(i);
+                    response.widget_info(|| WidgetInfo::selected(egui::Role::RadioButton, true, on, *choice));
+                    let hot = on || response.hovered();
+                    ui.painter().rect_filled(r, t.radius * 0.6, if hot { t.line } else { t.surface });
+                    ui.painter().text(pos2(r.left() + 12.0, r.top() + 5.0), egui::Align2::LEFT_TOP, i + 1, regular(t.text), if hot { t.ink } else { t.accent });
+                    ui.painter().galley(r.min + vec2(32.0, 5.0), galley, t.ink);
+                    if on && (up || down) {
+                        response.scroll_to_me(None);
+                    }
+                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                skip = button("skip").kind(Kind::Small).show(ui).on_hover_text("the model decides, and says what it took").clicked();
+                let note = if count > 0 { "or write another answer below" } else { "write your answer below" };
+                ui.add(Label::new(RichText::new(note).size(t.small).color(t.muted)).selectable(false).truncate());
+            });
+        });
+        ui.add_space(4.0);
+        self.view.choice.1 = mark;
+        if let Some(choice) = picked.and_then(|i| choices.get(i)) {
+            self.tell_model(Some((*choice).to_owned()));
+        } else if skip {
+            self.tell_model(None);
         }
     }
 
@@ -3493,6 +3564,7 @@ fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
         }
         "bash" | RUN => (get("command").to_owned(), String::new()),
         HELPER => (get("task").to_owned(), String::new()),
+        ASK => (get("question").to_owned(), String::new()),
         web::SEARCH => (get("query").to_owned(), String::new()),
         web::READ => (get("url").to_owned(), String::new()),
         _ => (tool.args.to_string(), String::new()),
@@ -3509,6 +3581,7 @@ pub fn name_of(tool: &Tool) -> &str {
     match tool.name.as_str() {
         web::SEARCH => "search",
         web::READ => "open",
+        ASK => "asks",
         name => name,
     }
 }
@@ -3547,6 +3620,11 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
         _ if tool.denied => ("denied".into(), t.error),
         _ if tool.failed && tool.output.ends_with("stopped") => ("stopped".into(), t.muted),
         _ if !changes.is_empty() => (format!("+{} -{}", changed('+'), changed('-')), t.muted),
+        _ if tool.name == ASK && !tool.failed => {
+            let answer = if tool.output == agent::SKIPPED { "skipped" } else { tool.output.lines().next().unwrap_or_default() };
+            let short: String = answer.chars().take(40).collect();
+            (if short.len() < answer.len() { short + "…" } else { short }, t.accent)
+        }
         _ if tool.failed => ("failed".into(), t.error),
         _ => match written.map_or(tool.lines, |w| w.lines().count()) {
             1 => ("1 line".into(), t.muted),
@@ -3579,7 +3657,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     // The box, and what its button copies.
     let ((place, more), copied) = match () {
         _ if open && !changes.is_empty() => (notes.diff(ui, &what, &changes, height), ""),
-        _ if open && tool.done && (tool.name == HELPER || web::is_web(&tool.name)) => {
+        _ if open && tool.done && (tool.name == HELPER || tool.name == ASK || web::is_web(&tool.name)) => {
             // Text, not code: its lines are broken.
             let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();
             (markdown::diff_box(ui, &lines, height), tool.output.as_str())

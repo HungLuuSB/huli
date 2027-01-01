@@ -1237,8 +1237,12 @@ fn a_box_finds_chats_files_and_commands() {
     assert!(!w.shows("up and down to move"));
     w.write("!");
     assert_eq!(draft(&w), "not sent yet!");
-    // The arrows move the mark.
-    jump(&mut w, "set");
+    // The command opens it too, and the arrows move the mark.
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.write("/go");
+    w.h.key_press(Key::Enter);
+    w.see("up and down to move");
+    w.write("set");
     w.h.key_press(Key::ArrowDown);
     w.h.key_press(Key::ArrowUp);
     w.h.run_steps(2);
@@ -1920,6 +1924,68 @@ fn programs(dir: &Path) -> usize {
 
 #[test]
 #[ignore = "needs the pi coding agent"]
+fn the_model_can_ask_with_choices() {
+    let (port, seen) = fake_server();
+    let mut w = Window::project("choices", port, Some("pi"));
+    let dir = w.dir.clone();
+    drop(w);
+    // Also when nothing else asks.
+    let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Full, ..Default::default() };
+    w = Window::with_config(dir, config);
+    let question = json!({"question": "Where should the fox sleep?", "choices": ["in the den", "under a tree", " "]});
+    let answered = |w: &mut Window, text: &str| {
+        let text = format!("echo: {text}");
+        w.until(&text, |h| h.query_all_by_label_contains(&text).next().is_some() && h.query_by_label("stop").is_none());
+        w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+        w.h.run_steps(3);
+    };
+    // With a click.
+    w.say(&format!("use ask_user {question}"));
+    w.see("Where should the fox sleep?");
+    w.see("waits for your answer");
+    w.click("under a tree");
+    w.see("asks Where should the fox sleep?");
+    answered(&mut w, "under a tree");
+    // With the keys. Enter does nothing before one is marked.
+    w.say(&format!("use ask_user {question}"));
+    w.see("or write another answer");
+    w.h.key_press(Key::Enter);
+    w.h.run_steps(3);
+    assert!(w.shows("or write another answer"));
+    w.h.key_press(Key::ArrowUp);
+    w.h.key_press(Key::ArrowUp);
+    w.h.run_steps(2);
+    w.h.key_press(Key::Enter);
+    answered(&mut w, "in the den");
+    // With other words, which are no message of their own.
+    w.say(&format!("use ask_user {question}"));
+    w.see("or write another answer");
+    w.write("on the roof");
+    w.see("this answers the question");
+    w.h.key_press(Key::Enter);
+    answered(&mut w, "on the roof");
+    assert!(w.saved().iter().all(|c| c["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").count() == 1));
+    // Without an answer, and without choices.
+    w.say(r#"use ask_user {"question": "And now?", "choices": []}"#);
+    w.see("write your answer below");
+    w.click("skip");
+    answered(&mut w, "The user skipped this question");
+    // Stop ends the question too.
+    w.say(&format!("use ask_user {question}"));
+    w.see("or write another answer");
+    w.click("stop");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    assert!(!w.shows("or write another answer"));
+    // A helper has nobody to ask.
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.say(&format!("use helper {}", json!({"task": format!("use ask_user {question}")})));
+    w.until("the helper to end", |h| h.query_by_label("stop").is_none() && h.query_all_by_label_contains("not found").next().is_some());
+    assert!(seen.chats.lock().unwrap().iter().any(|c| c["messages"][0]["content"].as_str().is_some_and(|t| t.contains("ask_user"))));
+}
+
+#[test]
+#[ignore = "needs the pi coding agent"]
 fn a_helper_only_reads_and_gives_back_its_answer() {
     let (port, seen) = fake_server();
     let mut w = Window::project("helper", port, Some("pi"));
@@ -1936,7 +2002,7 @@ fn a_helper_only_reads_and_gives_back_its_answer() {
         names.sort();
         names.join(" ")
     };
-    assert_eq!(tools(0), "bash edit find grep helper ls read write");
+    assert_eq!(tools(0), "ask_user bash edit find grep helper ls read write");
     assert_eq!(tools(1), "find grep ls read");
     let first = seen.chats.lock().unwrap()[1]["messages"].to_string();
     assert!(!first.contains("use helper"), "it knows nothing of the conversation: {first}");

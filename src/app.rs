@@ -888,6 +888,9 @@ impl App {
         if self.remember() {
             return;
         }
+        if self.question().is_some_and(|q| q.tool == agent::ASK) {
+            return self.write_answer();
+        }
         if self.can_steer() {
             return self.steer();
         }
@@ -1678,7 +1681,9 @@ impl App {
             let changes = matches!(q.tool.as_str(), "bash" | "edit" | "write");
             let answer = match &a.work {
                 // A helper has no such tools, so this cannot be meant well.
-                _ if q.helper && (changes || q.tool == agent::HELPER) => Some(Answer::Deny),
+                _ if q.helper && (changes || [agent::HELPER, agent::ASK].contains(&q.tool.as_str())) => Some(Answer::Deny),
+                // Only the user can answer this, also with full access.
+                _ if q.tool == agent::ASK => None,
                 // It can only read, and asks by itself for everything else.
                 _ if q.tool == agent::HELPER => Some(Answer::Allow),
                 _ if a.part == Part::Planning && changes => Some(Answer::Plan),
@@ -1694,7 +1699,8 @@ impl App {
         }
         if let Some(a) = self.active.as_ref().filter(|_| !self.focused && self.config.notify) {
             let title = self.chats.iter().find(|c| c.id == a.chat).map(|c| c.title.clone()).unwrap_or_default();
-            announce("huli asks for your permission", title);
+            let asks = a.questions.front().is_some_and(|q| q.tool == agent::ASK);
+            announce(if asks { "the model has a question" } else { "huli asks for your permission" }, title);
         }
     }
 
@@ -1818,6 +1824,29 @@ impl App {
             m.tools.iter_mut().filter(|t| t.id == q.call).for_each(|t| t.denied = true);
         }
         self.give(q, if choice == Choice::Deny { Answer::Deny } else { Answer::Allow });
+        self.view.focus_input = true;
+        self.decide();
+    }
+
+    /// Answers a question of the model with what is in the message box.
+    fn write_answer(&mut self) {
+        let draft = self.drafts.get(&self.current).map_or("", |d| d.trim());
+        let text = notes::message(draft, self.noted());
+        if !text.is_empty() {
+            self.drafts.remove(&self.current);
+            self.notes.remove(&self.current);
+            self.tell_model(Some(text));
+        }
+    }
+
+    /// Gives the model the answer to its question. Without one it has to decide.
+    fn tell_model(&mut self, text: Option<String>) {
+        let Some(a) = &mut self.active else { return };
+        let Some(q) = a.questions.pop_front_if(|q| q.tool == agent::ASK) else { return };
+        a.sent = Instant::now();
+        if let Work::Agent(agent) = &a.work {
+            agent.result(q.id, Ok(text.unwrap_or_else(|| agent::SKIPPED.into())));
+        }
         self.view.focus_input = true;
         self.decide();
     }
@@ -2184,6 +2213,7 @@ impl App {
                 "write" => "writing a file".into(),
                 "edit" => "writing a change".into(),
                 "bash" => "writing a command".into(),
+                agent::ASK => "writing a question".into(),
                 name => format!("asking for {name}"),
             },
             _ if writes && a.sent.elapsed() >= Duration::from_secs(2) => match a.work {

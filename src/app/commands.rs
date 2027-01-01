@@ -25,6 +25,7 @@ enum Action {
     Undo(bool),
     Remember,
     Context,
+    Go,
     Commit,
     Copy,
     Unload,
@@ -36,9 +37,10 @@ enum Action {
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 21] = [
+const ALL: [(&str, &str, Action); 22] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
+    ("/go", "find a chat, a file or a command by its name, also with ctrl+k", Action::Go),
     ("/thinking", "choose how long the model thinks", Action::Think),
     ("/plan", "in code mode: make a plan first, and start it when you agree", Action::Plan),
     ("/web", "let the model search the web, or not any more", Action::Web),
@@ -323,6 +325,10 @@ impl App {
             Action::Compact => self.compact(String::new()),
             Action::Context => self.view.usage = true,
             Action::Commit => self.toggle_commit(),
+            Action::Go => {
+                self.view.jumping = Some(Default::default());
+                self.view.focus_input = false; // the box takes the cursor
+            }
             Action::AutoCompact(p) => {
                 let mut config = self.config.clone();
                 config.auto_compact = p;

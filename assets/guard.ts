@@ -163,6 +163,11 @@ export default function (pi: ExtensionAPI) {
     task: Type.String({ description: "all it needs to know, because it knows nothing of this conversation: what to find or review, where, and what to give back" }),
     changes: Type.Optional(Type.Boolean({ description: "true hands it the changes that are not committed (git diff), for a review of them. You do not need to look at them first" })),
   }));
+  huli(pi, "ask_user", "Ask the user one question and wait for the answer. Use it when a decision is theirs, changes what you do, and "
+    + "cannot be found in the project. The user picks one of your choices or writes another answer.", Type.Object({
+    question: Type.String({ description: "one short question, with what the user has to know to decide" }),
+    choices: Type.Array(Type.String(), { description: "2 to 5 short answers, the one you would take first. None for \"other\": the user always has that" }),
+  }));
   huli(pi, "web_search", "Search the web. Gives the best pages with their address and the parts that fit.", Type.Object({
     query: Type.String({ description: "what to look for, in a few words or a sentence" }),
   }));
@@ -222,7 +227,7 @@ export default function (pi: ExtensionAPI) {
           return place < 0 ? 0 : now!.slice(0, place).split("\n").length;
         });
       }
-    } else if (["web_search", "web_read", "helper"].includes(tool)) {
+    } else if (["web_search", "web_read", "helper", "ask_user"].includes(tool)) {
       return undefined;
     } else if (tool !== "bash") {
       return block("Huli does not know this tool.");

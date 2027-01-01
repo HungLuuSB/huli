@@ -28,7 +28,7 @@ const GUARD: &str = include_str!("../assets/guard.ts");
 /// Reading in the project is free. The guard asks about everything else.
 const TOOLS: &str = "read,grep,find,ls,edit,write,bash";
 /// All tools the model can have, with a few words for the user.
-pub const ABOUT: [(&str, &str); 10] = [
+pub const ABOUT: [(&str, &str); 11] = [
     ("read", "reads a file"),
     ("ls", "lists a folder"),
     ("find", "finds files by their name"),
@@ -37,6 +37,7 @@ pub const ABOUT: [(&str, &str); 10] = [
     ("write", "writes a whole file"),
     ("bash", "runs a command"),
     (HELPER, "gives a side task to another agent, which can only read"),
+    (ASK, "asks you something, with answers to choose from"),
     (web::SEARCH, "searches the web"),
     (web::READ, "reads a page of the web"),
 ];
@@ -48,10 +49,13 @@ const PROMPT: &str = "You are Huli, a coding assistant in the user's project fol
     permission. Commands start in the project folder, so they need no cd. The user may be asked before a change or a command, so make few and small ones \
     that fit the task, and do not change anything when only a question was asked. When something is denied, do not \
     look for another way: say what you wanted to do, and stop. When the user asks for a helper, call helper first, \
-    without looking yourself: it sees the project, and with changes: true also what is not committed. Answer briefly, and name files as path:line.";
+    without looking yourself: it sees the project, and with changes: true also what is not committed. When a decision is the \
+    user's and changes what you do, call ask_user with a few choices. Decide small things yourself. Answer briefly, and name files as path:line.";
 /// The tool that hands a task to a helper: an agent that starts fresh, can only read, and gives
 /// back its answer.
 pub const HELPER: &str = "helper";
+/// The tool that asks the user a question, with a few answers to choose from.
+pub const ASK: &str = "ask_user";
 const HELPER_TOOLS: &str = "read,grep,find,ls";
 const HELPER_PROMPT: &str = "You are a helper in the user's project folder. Another agent gave you one task. Do it \
     with read, ls, find and grep: you cannot change or run anything. Search first, then read only the parts you need, \
@@ -65,6 +69,11 @@ const LONGEST_ANSWER: usize = 8_000;
 pub fn answer_of_helper(text: &str) -> String {
     cut_to(text.trim().to_owned(), LONGEST_ANSWER, false)
 }
+
+/// The answer when the user gives none.
+pub const SKIPPED: &str = "The user skipped this question. Decide yourself, and say what you took.";
+/// More choices are not shown.
+const MOST_CHOICES: usize = 8;
 
 /// How long the agent may take to start, and to end after it was asked to.
 const START: Duration = Duration::from_secs(30);
@@ -231,6 +240,12 @@ impl Question {
         q
     }
 
+    /// The answers that the model offers.
+    pub fn choices(&self) -> Vec<&str> {
+        let all = self.input["choices"].as_array().into_iter().flatten().filter_map(Value::as_str);
+        all.map(str::trim).filter(|c| !c.is_empty()).take(MOST_CHOICES).collect()
+    }
+
     /// What "allow for this session" would cover: all edits in the project, or exactly
     /// this command or place. Nothing for edits in other places.
     pub fn scope(&self) -> Option<String> {
@@ -238,6 +253,7 @@ impl Question {
             "edit" | "write" if self.outside || self.git => None,
             "edit" | "write" => Some("edits".into()),
             "bash" => Some(format!("bash {}", self.input)),
+            ASK => None,
             web::SEARCH => Some("search".into()),
             web::READ => web::host(self.input["url"].as_str()?).map(|h| format!("pages of {h}")),
             tool => Some(format!("{tool} {}", self.path)),
@@ -435,7 +451,7 @@ fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
     };
     let (mut tools, mut prompt) = match job.helper {
         true => (HELPER_TOOLS.to_owned(), HELPER_PROMPT.to_owned()),
-        false => (format!("{TOOLS},{HELPER}"), format!("{PROMPT}\n\n{}", python(&job.folder))),
+        false => (format!("{TOOLS},{HELPER},{ASK}"), format!("{PROMPT}\n\n{}", python(&job.folder))),
     };
     if job.web {
         tools += &format!(",{},{}", web::SEARCH, web::READ);
@@ -747,7 +763,7 @@ mod tests {
 
     #[test]
     fn every_tool_is_explained() {
-        let mut given: Vec<&str> = TOOLS.split(',').chain([HELPER, web::SEARCH, web::READ]).collect();
+        let mut given: Vec<&str> = TOOLS.split(',').chain([HELPER, ASK, web::SEARCH, web::READ]).collect();
         let mut told: Vec<&str> = ABOUT.iter().map(|(name, _)| *name).collect();
         given.sort_unstable();
         told.sort_unstable();
