@@ -5,8 +5,8 @@ use crate::highlight::{self, Token};
 use crate::theme::{bold, regular, t};
 use crate::ui::{Button, Icon, Kind, button, icon_button, panel};
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Align, Label, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use eframe::egui::{self, Align, Label, Layout, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Span {
@@ -27,7 +27,8 @@ pub enum Block {
     Code { lang: String, text: String },
     Quote(Vec<Block>),
     List { start: Option<u64>, items: Vec<Vec<Block>> },
-    Table { head: Vec<Line>, rows: Vec<Vec<Line>> },
+    /// With the side on which the text of each column stands.
+    Table { head: Vec<Line>, rows: Vec<Vec<Line>>, sides: Vec<Align> },
     Rule,
 }
 
@@ -80,7 +81,13 @@ impl Builder<'_> {
                     }
                     out.push(Block::List { start, items });
                 }
-                Event::Start(Tag::Table(_)) => {
+                Event::Start(Tag::Table(sides)) => {
+                    let side = |a| match a {
+                        Alignment::Right => Align::Max,
+                        Alignment::Center => Align::Center,
+                        _ => Align::Min,
+                    };
+                    let sides = sides.into_iter().map(side).collect();
                     let (mut head, mut rows) = (Vec::new(), Vec::new());
                     while let Some(e) = self.events.next() {
                         match e {
@@ -90,7 +97,7 @@ impl Builder<'_> {
                             _ => {}
                         }
                     }
-                    out.push(Block::Table { head, rows });
+                    out.push(Block::Table { head, rows, sides });
                 }
                 Event::Start(_) => out.extend(self.blocks()),
                 Event::Rule => out.push(Block::Rule),
@@ -176,7 +183,7 @@ pub fn show(ui: &mut Ui, blocks: &[Block]) {
                 ui.painter().vline(r.left() + 1.0, r.y_range(), Stroke::new(2.0, t.line));
             }
             Block::List { start, items } => list(ui, *start, items),
-            Block::Table { head, rows } => table(ui, i, head, rows),
+            Block::Table { head, rows, sides } => table(ui, i, head, rows, sides),
             Block::Rule => {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 5.0), Sense::hover());
                 ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t.line));
@@ -513,12 +520,13 @@ fn list(ui: &mut Ui, start: Option<u64>, items: &[Vec<Block>]) {
     });
 }
 
-fn table(ui: &mut Ui, i: usize, head: &[Line], rows: &[Vec<Line>]) {
+fn table(ui: &mut Ui, i: usize, head: &[Line], rows: &[Vec<Line>], sides: &[Align]) {
     let t = t();
     let pad = vec2(12.0, 4.0);
     let columns = head.len().max(1);
     let all: Vec<(bool, &[Line])> =
-        std::iter::once((true, head)).chain(rows.iter().map(|r| (false, r.as_slice()))).collect();
+        std::iter::once((true, head)).chain(rows.iter().map(|r| (false, r.as_slice()))).filter(|(is_head, row)| !is_head || row.iter().any(|c| !c.is_empty())).collect();
+    let titled = all.first().is_some_and(|(is_head, _)| *is_head);
     let empty = Line::new();
     let jobs: Vec<Vec<LayoutJob>> = all
         .iter()
@@ -563,9 +571,9 @@ fn table(ui: &mut Ui, i: usize, head: &[Line], rows: &[Vec<Line>]) {
             });
             let height = heights.fold(0.0, f32::max) + pad.y * 2.0;
             let whole = Rect::from_min_size(pos2(origin.x, y), vec2(width, height));
-            if n == 0 {
+            if n == 0 && titled {
                 ui.painter().rect_filled(whole, t.radius, t.surface);
-            } else {
+            } else if n > 0 {
                 ui.painter().hline(whole.x_range(), y, line);
             }
             let mut x = origin.x;
@@ -574,7 +582,7 @@ fn table(ui: &mut Ui, i: usize, head: &[Line], rows: &[Vec<Line>]) {
                 if c > 0 {
                     ui.painter().vline(x, cell.y_range(), line);
                 }
-                let mut inner = ui.new_child(UiBuilder::new().id_salt((n, c)).max_rect(cell.shrink2(pad)));
+                let mut inner = ui.new_child(UiBuilder::new().id_salt((n, c)).max_rect(cell.shrink2(pad)).layout(Layout::top_down(sides.get(c).copied().unwrap_or(Align::Min))));
                 inner.add(Label::new(j).wrap());
                 x += w;
             }
@@ -602,15 +610,16 @@ mod tests {
 
     #[test]
     fn parses_the_common_blocks() {
-        let b = parse("# Title\n\nSome **bold** `code`.\n\n```rust\nfn a() {}\n```\n\n- one\n- two\n  1. deep\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n> quote\n\n---\n");
+        let b = parse("# Title\n\nSome **bold** `code`.\n\n```rust\nfn a() {}\n```\n\n- one\n- two\n  1. deep\n\n| a | b |\n|---|--:|\n| 1 | 2 |\n\n> quote\n\n---\n");
         assert!(matches!(&b[0], Block::Heading(1, l) if plain(l) == "Title"));
         assert!(matches!(&b[1], Block::Text(l) if l[1].bold && l[3].code));
         assert_eq!(b[2], Block::Code { lang: "rust".into(), text: "fn a() {}".into() });
         let Block::List { start: None, items } = &b[3] else { panic!("{:?}", b[3]) };
         assert_eq!(items.len(), 2);
         assert!(matches!(&items[1][1], Block::List { start: Some(1), .. }));
-        let Block::Table { head, rows } = &b[4] else { panic!("{:?}", b[4]) };
+        let Block::Table { head, rows, sides } = &b[4] else { panic!("{:?}", b[4]) };
         assert_eq!((plain(&head[1]), plain(&rows[0][1])), ("b".into(), "2".into()));
+        assert_eq!(sides, &[Align::Min, Align::Max]);
         assert!(matches!(&b[5], Block::Quote(_)));
         assert_eq!(b[6], Block::Rule);
     }
