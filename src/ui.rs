@@ -18,6 +18,7 @@ pub enum Icon {
     Trash,
     Close,
     Down,
+    Up,
     Right,
     Left,
     Power,
@@ -52,12 +53,16 @@ pub enum Icon {
     RepeatOne,
     Radio,
     List,
+    Lyrics,
+    Volume,
+    VolumeOff,
+    Wave,
     Pin,
     Branch,
 }
 
 /// The icons that an extension can use for its buttons.
-const NAMED: [(&str, Icon); 33] = [
+const NAMED: [(&str, Icon); 38] = [
     ("add", Icon::Plus),
     ("back", Icon::Back),
     ("bell", Icon::Bell),
@@ -66,6 +71,7 @@ const NAMED: [(&str, Icon); 33] = [
     ("close", Icon::Close),
     ("copy", Icon::Copy),
     ("down", Icon::Down),
+    ("up", Icon::Up),
     ("edit", Icon::Edit),
     ("file", Icon::File),
     ("folder", Icon::Folder),
@@ -75,6 +81,7 @@ const NAMED: [(&str, Icon); 33] = [
     ("left", Icon::Left),
     ("link", Icon::Link),
     ("list", Icon::List),
+    ("lyrics", Icon::Lyrics),
     ("next", Icon::Next),
     ("note", Icon::Note),
     ("pause", Icon::Pause),
@@ -91,6 +98,9 @@ const NAMED: [(&str, Icon); 33] = [
     ("shuffle", Icon::Shuffle),
     ("stop", Icon::Stop),
     ("trash", Icon::Trash),
+    ("volume", Icon::Volume),
+    ("volume-off", Icon::VolumeOff),
+    ("wave", Icon::Wave),
 ];
 
 /// Draws lines on a 24 by 24 grid.
@@ -134,6 +144,28 @@ impl Icon {
                 &[(16., 5.), (20., 9.), (16., 13.)],
                 &[(20., 9.), (9., 9.), (5.5, 10.5), (4., 14.), (5.5, 17.5), (9., 19.), (15., 19.)],
             ],
+            // A microphone that is held.
+            Icon::Lyrics => &[
+                &[(11., 8.), (11.6, 5.4), (13.6, 3.6), (16.2, 3.4), (18.6, 4.6), (20.4, 7.), (20.4, 9.8), (18.8, 12.), (16., 13.), (11., 8.)],
+                &[(11.3, 8.3), (3.5, 18.), (6., 20.5), (15.7, 12.7)],
+            ],
+            Icon::Volume => &[
+                &[(4., 9.5), (7.5, 9.5), (12., 5.5), (12., 18.5), (7.5, 14.5), (4., 14.5), (4., 9.5)],
+                &[(15.5, 9.), (17., 12.), (15.5, 15.)],
+                &[(18.5, 6.), (21., 12.), (18.5, 18.)],
+            ],
+            Icon::VolumeOff => &[
+                &[(4., 9.5), (7.5, 9.5), (12., 5.5), (12., 18.5), (7.5, 14.5), (4., 14.5), (4., 9.5)],
+                &[(16., 9.5), (21., 14.5)],
+                &[(21., 9.5), (16., 14.5)],
+            ],
+            Icon::Wave => &[
+                &[(4., 10.), (4., 14.)],
+                &[(8., 6.5), (8., 17.5)],
+                &[(12., 3.5), (12., 20.5)],
+                &[(16., 8.), (16., 16.)],
+                &[(20., 10.), (20., 14.)],
+            ],
             Icon::Check => &[&[(5., 12.5), (10., 17.5), (19., 7.)]],
             Icon::Edit => &[&[(4., 20.), (5., 15.), (16., 4.), (20., 8.), (9., 19.), (4., 20.)]],
             Icon::Trash => &[
@@ -142,6 +174,7 @@ impl Icon {
                 &[(6., 7.), (7., 20.), (17., 20.), (18., 7.)],
             ],
             Icon::Close => &[&[(6., 6.), (18., 18.)], &[(18., 6.), (6., 18.)]],
+            Icon::Up => &[&[(6., 15.), (12., 9.), (18., 15.)]],
             Icon::Down => &[&[(6., 9.), (12., 15.), (18., 9.)]],
             Icon::Right => &[&[(9., 6.), (15., 12.), (9., 18.)]],
             Icon::Left => &[&[(15., 6.), (9., 12.), (15., 18.)]],
@@ -291,6 +324,10 @@ pub enum Kind {
     Primary,
     /// Turned on.
     On,
+    /// Turned on, without a border: in the color of the theme, with a dot below it.
+    Dot,
+    /// The one that matters most, as a full circle.
+    Main,
 }
 
 pub struct Button<'a> {
@@ -348,10 +385,11 @@ impl<'a> Button<'a> {
 
     pub fn show(self, ui: &mut Ui) -> Response {
         let t = t();
-        let small = matches!(self.kind, Kind::Small | Kind::Quiet | Kind::On);
+        let small = matches!(self.kind, Kind::Small | Kind::Quiet | Kind::On | Kind::Dot | Kind::Main);
         let size = if small { t.small } else { t.text };
         let font = if self.kind == Kind::Primary { bold(size) } else { regular(size) };
         let pad = match (small, self.text.is_empty()) {
+            _ if self.kind == Kind::Main => vec2(10.0, 10.0),
             (_, true) => vec2(5.0, 5.0),
             (true, _) => vec2(9.0, 3.0),
             _ => vec2(10.0, 5.0),
@@ -379,6 +417,8 @@ impl<'a> Button<'a> {
                 Kind::Primary => (t.accent, t.accent, t.accent_ink),
                 Kind::Normal => (t.surface, if hot { t.muted } else { t.line }, t.ink),
                 Kind::On => (t.surface, t.muted, t.ink),
+                Kind::Main => (if hot { t.accent } else { t.ink }, Color32::TRANSPARENT, t.bg),
+                Kind::Dot => (if hot { t.surface } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, t.accent),
                 Kind::Small => (t.bg, if hot { t.muted } else { t.line }, if hot { t.ink } else { t.muted }),
                 Kind::Row => {
                     (if hot { t.surface } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hot { t.ink } else { t.muted })
@@ -389,7 +429,11 @@ impl<'a> Button<'a> {
             let (line, ink) = self.color.map_or((line, ink), |c| (c, c));
             let fade = |c: Color32| if self.enabled { c } else { c.gamma_multiply(0.45) };
             let p = ui.painter();
-            p.rect(rect, t.radius * 0.6, fade(fill), Stroke::new(1.0, fade(line)), StrokeKind::Inside);
+            let round = if self.kind == Kind::Main { rect.height() / 2.0 } else { t.radius * 0.6 };
+            p.rect(rect, round, fade(fill), Stroke::new(1.0, fade(line)), StrokeKind::Inside);
+            if self.kind == Kind::Dot {
+                p.circle_filled(pos2(rect.center().x, rect.bottom() - 2.0), 1.5, fade(ink));
+            }
             let mut x = rect.left() + pad.x;
             let icon_at = |x: f32| Rect::from_center_size(pos2(x + icon / 2.0, rect.center().y), vec2(icon, icon));
             if let Some(i) = self.icon {

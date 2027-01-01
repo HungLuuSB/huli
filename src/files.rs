@@ -183,6 +183,19 @@ pub fn thumbnail(path: &Path, side: u32) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], &small))
 }
 
+/// Only the colors of a picture, and about where they are, to lie behind a page.
+pub fn blurred(path: &Path) -> Option<ColorImage> {
+    let image = image::load_from_memory(&fs::read(path).ok()?).ok()?;
+    let small = image.resize_exact(32, 32, FilterType::Triangle).blur(3.0);
+    let mut large = small.resize_exact(256, 256, FilterType::CatmullRom).to_rgba8();
+    // Bright places get darker, so that a white cover is no white page.
+    for p in large.pixels_mut() {
+        let light = p.0[..3].iter().map(|v| *v as f32).sum::<f32>() / 765.0;
+        p.0[..3].iter_mut().for_each(|v| *v = (*v as f32 * (1.0 - 0.45 * light * light)) as u8);
+    }
+    Some(ColorImage::from_rgba_unmultiplied([256, 256], &large))
+}
+
 /// A picture of a project, to look at it.
 pub struct Look {
     pub image: ColorImage,

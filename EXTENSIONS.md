@@ -70,7 +70,7 @@ One JSON object in each line of its standard input.
 
 | Line | When |
 |---|---|
-| `{"event": "start", "version": 1}` | first |
+| `{"event": "start", "version": 2}` | first. Parts marked with ² need at least this version: an older Huli refuses `lines`, and ignores the other keys |
 | `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
 | `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
 | `{"event": "change", "id": "…", "value": …}` | a slider was moved, or the text of an input has changed |
@@ -93,6 +93,9 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 |---|---|
 | `show` | everything in the panel or the page, as a list of the parts below |
 | `side`, `bar` | for a page: the parts at its left, and the parts below it |
+| `top` ² | for a page: parts that stay above `show` while that scrolls, such as a button that goes back |
+| `backdrop` ² | for a page: the path of a picture whose colors lie softly behind it. `""` removes it |
+| `sound` ² | for a page: how loud a song is over its time, as `file`, `start` and `place`. The backdrop moves with the beat, and a picture that fills the page gets a ring of bars. `{}` removes it. See below |
 | `dock` | a few parts below the list of chats, or below the message box when that list is closed. They stay there while the page is closed. `[]` removes them |
 | `settings` | what can be set, as a list of parts. It gets a page of its own in the settings of Huli. The extension keeps the values itself |
 | `view` | a name for what the page shows. Each view keeps its own place when the user scrolls |
@@ -104,19 +107,23 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | Part | Keys |
 |---|---|
 | `text` | `text`, and `style`: `heading` for the top of a page, `title` for a section, `dim` or `error`. With an `id`, it can be clicked |
-| `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked |
-| `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one |
+| `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked. A `size` up to 1 is a share of the room that is left ², with `title` and `note` below it. Nothing scrolls around such a picture |
+| `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one. With `"dot": true` ², a dot shows that, and not a border. With `"main": true` ², it is a full circle |
 | `row` | `items`: parts next to each other, and `align`: `start`, `center` or `end` |
 | `columns` | `columns`: lists of parts next to each other, and `widths`: the share of each, such as `[3, 1]`. 0 is as wide as the picture at the top of it. In a narrow place, columns without such a picture go below each other |
-| `slider` | `id`, `value`, `max`, and the texts `from` and `to` below its ends |
+| `slider` | `id`, `value`, `max`, and the texts `from` and `to` at its ends. With an `icon` ² in front of it, a click on that is told. With a `width` ², a row that is too narrow leaves it out. One without texts at the start of `bar` is the upper edge of the bar ² |
 | `input` | `id` and `hint`. With `"clear": true`, Enter empties it. With `"focus": true`, it has the cursor when it shows up |
-| `list` | `id` and `items`, each with `id`, `text`, `note`, and `on` for the chosen one. Also `image`, `end` for a text at the right, and `actions`: buttons under the pointer, each with `id`, `icon` and `text`. One with `"on": true` stays without the pointer. With `"slide": true`, a `text` that is too long slides by when the pointer is on it |
+| `list` | `id` and `items`, each with `id`, `text`, `note`, and `on` for the chosen one. Also `image`, `end` for a text at the right, and `actions`: buttons under the pointer, each with `id`, `icon` and `text`. One with `"on": true` stays without the pointer. With `"near": true` ², they stand right behind the text. With `"slide": true`, a `text` that is too long slides by when the pointer is on it |
 | `grid` | `id` and `items` like in a list, as cards with a picture. `rows` is the most rows to show |
+| `lines` ² | `id` and `items`, such as the lyrics of a song, each with `text`, and `at` and `end` in seconds. `start` is the Unix time at which the song was at 0. Without it, the song stands still at `place`. Huli keeps the line of now in the middle until the user scrolls. With `words`, each with `at`, `end` and `text`, the words light up one after the other. Without them, their time is estimated. A click on a line is told with its number as `value`. `below` is a list of parts after the last line |
 | `line` | none, it divides the parts |
 
 Icons for buttons: `add`, `back`, `bell`, `bolt`, `check`, `close`, `copy`, `down`, `edit`, `file`, `folder`, `heart`,
-`heart-full`, `home`, `left`, `link`, `list`, `next`, `note`, `pause`, `play`, `power`, `radio`, `repeat`, `repeat-one`,
-`retry`, `right`, `search`, `send`, `settings`, `shuffle`, `stop`, `trash`. `heart-full` is always red.
+`heart-full`, `home`, `left`, `link`, `list`, `lyrics`, `next`, `note`, `pause`, `play`, `power`, `radio`, `repeat`,
+`repeat-one`, `retry`, `right`, `search`, `send`, `settings`, `shuffle`, `stop`, `trash`, `up`, `volume`, `volume-off`, `wave`.
+`heart-full` is always red.
+
+The file of a `sound` has 20 moments for each second, and for each moment 48 bytes: how loud 48 pitches are, from low to high.
 
 Send something only when it has changed, and `show` only while the panel or the page is open, so that Huli has nothing to do the
 rest of the time.

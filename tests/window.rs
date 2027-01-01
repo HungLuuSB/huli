@@ -3767,6 +3767,144 @@ done"#;
 }
 
 #[test]
+fn lines_follow_the_time_until_the_user_scrolls() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("extension-lines", port, "none");
+    w.see("ready");
+    let folder = w.dir.join("config/extensions/song");
+    std::fs::create_dir_all(&folder).unwrap();
+    // 200 lines, one for each second, and the song is at the second 100.
+    let script = r#"
+import json, sys, time
+lines = [{"at": i, "text": f"line {i} of the song"} for i in range(200)]
+start = time.time() - 100
+for line in sys.stdin:
+    with open("got", "a") as f: f.write(line)
+    if "quit" in line: lines = [{"text": "only words"}]
+    picture = {"type": "image", "file": "", "size": 0.9, "id": "cover"}
+    words = {"type": "lines", "id": "words", "items": lines, "start": start}
+    print(json.dumps({"show": [{"type": "button", "id": "quit"}, {"type": "columns", "columns": [[picture], [words]]}]}), flush=True)
+"#;
+    std::fs::write(folder.join("song.py"), script).unwrap();
+    std::fs::write(folder.join("extension.json"), r#"{"name": "song", "page": true, "run": ["python3", "song.py"]}"#).unwrap();
+    let got = |line: &str| std::fs::read_to_string(folder.join("got")).is_ok_and(|g| g.lines().any(|l| l.contains(line)));
+    w.click("settings");
+    w.click("extensions settings");
+    w.click("turn on song");
+    w.click("close");
+    w.click("song");
+
+    // The one of now is in the middle, and the picture is as large as there is room.
+    w.see("line 101 of the song");
+    w.h.run_steps(30);
+    let middle = |w: &Window, line: &str| w.h.query_by_label(line).map(|l| l.rect().center().y);
+    let page = w.h.get_by_label("cover").rect();
+    let at = middle(&w, "line 102 of the song").unwrap();
+    assert!((at - page.center().y).abs() < 150.0, "{at} {page:?}");
+    assert!(page.height() > 400.0 && !w.shows("line 1 of") && !w.shows("auto scroll"), "{page:?}");
+
+    // It stays where the user scrolls to, until a click on the button.
+    let wheel = |w: &mut Window| {
+        w.h.hover_at(egui::pos2(page.right() + 100.0, page.center().y));
+        w.h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, 900.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Unknown });
+        w.h.run_steps(20);
+    };
+    wheel(&mut w);
+    w.see("auto scroll");
+    assert!(!w.shows("line 103 of"));
+    let line = (70..100).find(|i| w.shows(&format!("line {i} of"))).unwrap();
+    let label = format!("line {line} of the song");
+    let before = middle(&w, &label);
+    std::thread::sleep(Duration::from_millis(1200));
+    w.h.run_steps(5);
+    assert_eq!(middle(&w, &label), before, "it stays");
+    w.click("auto scroll");
+    w.see("line 104 of the song");
+    assert!(!w.shows("auto scroll"));
+
+    // A click on a line is told, and follows again.
+    wheel(&mut w);
+    w.see("auto scroll");
+    let line = (70..100).find(|i| middle(&w, &format!("line {i} of the song")).is_some_and(|y| y > page.top() + 40.0)).unwrap();
+    w.click(&format!("line {line} of the song"));
+    w.until("the click", |_| got(&format!(r#"{{"event":"click","id":"words","value":{line}}}"#)));
+    w.until("following", |h| h.query_by_label("auto scroll").is_none());
+
+    // Without times, there is nothing to follow.
+    w.click("quit");
+    w.see("only words");
+    assert!(!w.shows("auto scroll"));
+}
+
+#[test]
+fn a_page_moves_with_its_sound_and_its_bar_fits() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("extension-sound", port, "none");
+    w.see("ready");
+    let folder = w.dir.join("config/extensions/song");
+    std::fs::create_dir_all(&folder).unwrap();
+    image::RgbaImage::from_pixel(64, 64, image::Rgba([200, 30, 120, 255])).save(folder.join("cover.png")).unwrap();
+    std::fs::write(folder.join("sound"), [90u8; 48 * 20 * 60]).unwrap();
+    let script = r#"
+import json, os, sys, time
+here = os.getcwd()
+for line in sys.stdin:
+    with open("got", "a") as f: f.write(line)
+    bar = [
+        {"type": "slider", "id": "seek", "value": 10, "max": 100},
+        {"type": "row", "align": "end", "items": [
+            {"type": "button", "id": "toggle", "icon": "pause", "main": True},
+            {"type": "text", "text": "0:10 / 1:40"},
+            {"type": "slider", "id": "volume", "icon": "volume", "value": 50, "max": 100, "width": 300},
+            {"type": "button", "id": "lyrics", "icon": "lyrics", "on": True, "dot": True},
+        ]},
+    ]
+    picture = {"type": "image", "file": here + "/cover.png", "size": 0.8, "title": "a title", "note": "a note", "id": "cover"}
+    gone = "lyrics" in line
+    sound = {"file": here + "/sound", "start": time.time() - 5}
+    top = [{"type": "button", "id": "back", "icon": "left"}]
+    songs = [{"type": "text", "text": f"song {i}"} for i in range(100)]
+    if gone: print(json.dumps({"show": songs, "top": top, "backdrop": "", "sound": {}}), flush=True); continue
+    print(json.dumps({"show": [picture], "bar": bar, "backdrop": here + "/cover.png", "sound": sound}), flush=True)
+"#;
+    std::fs::write(folder.join("song.py"), script).unwrap();
+    std::fs::write(folder.join("extension.json"), r#"{"name": "song", "page": true, "run": ["python3", "song.py"]}"#).unwrap();
+    let got = |line: &str| std::fs::read_to_string(folder.join("got")).is_ok_and(|g| g.lines().any(|l| l.contains(line)));
+    w.click("settings");
+    w.click("extensions settings");
+    w.click("turn on song");
+    w.click("close");
+    w.click("song");
+    w.see("toggle");
+    w.h.run_steps(20);
+
+    // The first slider is the edge of the bar, and as wide as the page.
+    let seek = w.h.get_by_role_and_label(egui::accesskit::Role::Slider, "seek").rect();
+    let toggle = w.h.get_by_label("toggle").rect();
+    assert!(seek.width() > w.h.get_by_label("cover").rect().width() && seek.center().y < toggle.top(), "{seek:?} {toggle:?}");
+    assert!((toggle.width() - toggle.height()).abs() < 1.0);
+    w.h.get_by_role_and_label(egui::accesskit::Role::Button, "volume").click();
+    w.until("the click on its icon", |_| got(r#"{"event":"click","id":"volume"}"#));
+
+    // A narrow bar leaves the slider out, and all buttons stay in sight.
+    w.h.set_size(egui::vec2(430.0, 700.0));
+    w.until("less in the bar", |h| h.query_by_role_and_label(egui::accesskit::Role::Slider, "volume").is_none());
+    w.h.run_steps(10);
+    assert!(w.h.get_by_label("lyrics").rect().right() <= 430.0);
+    w.h.set_size(egui::vec2(1200.0, 700.0));
+    w.until("all of it", |h| h.query_by_role_and_label(egui::accesskit::Role::Slider, "volume").is_some());
+
+    // What is at the top stays there.
+    w.click("lyrics");
+    w.see("song 1");
+    let back = w.h.get_by_label("back").rect();
+    w.h.hover_at(egui::pos2(600.0, 400.0));
+    w.h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -900.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Unknown });
+    w.until("the songs to scroll", |h| h.query_by_label("song 1").is_none_or(|l| l.rect().bottom() < 0.0));
+    assert_eq!(w.h.get_by_label("back").rect(), back, "it stays");
+}
+
+#[test]
 fn an_extension_adds_a_panel_and_commands() {
     let (port, _) = fake_server();
     let mut w = Window::open("extension", port, "none");
@@ -3806,7 +3944,7 @@ done"#;
     w.click("turn on den");
     w.see("turn off den");
     w.click("close");
-    got(&mut w, r#"{"event":"start","version":1}"#);
+    got(&mut w, r#"{"event":"start","version":2}"#);
 
     w.click("den");
     got(&mut w, r#"{"event":"open"}"#);

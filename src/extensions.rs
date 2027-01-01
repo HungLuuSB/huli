@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// What Huli can show. 2 has lines with times, and pictures that fill the page.
+const VERSION: u32 = 2;
 /// The longest line that is read.
 const LONGEST: u64 = 1024 * 1024;
 /// How long a program may take to end by itself.
@@ -127,13 +129,18 @@ pub enum Item {
         #[serde(default)]
         id: String,
     },
-    /// A picture file, as a square.
+    /// A picture file, as a square. A size up to 1 is a share of the room that is left, in the middle of it,
+    /// with a title and a note below.
     Image {
         file: String,
         #[serde(default = "normal")]
         size: f32,
         #[serde(default)]
         id: String,
+        #[serde(default)]
+        title: String,
+        #[serde(default)]
+        note: String,
     },
     Button {
         id: String,
@@ -146,6 +153,12 @@ pub enum Item {
         /// Turned on.
         #[serde(default)]
         on: bool,
+        /// Shows that with a dot, and not with a border.
+        #[serde(default)]
+        dot: bool,
+        /// The one that matters most, as a full circle.
+        #[serde(default)]
+        main: bool,
     },
     /// Items next to each other.
     Row {
@@ -169,6 +182,12 @@ pub enum Item {
         from: String,
         #[serde(default)]
         to: String,
+        /// In front of it. A click on it is told.
+        #[serde(default)]
+        icon: String,
+        /// Without one, it takes the room that is left. With one, a row without enough room leaves it out.
+        #[serde(default)]
+        width: f32,
     },
     Input {
         id: String,
@@ -190,7 +209,56 @@ pub enum Item {
         #[serde(default)]
         rows: usize,
     },
+    /// Texts with a time, such as the lyrics of a song. Huli marks the one of now, and keeps it in the middle.
+    Lines {
+        id: String,
+        items: Vec<Timed>,
+        /// When it was at 0, as a Unix time. Without it, it stands still.
+        #[serde(default)]
+        start: Option<f64>,
+        /// Where it stands still, in seconds.
+        #[serde(default)]
+        place: f64,
+        /// Shown after the last one.
+        #[serde(default)]
+        below: Vec<Item>,
+    },
     Line,
+}
+
+impl Item {
+    /// Whether it takes all the room that is left, so that nothing scrolls around it.
+    pub fn fills(&self) -> bool {
+        match self {
+            Item::Lines { .. } => true,
+            Item::Image { size, .. } => *size <= 1.0,
+            Item::Columns { columns, .. } => columns.iter().flatten().any(Item::fills),
+            _ => false,
+        }
+    }
+}
+
+/// How loud a song is over its time. Without a file, there is none.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Sound {
+    /// 20 times for each second one byte for each of 48 pitches, from low to high.
+    pub file: String,
+    /// The same as for lines.
+    pub start: Option<f64>,
+    pub place: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Timed {
+    /// In seconds. Without it, the text is only there to read.
+    pub at: Option<f64>,
+    /// With it, its words light up one after the other.
+    pub end: Option<f64>,
+    pub text: String,
+    /// When each of them is heard. Without them, it is estimated.
+    pub words: Vec<Timed>,
 }
 
 fn yes() -> bool {
@@ -225,6 +293,8 @@ pub struct Entry {
     pub actions: Vec<Act>,
     /// Whether a text that is too long slides by under the pointer.
     pub slide: bool,
+    /// The buttons stand right behind the text, and not at the end.
+    pub near: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -244,9 +314,15 @@ pub struct Act {
 struct Said {
     /// The whole panel, or the middle of the page.
     show: Option<Vec<Item>>,
+    /// What stays above the middle of a page while that scrolls.
+    top: Option<Vec<Item>>,
     /// The left and the lower part of a page.
     side: Option<Vec<Item>>,
     bar: Option<Vec<Item>>,
+    /// A picture file whose colors lie behind a page.
+    backdrop: Option<String>,
+    /// What is heard, for the backdrop and the large pictures of the page.
+    sound: Option<Sound>,
     /// A small line below the conversation.
     dock: Option<Vec<Item>>,
     /// What can be set, for a page of its own in the settings.
@@ -267,11 +343,14 @@ struct Said {
 #[derive(Debug, Default)]
 pub struct Shown {
     pub items: Arc<Vec<Item>>,
+    pub top: Arc<Vec<Item>>,
     pub side: Arc<Vec<Item>>,
     pub bar: Arc<Vec<Item>>,
     pub dock: Arc<Vec<Item>>,
     pub settings: Arc<Vec<Item>>,
     pub view: String,
+    pub backdrop: String,
+    pub sound: Sound,
     pub open: bool,
     /// How often any of that was sent.
     pub count: u64,
@@ -339,7 +418,7 @@ impl Running {
             }
         });
         let running = Self { extension: extension.clone(), shown, to: Some(to), ends, thread: Some(thread) };
-        running.tell(json!({"event": "start", "version": 1}));
+        running.tell(json!({"event": "start", "version": VERSION}));
         running
     }
 
@@ -407,15 +486,17 @@ fn read(out: impl Read, state: &Mutex<Shown>, ctx: &egui::Context) {
         match said {
             Ok(said) => {
                 s.problem = None;
-                let parts = [said.show, said.side, said.bar, said.dock, said.settings];
-                let Shown { items, side, bar, dock, settings, count, .. } = &mut *s;
-                for (new, old) in parts.into_iter().zip([items, side, bar, dock, settings]) {
+                let parts = [said.show, said.top, said.side, said.bar, said.dock, said.settings];
+                let Shown { items, top, side, bar, dock, settings, count, .. } = &mut *s;
+                for (new, old) in parts.into_iter().zip([items, top, side, bar, dock, settings]) {
                     if let Some(new) = new {
                         *old = Arc::new(new);
                         *count += 1;
                     }
                 }
                 s.view = said.view.unwrap_or(std::mem::take(&mut s.view));
+                s.backdrop = said.backdrop.unwrap_or(std::mem::take(&mut s.backdrop));
+                s.sound = said.sound.unwrap_or(std::mem::take(&mut s.sound));
                 s.open |= said.open;
                 s.mark = said.mark.unwrap_or(s.mark);
                 s.say = said.say.map(|t| t.chars().take(200).collect()).or(s.say.take());

@@ -1280,7 +1280,9 @@ impl App {
         let events = self.events.clone();
         std::thread::spawn(move || {
             for (key, file, side) in wanted {
-                events.send(Event::Picture(key, files::thumbnail(std::path::Path::new(&file), side)));
+                let file = std::path::Path::new(&file);
+                let image = if side == 0 { files::blurred(file) } else { files::thumbnail(file, side) };
+                events.send(Event::Picture(key, image));
             }
         });
     }

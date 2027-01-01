@@ -3,7 +3,7 @@
 use super::rail::{Side, dot, head, note, rail_button};
 use super::view::{divider, heading};
 use super::App;
-use crate::extensions::{Drawing, Entry, Extension, Item, Own, Place, Running, Style};
+use crate::extensions::{Drawing, Entry, Extension, Item, Own, Place, Running, Sound, Style, Timed};
 use crate::theme::{bold, regular, t};
 use crate::ui::{Icon, Kind, button, draw, elided, icon_button, input, panel, text};
 use eframe::egui::{
@@ -11,7 +11,8 @@ use eframe::egui::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::time::Instant;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 pub fn paint(icon: &Drawing, painter: &Painter, rect: Rect, color: egui::Color32) {
     if icon.is_empty() {
@@ -197,7 +198,7 @@ impl App {
             let s = r.shown.lock().unwrap();
             (s.items.clone(), s.count)
         };
-        let mut pen = Pen { key: Id::unique(("extension", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false };
+        let mut pen = Pen { key: Id::unique(("extension", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false, heard: None };
         ScrollArea::vertical().id_salt(("extension", id)).auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 19, right: 14, top: 0, bottom: 12 }).show(ui, |ui| pen.items(ui, &items));
         });
@@ -259,17 +260,37 @@ impl App {
             return;
         }
         let Some(r) = self.running.get(id) else { return };
-        let (items, side, bar, view, count, problem) = {
+        let (items, top, side, bar, view, backdrop, sound, count, problem) = {
             let s = r.shown.lock().unwrap();
-            (s.items.clone(), s.side.clone(), s.bar.clone(), s.view.clone(), s.count, s.problem.clone())
+            (s.items.clone(), s.top.clone(), s.side.clone(), s.bar.clone(), s.view.clone(), s.backdrop.clone(), s.sound.clone(), s.count, s.problem.clone())
         };
         let t = t();
         let line = egui::Stroke::new(1.0, t.line);
-        let mut pen = Pen { key: Id::unique(("extension", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false };
-        if !bar.is_empty() {
-            let frame = Frame::new().inner_margin(Margin::symmetric(20, 12));
-            let r = Panel::bottom("extension_bar").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| pen.items(ui, &bar));
-            ui.painter().hline(r.response.rect.x_range(), r.response.rect.top(), line);
+        let mut pen = Pen { key: Id::unique(("extension", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false, heard: None };
+        pen.heard = pen.pictures.listen(ui, &sound);
+        if !backdrop.is_empty() {
+            pen.pictures.behind(ui, ui.max_rect(), &backdrop, pen.heard.map_or(0.0, |h| h.beat));
+        }
+        // A slider at the start of the bar is its upper edge.
+        let (edge, bar) = match bar.split_first() {
+            Some((Item::Slider { id, value, max, from, to, .. }, rest)) if from.is_empty() && to.is_empty() => (Some((id, *value, *max)), rest),
+            _ => (None, &bar[..]),
+        };
+        if edge.is_some() || !bar.is_empty() {
+            let fill = if backdrop.is_empty() { egui::Color32::TRANSPARENT } else { t.bg.gamma_multiply(0.6) };
+            let frame = Frame::new().inner_margin(Margin::symmetric(20, 12)).fill(fill);
+            let r = Panel::bottom("extension_bar").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| pen.items(ui, bar));
+            let r = r.response.rect;
+            match edge {
+                Some((id, value, max)) => {
+                    let place = Rect::from_center_size(r.center_top(), vec2(r.width(), 14.0));
+                    let mut ui = ui.new_child(UiBuilder::new().id_salt("edge").max_rect(place).layer_id(egui::LayerId::new(egui::Order::Middle, Id::unique("edge"))));
+                    if let Some(value) = slider(&mut ui, pen.key.with(id), id, r.width(), value, max, count) {
+                        pen.events.push(json!({"event": "change", "id": id, "value": value}));
+                    }
+                }
+                None => _ = ui.painter().hline(r.x_range(), r.top(), line),
+            }
         }
         if !side.is_empty() && ui.available_width() > 560.0 {
             let frame = Frame::new().inner_margin(Margin { left: 19, right: 14, top: 0, bottom: 0 });
@@ -286,8 +307,18 @@ impl App {
             if let Some(why) = problem {
                 note(ui, &why, t.warning);
             }
+            if !top.is_empty() {
+                let frame = Frame::new().inner_margin(Margin::symmetric(24, 9));
+                let r = Panel::top("extension_top").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| pen.items(ui, &top));
+                ui.painter().hline(r.response.rect.x_range(), r.response.rect.bottom(), line);
+            }
+            let frame = Frame::new().inner_margin(Margin { left: 24, right: 24, top: 14, bottom: 20 });
+            if items.last().is_some_and(Item::fills) {
+                frame.show(ui, |ui| pen.items(ui, &items));
+                return;
+            }
             ScrollArea::vertical().id_salt(("extension_page", id, view)).auto_shrink(false).show(ui, |ui| {
-                Frame::new().inner_margin(Margin { left: 24, right: 24, top: 14, bottom: 20 }).show(ui, |ui| pen.items(ui, &items));
+                frame.show(ui, |ui| pen.items(ui, &items));
             });
         });
         for e in pen.events {
@@ -308,7 +339,7 @@ impl App {
             }
             let margin = if width.is_some() { Margin { left: 0, right: 0, top: 0, bottom: 8 } } else { Margin { left: 20, right: 14, top: 12, bottom: 12 } };
             let frame = Frame::new().inner_margin(margin);
-            let mut pen = Pen { key: Id::unique(("dock", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false };
+            let mut pen = Pen { key: Id::unique(("dock", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false, heard: None };
             Panel::bottom(Id::unique(("dock panel", id))).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| match width {
                 Some(width) => super::view::centered(ui, width, |ui| pen.items(ui, &dock)),
                 None => {
@@ -408,7 +439,7 @@ impl App {
             let s = r.shown.lock().unwrap();
             (s.settings.clone(), s.count)
         };
-        let mut pen = Pen { key: Id::unique(("extension settings", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false };
+        let mut pen = Pen { key: Id::unique(("extension settings", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false, heard: None };
         pen.items(ui, &items);
         for e in pen.events {
             r.tell(e);
@@ -434,6 +465,39 @@ pub struct Pictures {
     all: HashMap<String, (Option<egui::TextureHandle>, u64)>,
     wanted: Vec<(String, String, u32)>,
     frame: u64,
+    /// The sound of the song that plays, and its file.
+    sound: (String, Arc<OnceLock<Vec<u8>>>),
+}
+
+/// What is heard at one moment.
+#[derive(Clone, Copy, Debug)]
+struct Heard {
+    /// How loud each pitch is, from 0 to 1.
+    bands: [f32; Heard::BANDS],
+    /// How much louder the bass is than it was just before.
+    beat: f32,
+}
+
+impl Heard {
+    const BANDS: usize = 48;
+    /// Moments in a second.
+    const RATE: f64 = 20.0;
+
+    fn at(all: &[u8], time: f64) -> Option<Self> {
+        let at = time.max(0.0) * Self::RATE;
+        let moment = |i: usize| all.as_chunks::<{ Self::BANDS }>().0.get(i);
+        let (now, part) = (at as usize, at.fract() as f32);
+        let a = moment(now)?;
+        let b = moment(now + 1).unwrap_or(a);
+        let bands = std::array::from_fn(|i| (a[i] as f32 * (1.0 - part) + b[i] as f32 * part) / 255.0);
+        // It comes at once and goes slowly.
+        let bass = |i: usize| moment(i).map_or(0.0, |m| m[..8].iter().map(|v| *v as f32).sum::<f32>() / 8.0 / 255.0);
+        let last = (0..40.min(now + 1)).map(|back| bass(now - back)).collect::<Vec<_>>();
+        let usual = last.iter().sum::<f32>() / last.len() as f32;
+        let pulse = |from: usize| last.iter().skip(from).take(10).enumerate().map(|(i, v)| (v - usual) * 0.78f32.powi(i as i32)).fold(0.0, f32::max);
+        let next = pulse(0).max((bass(now + 1) - usual).max(0.0));
+        Some(Self { bands, beat: ((pulse(0) * (1.0 - part) + next * part) * 2.5).min(1.0) })
+    }
 }
 
 impl Pictures {
@@ -452,16 +516,64 @@ impl Pictures {
         std::mem::take(&mut self.wanted)
     }
 
+    /// What is heard now. The file is read in another thread.
+    fn listen(&mut self, ui: &Ui, sound: &Sound) -> Option<Heard> {
+        if sound.file.is_empty() {
+            self.sound = Default::default();
+            return None;
+        }
+        if self.sound.0 != sound.file {
+            self.sound = (sound.file.clone(), Default::default());
+            let (file, to, ctx) = (sound.file.clone(), self.sound.1.clone(), ui.ctx().clone());
+            std::thread::spawn(move || {
+                // An hour of music has 3.5 MB.
+                let small = std::fs::metadata(&file).is_ok_and(|m| m.is_file() && m.len() < 16 * 1024 * 1024);
+                _ = to.set(if small { std::fs::read(&file).unwrap_or_default() } else { Vec::new() });
+                ctx.request_repaint();
+            });
+        }
+        let heard = Heard::at(self.sound.1.get()?, sound.start.map_or(sound.place, since))?;
+        if sound.start.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        Some(heard)
+    }
+
+    /// The colors of a picture on all of this place. They stay close to the background, so that everything can be read on it.
+    /// They come closer and get brighter with the beat.
+    fn behind(&mut self, ui: &Ui, r: Rect, file: &str, beat: f32) {
+        let key = format!("0 {file}");
+        let Some((texture, used)) = self.all.get_mut(&key) else {
+            self.all.insert(key.clone(), (None, self.frame));
+            self.wanted.push((key, file.to_owned(), 0));
+            return;
+        };
+        *used = self.frame;
+        if let Some(texture) = texture {
+            let part = Rect::from_center_size(pos2(0.5, 0.5), vec2((r.width() / r.height()).min(1.0), (r.height() / r.width()).min(1.0)) * (1.0 - 0.12 * beat));
+            ui.painter().image(texture.id(), r, part, egui::Color32::WHITE);
+            ui.painter().rect_filled(r, 0.0, t().bg.gamma_multiply(0.74 - 0.22 * beat));
+        }
+    }
+
     fn paint(&mut self, ui: &Ui, r: Rect, file: &str) {
+        self.shaped(ui, r, file, t().radius * 0.6);
+    }
+
+    fn shaped(&mut self, ui: &Ui, r: Rect, file: &str, round: f32) {
         let t = t();
         if !ui.is_rect_visible(r) {
             return;
         }
-        ui.painter().rect_filled(r, t.radius * 0.6, t.surface);
+        ui.painter().rect_filled(r, round, t.surface);
         if file.is_empty() {
             return;
         }
-        let side = if r.width() > 60.0 { 320 } else { 96 };
+        let side = match r.width() {
+            w if w > 400.0 => 800,
+            w if w > 60.0 => 320,
+            _ => 96,
+        };
         let key = format!("{side} {file}");
         match self.all.get_mut(&key) {
             Some((texture, used)) => {
@@ -470,7 +582,7 @@ impl Pictures {
                     // The middle of it, as a square.
                     let [w, h] = texture.resolution().map(|n| n as f32);
                     let part = vec2((h / w).min(1.0), (w / h).min(1.0));
-                    let shape = egui::epaint::RectShape::filled(r, t.radius * 0.6, egui::Color32::WHITE);
+                    let shape = egui::epaint::RectShape::filled(r, round, egui::Color32::WHITE);
                     ui.painter().add(shape.with_texture(texture.id(), Rect::from_center_size(pos2(0.5, 0.5), part)));
                 }
             }
@@ -482,6 +594,138 @@ impl Pictures {
     }
 }
 
+/// The seconds since this Unix time.
+fn since(start: f64) -> f64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) - start
+}
+
+/// The bars of what is heard, around a round picture. The bass is at the bottom, and both halves are the same.
+fn ring(painter: &Painter, middle: egui::Pos2, from: f32, to: f32, heard: &Heard) {
+    let t = t();
+    let width = (from * std::f32::consts::PI / Heard::BANDS as f32 * 0.5).max(1.0);
+    for (i, loud) in heard.bands.iter().enumerate() {
+        let angle = (i as f32 + 0.5) / Heard::BANDS as f32 * std::f32::consts::PI;
+        let end = from + 2.0 + (to - from - 2.0) * loud;
+        let color = t.accent.lerp_to_gamma(t.ink, *loud);
+        for side in [-1.0, 1.0] {
+            let way = vec2(angle.sin() * side, angle.cos());
+            painter.line_segment([middle + way * from, middle + way * end], egui::Stroke::new(width, color));
+        }
+    }
+}
+
+/// How lines follow the time: whether they do, and how they slide to the one of now.
+#[derive(Clone, Copy)]
+struct Follow {
+    on: bool,
+    from: f32,
+    to: f32,
+    since: f64,
+}
+
+impl Follow {
+    fn place(&self, time: f64) -> f32 {
+        let part = ((time - self.since) / 0.35).clamp(0.0, 1.0) as f32;
+        self.from + (self.to - self.from) * part * part * (3.0 - 2.0 * part)
+    }
+
+    /// Goes on from this place.
+    fn again(&mut self, time: f64, from: f32) {
+        *self = Follow { on: true, from, since: time, to: self.to };
+    }
+}
+
+/// A word of a line, and when it is heard.
+struct Word {
+    /// Its first letter in the line.
+    first: usize,
+    text: String,
+    at: f64,
+    end: f64,
+}
+
+impl Word {
+    /// How long it takes to light up, and to fade again.
+    const UP: f64 = 0.12;
+    const DOWN: f64 = 0.7;
+
+    fn light(&self, now: f64) -> f32 {
+        let up = ((now - self.at) / Self::UP).clamp(0.0, 1.0);
+        let down = ((now - self.end) / Self::DOWN).clamp(0.0, 1.0);
+        (up * (1.0 - down).powi(2)) as f32
+    }
+
+    /// In the current line, a word gets darker once it is over, but stays brighter than the other lines.
+    fn rest(&self, now: f64, since: f64) -> f32 {
+        let most = if now < self.at + Self::UP { 0.57 } else { 0.3 };
+        most * (since / 0.25).clamp(0.0, 1.0) as f32
+    }
+
+    /// Where it is in its line. The first one of a row is not at the end of the row above.
+    fn place(&self, line: &egui::Galley) -> egui::Vec2 {
+        line.pos_from_cursor(egui::text::CCursor { index: self.first.into(), prefer_next_row: true }).min.to_vec2()
+    }
+
+    fn changes(&self, now: f64) -> bool {
+        now < self.end + Self::DOWN
+    }
+}
+
+/// The words of a line whose times are known. Those that are not in it are left out.
+fn known(line: &Timed) -> Vec<Word> {
+    let mut from = 0;
+    let word = |w: &Timed| {
+        let text = w.text.trim();
+        let start = from + line.text[from..].find(text).filter(|_| !text.is_empty())?;
+        from = start + text.len();
+        let at = w.at?;
+        Some(Word { first: line.text[..start].chars().count(), text: text.to_owned(), at, end: w.end.unwrap_or(at).max(at) })
+    };
+    line.words.iter().filter_map(word).collect()
+}
+
+/// The words of a line. Only the time of the whole line is known, so a longer word gets more of it.
+fn words(line: &str, at: f64, end: f64) -> Vec<Word> {
+    // Chinese and Japanese have no spaces. Each of their letters is like a word.
+    let alone = |c: char| ('\u{2e80}'..'\u{a000}').contains(&c) || ('\u{f900}'..'\u{fb00}').contains(&c);
+    let mut all: Vec<(usize, String)> = Vec::new();
+    let mut open = false;
+    for (i, c) in line.chars().enumerate() {
+        match all.last_mut() {
+            _ if c.is_whitespace() => open = false,
+            Some((_, word)) if open && !alone(c) => word.push(c),
+            _ => {
+                all.push((i, c.to_string()));
+                open = !alone(c);
+            }
+        }
+    }
+    let share = |w: &str| w.chars().count() as f64 + 2.0;
+    let sum: f64 = all.iter().map(|(_, w)| share(w)).sum();
+    // The time of a line can include a pause behind it.
+    let each = ((end - at).max(0.0) / sum.max(1.0)).min(0.11);
+    let mut next = at;
+    let word = |(first, text): (usize, String)| {
+        let at = next;
+        next += each * share(&text);
+        Word { first, text, at, end: next }
+    };
+    all.into_iter().map(word).collect()
+}
+
+/// Draws a word again, as bright as `body`, with some light around it.
+fn glow(painter: &Painter, place: egui::Pos2, word: &str, size: f32, light: f32, body: f32) {
+    let ink = t().ink;
+    let g = painter.layout_no_wrap(word.to_owned(), bold(size), egui::Color32::PLACEHOLDER);
+    for (far, strength) in [(3.0, 0.05), (1.5, 0.09)].into_iter().filter(|_| light > 0.0) {
+        for i in 0..8 {
+            let by = egui::Vec2::angled(i as f32 * std::f32::consts::TAU / 8.0) * far;
+            painter.galley(place + by, g.clone(), ink.gamma_multiply(strength * light));
+        }
+    }
+    painter.galley(place, g, ink.gamma_multiply(body));
+}
+
 /// Draws the parts of a panel, and keeps what the user does with them.
 struct Pen<'a> {
     key: Id,
@@ -490,6 +734,8 @@ struct Pen<'a> {
     pictures: &'a mut Pictures,
     /// Whether the parts are next to each other.
     row: bool,
+    /// What is heard right now, if that is shown.
+    heard: Option<Heard>,
 }
 
 impl Pen<'_> {
@@ -526,10 +772,40 @@ impl Pen<'_> {
                     self.click(id);
                 }
             }
-            Item::Image { file, size, id } => {
+            Item::Image { file, size, id, title, note } => {
                 let sense = if id.is_empty() { Sense::hover() } else { Sense::click() };
-                let (r, response) = ui.allocate_exact_size(egui::Vec2::splat(size.clamp(8.0, 400.0)), sense);
-                self.pictures.paint(ui, r, file);
+                let room = ui.available_size();
+                let (r, response) = if *size <= 1.0 {
+                    let (all, _) = ui.allocate_exact_size(vec2(room.x, room.y.max(8.0)), Sense::hover());
+                    let below = if title.is_empty() && note.is_empty() { 0.0 } else { 62.0 };
+                    let side = (all.width().min(all.height() - below).max(8.0) * size.max(0.1)).floor();
+                    let r = Rect::from_center_size(all.center() - vec2(0.0, below / 2.0), egui::Vec2::splat(side));
+                    let line = |what: &str, font, color, y: f32| {
+                        let g = elided(ui, what, font, color, side);
+                        // Below the left edge of a square, and below the middle of a circle.
+                        let left = if self.heard.is_some() { (side - g.size().x) / 2.0 } else { 0.0 };
+                        ui.painter().galley(pos2(r.left() + left, r.bottom() + y).round(), g, color);
+                    };
+                    if below > 0.0 {
+                        line(title, bold(t.text * 1.5), t.ink, 14.0);
+                        line(note, regular(t.text), t.ink.gamma_multiply(0.7), 42.0);
+                    }
+                    let shadow = egui::epaint::Shadow { offset: [0, 8], blur: 30, spread: 0, color: egui::Color32::from_black_alpha(if t.is_light() { 50 } else { 110 }) };
+                    if self.heard.is_none() {
+                        ui.painter().add(shadow.as_shape(r, t.radius * 0.6));
+                    }
+                    (r, ui.interact(r, ui.scope_id().with("picture"), sense))
+                } else {
+                    ui.allocate_exact_size(egui::Vec2::splat(size.clamp(8.0, 400.0)), sense)
+                };
+                match self.heard.filter(|_| *size <= 1.0) {
+                    Some(heard) => {
+                        let radius = r.width() * 0.36;
+                        ring(ui.painter(), r.center(), radius * 1.06, r.width() / 2.0, &heard);
+                        self.pictures.shaped(ui, Rect::from_center_size(r.center(), egui::Vec2::splat(radius * 2.0)), file, radius);
+                    }
+                    None => self.pictures.paint(ui, r, file),
+                }
                 if !id.is_empty() {
                     response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, id));
                     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
@@ -537,25 +813,40 @@ impl Pen<'_> {
                     }
                 }
             }
-            Item::Button { id, text, icon, enabled, on } => {
+            Item::Button { id, text, icon, enabled, on, dot, main } => {
                 let icon = Icon::named(icon);
                 let b = match icon {
                     Some(icon) if text.is_empty() => icon_button(icon, id),
                     _ => button(if text.is_empty() { id } else { text }).kind(Kind::Small),
                 };
                 let b = if let Some(icon) = icon { b.icon(icon) } else { b };
-                let b = if *on { b.kind(Kind::On) } else { b };
+                let b = if *on { b.kind(if *dot { Kind::Dot } else { Kind::On }) } else { b };
+                let b = if *main { b.kind(Kind::Main) } else { b };
                 if b.enabled(*enabled).show(ui).clicked() {
                     self.click(id);
                 }
             }
             Item::Row { items, align } => {
-                // How wide it was in the last frame.
+                // How wide it was the last time with everything, without its sliders, and also without its texts.
                 let key = ui.scope_id().with("row");
-                let was = ui.data(|d| d.get_temp::<f32>(key));
+                let mut known = ui.data(|d| d.get_temp::<[f32; 3]>(key)).unwrap_or([0.0; 3]);
+                let sliders = items.iter().any(|i| matches!(i, Item::Slider { width, .. } if *width > 0.0));
+                let without = if sliders { known.iter().position(|w| *w <= ui.available_width() + 0.5).unwrap_or(2) } else { 0 };
+                let was = Some(known[without]).filter(|w| *w > 0.0);
+                let fewer: Vec<Item>;
+                let items = if without > 0 {
+                    let stays = |i: &&Item| !matches!(i, Item::Slider { .. }) && (without == 1 || !matches!(i, Item::Text { .. }));
+                    fewer = items.iter().filter(stays).cloned().collect();
+                    &fewer
+                } else {
+                    items
+                };
                 let free = (ui.available_width() - was.unwrap_or(0.0)).max(0.0);
                 let before = std::mem::replace(&mut self.row, true);
-                let now = ui.horizontal(|ui| {
+                // All of them stand in the middle of the highest one.
+                let height = if items.iter().any(|i| matches!(i, Item::Button { main: true, .. })) { 34.0 } else { ui.spacing().interact_size.y };
+                let room = vec2(ui.available_width(), height);
+                let now = ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     ui.add_space(match align {
                         Place::Start => 0.0,
@@ -567,25 +858,37 @@ impl Pen<'_> {
                     ui.min_rect().right() - start
                 });
                 self.row = before;
-                if *align != Place::Start && was.is_none_or(|w| (w - now.inner).abs() > 0.5) {
-                    ui.data_mut(|d| d.insert_temp(key, now.inner));
+                if was.is_none_or(|w| (w - now.inner).abs() > 0.5) {
+                    known[without] = now.inner;
+                    ui.data_mut(|d| d.insert_temp(key, known));
                     ui.ctx().request_repaint();
                 }
             }
             Item::Columns { columns, widths } => self.columns(ui, columns, widths),
-            Item::Slider { id, value, max, from, to } => {
+            Item::Slider { id, value, max, from, to, icon, width } => {
                 let height = t.label + 2.0;
                 let name = |s: &str| elided(ui, s, regular(t.label), t.muted, ui.available_width() / 3.0);
                 let (from, to) = (name(from), name(to));
-                ui.allocate_ui_with_layout(vec2(ui.available_width(), height.max(14.0)), Layout::left_to_right(Align::Center), |ui| {
+                let room = if *width > 0.0 { *width } else { ui.available_width() };
+                ui.allocate_ui_with_layout(vec2(room, height.max(14.0)), Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     let end = if to.is_empty() { 0.0 } else { to.size().x + 8.0 };
                     let text = |ui: &mut Ui, g: std::sync::Arc<egui::Galley>| {
-                        if !g.is_empty() {
+                        if g.size().x > 0.0 {
                             let (r, _) = ui.allocate_exact_size(g.size(), Sense::hover());
                             ui.painter().galley(r.min, g, t.muted);
                         }
                     };
+                    if let Some(icon) = Icon::named(icon) {
+                        ui.add_space(8.0);
+                        let (r, response) = ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::click());
+                        response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, id));
+                        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+                        icon.paint(ui.painter(), r, if response.hovered() { t.ink } else { t.muted });
+                        if response.clicked() {
+                            self.events.push(json!({"event": "click", "id": id}));
+                        }
+                    }
                     text(ui, from);
                     let width = (ui.available_width() - end).max(20.0);
                     if let Some(value) = slider(ui, self.key.with(id), id, width, *value, *max, self.count) {
@@ -626,6 +929,10 @@ impl Pen<'_> {
                 });
             }
             Item::Grid { id, items, rows } => self.grid(ui, id, items, *rows),
+            Item::Lines { id, items, start, place, below } => {
+                let now = start.map_or(*place, since);
+                self.lines(ui, id, items, below, now, start.is_some());
+            }
             Item::Line => {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 9.0), Sense::hover());
                 ui.painter().hline(r.x_range(), r.center().y, egui::Stroke::new(1.0, t.line));
@@ -637,13 +944,23 @@ impl Pen<'_> {
         const GAP: f32 = 20.0;
         // One with a picture at its top and the width 0 is as wide as the picture.
         let fixed = |i: usize| match columns[i].first() {
-            Some(Item::Image { size, .. }) if widths.get(i) == Some(&0.0) => size.clamp(8.0, 400.0),
+            Some(Item::Image { size, .. }) if *size > 1.0 && widths.get(i) == Some(&0.0) => size.clamp(8.0, 400.0),
             _ => 0.0,
         };
         // Without much room, the others go below each other.
         if ui.available_width() < 260.0 && (0..columns.len()).all(|i| fixed(i) == 0.0) {
             for (i, items) in columns.iter().enumerate() {
                 ui.push_id(i, |ui| self.items(ui, items));
+            }
+            return;
+        }
+        // Two that want all the room share the height when they are not next to each other.
+        if ui.available_width() < 520.0 && columns.iter().all(|c| c.last().is_some_and(Item::fills)) {
+            let height = (ui.available_height() - GAP * (columns.len() - 1) as f32) / columns.len() as f32;
+            for (i, items) in columns.iter().enumerate() {
+                let (place, _) = ui.allocate_exact_size(vec2(ui.available_width(), height.max(1.0)), Sense::hover());
+                self.items(&mut ui.new_child(UiBuilder::new().id_salt(i).max_rect(place).layout(Layout::top_down(Align::Min))), items);
+                ui.add_space(GAP - ui.spacing().item_spacing.y);
             }
             return;
         }
@@ -712,7 +1029,14 @@ impl Pen<'_> {
         }
         let end = if e.end.is_empty() { r.right() } else { r.right() - elided(ui, &e.end, regular(t.small), t.muted, 90.0).size().x - 12.0 };
         let notes = if tall || e.note.is_empty() || !actions.is_empty() { 0.0 } else { elided(ui, &e.note, regular(t.small), t.muted, r.width() * 0.4).size().x + 12.0 };
-        let room = end - left - notes - actions.len() as f32 * 28.0;
+        let mut room = end - left - notes - actions.len() as f32 * 28.0;
+        let mut end = end;
+        if e.near {
+            let wide = |what: &str, size: f32| elided(ui, what, regular(size), color, room).size().x;
+            let text = wide(&e.text, if tall { t.text } else { t.small }).max(if tall { wide(&e.note, t.small) } else { 0.0 });
+            room = room.min(text.ceil() + 1.0);
+            end = end.min(left + room + 12.0 + actions.len() as f32 * 28.0);
+        }
         let line = |what: &str, y: f32, size: f32, color| {
             let g = elided(ui, what, regular(size), color, room);
             ui.painter().galley(pos2(left, y - g.size().y / 2.0).round(), g, color);
@@ -745,6 +1069,121 @@ impl Pen<'_> {
         } else if clicked {
             self.events.push(json!({"event": "click", "id": list, "value": e.id}));
         }
+    }
+
+    /// Lines that go along with the time. They stay where the user scrolls to, until they shall follow again.
+    fn lines(&mut self, ui: &mut Ui, id: &str, items: &[Timed], below: &[Item], now: f64, moves: bool) {
+        /// A line is marked a moment before it is heard.
+        const SOON: f64 = 0.15;
+        let t = t();
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_height().max(60.0)), Sense::hover());
+        let mut ui = ui.new_child(UiBuilder::new().id_salt(id).max_rect(rect).layout(Layout::top_down(Align::Min)));
+        // They fade out at the top and at the bottom by themselves, whatever is behind them.
+        ui.spacing_mut().scroll.fade.strength = 0.0;
+        let fade = |y: f32| {
+            let part = ((y - rect.top()).min(rect.bottom() - y) / (rect.height() * 0.3)).clamp(0.0, 1.0);
+            part * part * (3.0 - 2.0 * part)
+        };
+        let (size, gap) = if rect.width() > 460.0 { (t.text * 2.0, 28.0) } else { (t.text * 1.5, 16.0) };
+        // Other lines start again, in the middle.
+        let key = self.key.with(id).with(items.iter().map(|l| l.text.as_str()).collect::<Vec<_>>());
+        let timed = items.iter().any(|l| l.at.is_some());
+        let heard = |l: &Timed| l.at.is_some_and(|at| at <= now + SOON);
+        let current = items.iter().rposition(heard);
+        if let Some(next) = items.iter().skip(current.map_or(0, |c| c + 1)).find_map(|l| l.at).filter(|_| moves) {
+            ui.ctx().request_repaint_after(Duration::from_secs_f64((next - now - SOON).clamp(0.01, 60.0)));
+        }
+
+        // Without times, the first one starts below the part that fades.
+        let space = rect.height() * if timed { 0.5 } else { 0.3 };
+        let mut end = space;
+        let texts: Vec<_> = items
+            .iter()
+            .map(|l| {
+                let g = ui.painter().layout(l.text.clone(), bold(size), egui::Color32::PLACEHOLDER, rect.width() - 12.0);
+                let top = end;
+                end += g.size().y + gap;
+                (top, g)
+            })
+            .collect();
+        let target = current.map_or(0.0, |c| texts[c].0 + texts[c].1.size().y / 2.0 - rect.height() / 2.0);
+        let time = ui.input(|i| i.time);
+        let mut f = ui.data(|d| d.get_temp::<Follow>(key)).unwrap_or(Follow { on: timed, from: target, to: target, since: time });
+        if f.to != target {
+            f = Follow { from: f.place(time), to: target, since: time, ..f };
+        }
+        // The area below takes the movement of the wheel away.
+        if ui.rect_contains_pointer(rect) && ui.input(|i| i.smooth_scroll_delta().y != 0.0) {
+            f.on = false;
+        }
+        let place = f.place(time);
+        if f.on && place != target {
+            ui.ctx().request_repaint();
+        }
+        let mut area = ScrollArea::vertical().id_salt(key).auto_shrink(false).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        if f.on {
+            area = area.vertical_scroll_offset(place);
+        }
+        let (mut clicked, mut lit) = (false, false);
+        let shown = area.show(&mut ui, |ui| {
+            let (all, _) = ui.allocate_exact_size(vec2(rect.width(), end + space.max(if below.is_empty() { 0.0 } else { 40.0 })), Sense::hover());
+            for (i, (top, g)) in texts.into_iter().enumerate() {
+                let r = Rect::from_min_size(all.min + vec2(0.0, top), vec2(rect.width(), g.size().y));
+                if !ui.is_rect_visible(r) {
+                    continue;
+                }
+                let can = items[i].at.is_some();
+                let response = ui.interact(r.expand2(vec2(0.0, gap / 2.0)), ui.scope_id().with(i), if can { Sense::click() } else { Sense::hover() });
+                response.widget_info(|| WidgetInfo::selected(egui::Role::Button, can, current == Some(i), &items[i].text));
+                // Its words light up, and a line that is over still has the last one of them for a moment.
+                let sung = items[i].at.zip(items[i].end).filter(|_| current.is_some_and(|c| c == i || c == i + 1));
+                let color = match () {
+                    _ if !timed || current == Some(i) && sung.is_none() => t.ink,
+                    _ if can && response.hovered() => t.accent,
+                    _ => t.ink.gamma_multiply(0.42),
+                };
+                let fade = fade(r.center().y);
+                ui.painter().galley(r.min, g.clone(), color.gamma_multiply(fade));
+                let since = now + SOON - items[i].at.unwrap_or(now);
+                let sung = match sung {
+                    Some(_) if !items[i].words.is_empty() => known(&items[i]),
+                    Some((at, end)) => words(&items[i].text, at, end),
+                    None => Vec::new(),
+                };
+                for w in sung {
+                    let light = w.light(now + SOON);
+                    let rest = if current == Some(i) { w.rest(now + SOON, since) } else { 0.0 };
+                    if light.max(rest) > 0.0 {
+                        let place = r.min + w.place(&g);
+                        glow(ui.painter(), place, &w.text, size, light * fade, light.max(rest) * fade);
+                    }
+                    lit |= w.changes(now + SOON);
+                }
+                if can && response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    self.events.push(json!({"event": "click", "id": id, "value": i}));
+                    clicked = true;
+                }
+            }
+            let under = Rect::from_min_max(pos2(all.left(), all.top() + end), pos2(all.right() - 12.0, all.bottom()));
+            if !below.is_empty() && ui.is_rect_visible(under) {
+                self.items(&mut ui.new_child(UiBuilder::new().id_salt("below").max_rect(under).layout(Layout::top_down(Align::Min))), below);
+            }
+        });
+        let there = shown.state.clamped_offset().y;
+        if lit && moves {
+            ui.ctx().request_repaint_after(Duration::from_millis(33));
+        }
+        if clicked {
+            f.again(time, there);
+        } else if timed && !f.on {
+            let at = Rect::from_center_size(rect.center_top() + vec2(0.0, 18.0), vec2(130.0, 28.0));
+            let mut over = ui.new_child(UiBuilder::new().id_salt("follow").max_rect(at).layout(Layout::centered_and_justified(egui::Direction::TopDown)));
+            if button("auto scroll").icon(Icon::Down).kind(Kind::Normal).show(&mut over).clicked() {
+                f.again(time, there);
+                ui.ctx().request_repaint();
+            }
+        }
+        ui.data_mut(|d| d.insert_temp(key, f));
     }
 
     fn grid(&mut self, ui: &mut Ui, id: &str, items: &[Entry], rows: usize) {
@@ -851,7 +1290,7 @@ fn slider(ui: &mut Ui, key: Id, name: &str, width: f32, value: f32, max: f32, co
     let hot = response.hovered() || response.dragged();
     let line = Rect::from_center_size(r.center(), vec2(r.width(), 3.0));
     let x = r.left() + r.width() * now / max;
-    ui.painter().rect_filled(line, 1.5, t.line);
+    ui.painter().rect_filled(line, 1.5, t.muted.gamma_multiply(0.3));
     ui.painter().rect_filled(Rect::from_min_max(line.min, pos2(x, line.bottom())), 1.5, t.accent);
     if hot {
         ui.painter().circle_filled(pos2(x, r.center().y), 5.0, t.accent);
@@ -863,6 +1302,58 @@ fn slider(ui: &mut Ui, key: Id, name: &str, width: f32, value: f32, max: f32, co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_beat_comes_at_once_and_goes_slowly() {
+        // Two quiet seconds, one loud moment, and quiet again.
+        let all: Vec<u8> = (0..80).flat_map(|i| [if i == 40 { 120 } else { 20 }; Heard::BANDS]).collect();
+        let beat = |time: f64| Heard::at(&all, time).unwrap().beat;
+        assert!(beat(1.5) < 0.05 && beat(2.0) > 0.9);
+        assert!(beat(2.1) < beat(2.0) && beat(2.1) > beat(2.3) && beat(3.0) < 0.05, "{} {} {}", beat(2.1), beat(2.3), beat(3.0));
+        assert!((Heard::at(&all, 2.0).unwrap().bands[5] - 120.0 / 255.0).abs() < 0.01);
+        assert!(Heard::at(&all, 9.0).is_none() && Heard::at(&[], 0.0).is_none());
+    }
+
+    #[test]
+    fn words_share_the_time_of_their_line() {
+        let all = words("I am  the bad guy", 10.0, 11.0);
+        assert_eq!(all.iter().map(|w| (w.first, w.text.as_str())).collect::<Vec<_>>(), [(0, "I"), (2, "am"), (6, "the"), (10, "bad"), (14, "guy")]);
+        assert!(all[0].at == 10.0 && (all[4].end - 11.0).abs() < 1e-9 && all.windows(2).all(|w| w[0].end == w[1].at));
+        let (middle, later) = ((all[2].at + all[2].end) / 2.0, all[2].end + Word::DOWN);
+        assert!(all[2].light(middle) > 0.5 && all[2].light(all[2].at) == 0.0 && all[2].light(later) < 1e-6);
+        assert!(words("slow", 0.0, 60.0)[0].end < 1.0, "the pause behind a line is not sung");
+        assert_eq!(words("夜に the", 0.0, 1.0).iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["夜", "に", "the"]);
+        assert!(words("", 0.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn a_word_in_the_next_row_is_lit_there() {
+        let ctx = egui::Context::default();
+        let mut shown = ctx.run_ui(Default::default(), |ui| {
+            let g = ui.painter().layout("mad tight seduce".into(), egui::FontId::monospace(20.0), egui::Color32::WHITE, 130.0);
+            assert_eq!(g.rows.len(), 2);
+            let places: Vec<_> = words("mad tight seduce", 0.0, 1.0).iter().map(|w| w.place(&g)).collect();
+            assert!(places[0] == egui::Vec2::ZERO && places[1].y == 0.0 && places[1].x > 0.0);
+            assert!(places[2].x == 0.0 && places[2].y > 10.0, "{places:?}");
+        });
+        shown.textures_delta.clear();
+    }
+
+    #[test]
+    fn a_word_that_is_over_is_darker_than_before() {
+        let word = Word { first: 0, text: "now".into(), at: 10.0, end: 10.5 };
+        let shown = |now: f64| word.light(now).max(word.rest(now, now - 8.0));
+        let (before, sung, after) = (shown(9.0), shown(10.3), shown(12.0));
+        assert!(sung > before && before > after && after > 0.0, "{before} {sung} {after}");
+    }
+
+    #[test]
+    fn words_with_times_are_found_in_their_line() {
+        let word = |at: f64, text: &str| Timed { at: Some(at), end: Some(at + 0.5), text: text.into(), ..Default::default() };
+        let words = vec![word(1.0, "é "), word(2.0, "no"), word(3.0, "thing"), word(4.0, "else"), word(5.0, " "), word(6.0, "no")];
+        let line = Timed { at: Some(1.0), end: Some(7.0), text: "é nothing, no".into(), words };
+        assert_eq!(known(&line).iter().map(|w| (w.first, w.text.as_str(), w.at)).collect::<Vec<_>>(), [(0, "é", 1.0), (2, "no", 2.0), (4, "thing", 3.0), (11, "no", 6.0)]);
+    }
 
     #[test]
     fn a_long_text_slides_by_once() {
