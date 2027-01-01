@@ -8,6 +8,7 @@ pub mod editor;
 pub mod extensions;
 pub mod files;
 pub mod git;
+pub mod goal;
 pub mod greeting;
 pub mod highlight;
 pub mod http;

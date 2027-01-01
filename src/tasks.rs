@@ -3,6 +3,7 @@
 
 use crate::git::{self, run as git};
 use crate::undo::{self, Outcome};
+use crate::goal::Goal;
 use crate::{agent, diff};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +29,8 @@ const MOST_OUTPUT: usize = 6_000;
 pub struct Queue {
     pub waiting: Vec<Planned>,
     pub checks: BTreeMap<PathBuf, String>,
+    /// Tasks go on until somebody with fresh eyes says that they are done.
+    pub until_done: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +52,9 @@ pub struct Errand {
     pub made: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
+    /// What done means, for a task that goes on until then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
     /// How often the model had to repair it.
     pub tries: usize,
     /// It is not done. When Huli starts, this means that it was closed meanwhile.

@@ -3,6 +3,7 @@
 
 use super::view::{centered, heading, short, time};
 use super::{Active, App, Event, Mode, Part, Waiting, Work, announce, title};
+use crate::goal::{self, Goal, ROUNDS, State};
 use crate::shell::{Output, Shell};
 use crate::store::{Changed, Chat, Message, Role};
 use crate::tasks::{self, Errand, Kept, Planned, Queue, TRIES, Touched};
@@ -55,6 +56,8 @@ pub struct Tasks {
     /// What is known of the projects: whether tasks can work there, and how they are most likely checked.
     about: HashMap<PathBuf, (bool, String)>,
     asked: HashSet<PathBuf>,
+    /// The files of a result when somebody last said that it is not done.
+    seen: HashMap<String, Vec<Touched>>,
     /// Files of a result that do not fit to what the user has changed since then.
     differs: HashMap<String, Vec<String>>,
     /// Those results, which the model brings together with the changes of the user before the next task.
@@ -264,9 +267,14 @@ impl App {
         let mut chat = Chat::new(&text);
         chat.folder = Some(project.clone());
         chat.preset = self.new_preset();
-        chat.errand = Some(Errand { project: project.clone(), open: true, ..Default::default() });
+        let goal = self.tasks.saved.until_done.then(Goal::default);
+        let aims = goal.is_some();
+        chat.errand = Some(Errand { project: project.clone(), open: true, goal, ..Default::default() });
         let mut message = Message::new(Role::User, text);
         message.prompt = self.skill_call(&message.text).unwrap_or_default();
+        if aims {
+            message.prompt = goal::request(if message.prompt.is_empty() { &message.text } else { &message.prompt });
+        }
         chat.messages.push(message);
         let id = chat.id.clone();
         self.disk.save(&chat);
@@ -286,6 +294,10 @@ impl App {
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
         let (Some(e), Some(folder)) = (&mut chat.errand, chat.folder.clone()) else { return };
         (e.open, e.tries, e.check, e.problem) = (true, 0, None, None);
+        if let Some(goal) = &mut e.goal {
+            goal.rounds = 0;
+            goal.forget();
+        }
         let (e, id, events) = (e.clone(), id.to_owned(), self.events.clone());
         self.tasks.now = Some(Now { chat: id.clone(), step: Step::Renewing, started: Instant::now() });
         std::thread::spawn(move || {
@@ -361,9 +373,90 @@ impl App {
     }
 
     fn work_on_task(&mut self, id: &str) {
+        let aims = self.errand_mut(id).and_then(|e| e.goal.as_ref()).is_some_and(|g| g.points.is_empty());
+        self.ask_for_task(id, if aims { Part::Goal } else { Part::Task });
+    }
+
+    fn ask_for_task(&mut self, id: &str, part: Part) {
         self.set_step(Step::Working);
-        self.waiting.push_back(Waiting { chat: id.to_owned(), compact: None, part: Part::Task });
+        self.waiting.push_back(Waiting { chat: id.to_owned(), compact: None, part });
         self.next();
+    }
+
+    /// Gives the model its next message for a task.
+    fn say_for_task(&mut self, id: &str, text: String, prompt: String, part: Part) {
+        let mut message = Message::new(Role::User, text);
+        message.prompt = prompt;
+        if let Some(chat) = self.chat_mut(id) {
+            chat.messages.push(message);
+        }
+        self.touch(id);
+        if self.current.as_deref() == Some(id) {
+            self.view.follow = true;
+        }
+        self.ask_for_task(id, part);
+    }
+
+    /// The model has written down what done means, and begins.
+    fn aimed(&mut self, id: &str) {
+        let Some(chat) = self.chat_mut(id) else { return };
+        let (task, answer) = (chat.messages[0].text.clone(), chat.messages.last().map(|m| m.text.clone()).unwrap_or_default());
+        let Some(goal) = chat.errand.as_mut().and_then(|e| e.goal.as_mut()) else { return };
+        goal.set(&answer);
+        let (prompt, points) = (goal::work(&task, goal), many(goal.points.len(), "point"));
+        let are = if goal.points.len() == 1 { "is" } else { "are" };
+        self.say_for_task(id, format!("do it. it is done when {points} {are} true"), prompt, Part::Task);
+    }
+
+    /// The model is done and the check has run. Before the user gets it, somebody looks at it with fresh eyes.
+    fn judge(&mut self, id: &str) {
+        let seen = self.tasks.seen.remove(id);
+        let Some(chat) = self.chats.iter().find(|c| c.id == id) else { return };
+        let (Some(e), task) = (chat.errand.clone(), chat.messages[0].text.clone()) else { return };
+        let Some(goal) = &e.goal else { return self.end_task(id, None) };
+        let broken = e.check.as_ref().is_some_and(|c| !c.passed && c.before);
+        let asked = chat.messages.iter().rposition(|m| m.role == Role::User).unwrap_or(0);
+        let wrote = chat.messages[asked..].iter().any(|m| m.changed.is_some());
+        // It has answered, but nothing is different. Another look would only say the same again.
+        let same = !wrote && seen.is_some_and(|s| s == e.files);
+        let report = chat.messages.last().map(|m| m.text.clone()).unwrap_or_default();
+        let ends = goal.points.is_empty() || e.problem.is_some() || broken || same;
+        if !same {
+            self.forget_verdict(id);
+        }
+        if ends {
+            return self.end_task(id, None);
+        }
+        let check = match &e.check {
+            Some(c) if c.passed => format!("Huli ran the check of the project, `{}`, and it passed.", c.command),
+            Some(c) => format!("Huli ran the check of the project, `{}`. It fails, as it did before the work.", c.command),
+            None => "No tests were run to check it.".to_owned(),
+        };
+        let prompt = goal::judge(&task, goal, &check, &report);
+        self.say_for_task(id, "is it done? another look with fresh eyes".into(), prompt, Part::Judge);
+    }
+
+    fn forget_verdict(&mut self, id: &str) {
+        self.errand_mut(id).and_then(|e| e.goal.as_mut()).into_iter().for_each(Goal::forget);
+    }
+
+    /// Somebody has looked at the result.
+    fn judged(&mut self, id: &str) {
+        let late = self.tasks.now.as_ref().is_some_and(|n| n.started.elapsed() > LONGEST);
+        let Some(chat) = self.chat_mut(id) else { return };
+        let answer = chat.messages.last().map(|m| m.text.clone()).unwrap_or_default();
+        let Some(e) = &mut chat.errand else { return };
+        let Some(goal) = &mut e.goal else { return };
+        goal.hear(&answer);
+        let open = goal.count(Some(State::Open));
+        if open == 0 || goal.rounds >= ROUNDS || late {
+            return self.end_task(id, None);
+        }
+        goal.rounds += 1;
+        e.tries = 0;
+        let (prompt, files) = (goal::go_on(goal), e.files.clone());
+        self.tasks.seen.insert(id.to_owned(), files);
+        self.say_for_task(id, format!("go on: {} not true yet", if open == 1 { "1 point is".into() } else { format!("{open} points are") }), prompt, Part::Task);
     }
 
     fn start_check(&mut self, id: &str) {
@@ -399,23 +492,14 @@ impl App {
             return self.touch(id);
         }
         if !again {
-            return self.end_task(id, None);
+            return self.judge(id);
         }
-        let mut message = Message::new(Role::User, format!("the check failed: {command}"));
-        message.prompt = tasks::repair(&command, &o.text);
-        if let Some(chat) = self.chat_mut(id) {
-            chat.messages.push(message);
-        }
-        self.touch(id);
-        if self.current.as_deref() == Some(id) {
-            self.view.follow = true;
-        }
-        self.work_on_task(id);
+        self.say_for_task(id, format!("the check failed: {command}"), tasks::repair(&command, &o.text), Part::Task);
     }
 
     /// Whether the model works on it for too long.
     pub fn watch_task(&mut self) {
-        let Some(a) = self.active.as_mut().filter(|a| a.part == Part::Task && !a.stopping && a.started.elapsed() > LONGEST) else { return };
+        let Some(a) = self.active.as_mut().filter(|a| a.part.is_task() && !a.stopping && a.started.elapsed() > LONGEST) else { return };
         if let Work::Agent(agent) = &a.work {
             agent.stop();
         }
@@ -436,8 +520,21 @@ impl App {
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
         let error = chat.messages.last().and_then(|m| m.error.clone());
         let Some(errand) = &mut chat.errand else { return };
-        errand.check = None;
-        if a.part == Part::Task {
+        let well = error.is_none() && !a.stopping && self.tasks.step(&id).is_some();
+        match a.part {
+            Part::Goal if well => return self.aimed(&id),
+            Part::Judge if well => return self.judged(&id),
+            // The check is still about these files.
+            Part::Judge => {}
+            _ => {
+                errand.check = None;
+                // After a round, this waits until it is known whether something is different.
+                if a.part != Part::Task {
+                    errand.goal.iter_mut().for_each(Goal::forget);
+                }
+            }
+        }
+        if a.part.is_task() {
             self.tasks.failed = if error.is_some() { self.tasks.failed + 1 } else { 0 };
             if a.stopping && errand.problem.is_none() {
                 // The user wants to do something about it first.
@@ -459,6 +556,7 @@ impl App {
     pub fn check_again(&mut self, id: &str) {
         if let Some(e) = self.errand_mut(id) {
             e.check = None;
+            e.goal.iter_mut().for_each(Goal::forget);
             self.look_at(id);
         }
     }
@@ -496,7 +594,7 @@ impl App {
         if check && !self.tasks.checks.contains_key(id) && !self.is_active(id) {
             self.start_check(id);
         } else if task {
-            self.end_task(id, None);
+            self.judge(id);
         } else if let Some(chat) = self.chats.iter().find(|c| c.id == id) {
             self.disk.save(chat);
         }
@@ -535,9 +633,10 @@ impl App {
         }
         // Dropping the check ends it.
         self.tasks.checks.remove(id);
-        self.waiting.retain(|w| w.chat != id || w.part != Part::Task);
+        self.waiting.retain(|w| w.chat != id || !w.part.is_task());
         if self.tasks.step(id).is_some() {
             self.tasks.on = false;
+            self.forget_verdict(id);
             self.end_task(id, Some("stopped by you".into()));
         }
         true
@@ -632,6 +731,7 @@ impl App {
     pub fn delete_copy(&mut self, id: &str) {
         self.tasks.checks.remove(id);
         self.tasks.differs.remove(id);
+        self.tasks.seen.remove(id);
         self.tasks.unite.retain(|u| u != id);
         let copying = matches!(self.tasks.step(id), Some(Step::Copying | Step::Renewing));
         self.tasks.now.take_if(|n| n.chat == id);
@@ -684,9 +784,19 @@ impl App {
             (Some(_), _) => (Some("check failed".into()), t.warning),
             _ => (None, t.muted),
         };
+        let goal = e.goal.as_ref().filter(|g| !g.points.is_empty()).and_then(|g| match g.count(None) == g.points.len() {
+            true => e.problem.is_none().then(|| "not judged".to_owned()),
+            false => Some(format!("{} of {} points true", g.count(Some(State::True)), g.points.len())),
+        });
+        let open = e.goal.as_ref().is_some_and(|g| g.count(Some(State::True)) < g.points.len());
+        let color = match () {
+            _ if open => t.warning,
+            _ if goal.is_some() && color == t.muted => t.added,
+            _ => color,
+        };
         let took = (e.seconds > 0).then(|| minutes(e.seconds));
         let merged = e.merged.then(|| "with your newest changes".to_owned());
-        let parts = [check, Some(files), merged, took];
+        let parts = [goal, check, Some(files), merged, took];
         (parts.into_iter().flatten().collect::<Vec<_>>().join(" · "), color)
     }
 
@@ -707,6 +817,29 @@ impl App {
             text(ui, format!("task: {about}"), t.small, color);
             if let Some(p) = e.problem.as_ref().filter(|p| p.contains('\n')) {
                 text(ui, p.as_str(), t.small, t.ink);
+            }
+            for p in e.goal.iter().flat_map(|g| &g.points) {
+                let (state, color) = match p.state {
+                    Some(State::True) => ("true", t.added),
+                    Some(State::Open) => ("open", t.warning),
+                    Some(State::Blocked) => ("needs you", t.warning),
+                    None => ("not judged", t.muted),
+                };
+                ui.horizontal_top(|ui| {
+                    ui.allocate_ui(vec2(82.0, 0.0), |ui| {
+                        ui.set_min_width(82.0);
+                        text(ui, state, t.small, color);
+                    });
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        let r = text(ui, p.text.as_str(), t.small, t.ink);
+                        match p.state {
+                            _ if p.why.is_empty() => {}
+                            Some(State::True) => drop(r.on_hover_text(&p.why)),
+                            _ => drop(text(ui, p.why.as_str(), t.small, t.muted)),
+                        }
+                    });
+                });
             }
             for f in e.files.iter().take(NAMED) {
                 let lines = f.lines.map(|(new, old)| format!(" +{new} -{old}")).unwrap_or_default();
@@ -871,7 +1004,7 @@ impl App {
                 ui.set_min_height(32.0);
                 let mut check = self.check_for(project);
                 text(ui, "check", t.small, t.muted);
-                let r = input(ui, &mut check, "a command that has to pass, such as make test", (ui.available_width() - 100.0).clamp(80.0, 380.0));
+                let r = input(ui, &mut check, "a command that has to pass, such as make test", (ui.available_width() - 210.0).clamp(80.0, 380.0));
                 let r = r.on_hover_text("Huli runs it before and after each task, in the sandbox. When the task broke it, the model has to repair that.");
                 if r.changed() {
                     self.tasks.saved.checks.insert(project.clone(), check);
@@ -881,6 +1014,17 @@ impl App {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     add |= button("add").icon(Icon::Plus).enabled(!self.tasks.draft.trim().is_empty()).show(ui).clicked();
+                    let on = self.tasks.saved.until_done;
+                    let about = format!(
+                        "{}. The model first writes down what done means. At the end another look with fresh eyes checks each point, and \
+                         the model goes on with what is not true yet, at most {ROUNDS} times. Each task takes longer.",
+                        if on { "On for every task that starts" } else { "Off" }
+                    );
+                    if button("until done").kind(if on { Kind::On } else { Kind::Quiet }).show(ui).on_hover_text(about).clicked() {
+                        self.tasks.saved.until_done = !on;
+                        self.tasks.focus = true;
+                        self.save_queue();
+                    }
                 });
             });
         });
@@ -961,8 +1105,18 @@ impl App {
         let what = self.preparing(id).unwrap_or_else(|| match &self.active {
             Some(a) if a.chat == id => {
                 let steps = if a.used > 0 { format!(" · {}", many(a.used, "step")) } else { String::new() };
-                let again = self.chats.iter().find(|c| c.id == id).and_then(|c| c.errand.as_ref()).is_some_and(|e| e.tries > 0);
-                format!("{}{steps}", if again { "the model repairs what the check has found" } else { "the model works" })
+                let e = self.chats.iter().find(|c| c.id == id).and_then(|c| c.errand.as_ref());
+                let open = e.and_then(|e| e.goal.as_ref()).filter(|g| g.rounds > 0);
+                let what = match a.part {
+                    Part::Goal => "the model finds out what done means".to_owned(),
+                    Part::Judge => "another look with fresh eyes: is it done?".to_owned(),
+                    _ if e.is_some_and(|e| e.tries > 0) => "the model repairs what the check has found".to_owned(),
+                    _ => match open {
+                        Some(g) => format!("the model goes on, round {} of at most {ROUNDS}", g.rounds),
+                        None => "the model works".to_owned(),
+                    },
+                };
+                format!("{what}{steps}")
             }
             _ => "waits for another reply".into(),
         });

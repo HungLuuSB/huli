@@ -211,6 +211,14 @@ while read -r line; do
         *'Do step 2 now'*moon*) answer='stuck: foxes cannot fly' ;;
       esac
       case "$line" in *'grow a tail'*) echo tail >> tail.txt ;; esac
+      # A task that goes on until it is done. The shy fox never gets its color.
+      case "$line" in
+        *'First only find out'*) answer='I read it.\n\n1. a fox is there\n2. it is red' ;;
+        *'Now do it. All tools'*) echo fox > fox.txt; case "$line" in *shy*) echo shy >> fox.txt ;; esac ;;
+        *'not true yet'*) grep -q shy fox.txt || echo red >> fox.txt ;;
+        *'Another agent worked'*) answer='1: yes | fox.txt:1\n2: no | the fox has no color'
+          grep -q red fox.txt && answer='1: yes | fox.txt:1\n2: yes | fox.txt:2' ;;
+      esac
       say '{"type":"message_start","message":{"role":"user"}}'
       say '{"type":"message_start","message":{"role":"assistant"}}'
       say '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"where is it"}}'
@@ -2364,7 +2372,7 @@ fn planning_changes_nothing_even_with_full_access() {
         ("edit", json!({"path": "src/den.rs", "edits": [{"oldText": "paw", "newText": "tail"}]})),
     ] {
         w.say(&format!("/plan use {tool} {args}"));
-        w.see("echo: You only make a plan now");
+        w.see("echo: Nothing is changed or run now");
         w.until("the agent to end", |h| h.query_by_label("stop").is_none());
         assert!(!den.join("made.txt").exists());
         assert_eq!(std::fs::read_to_string(den.join("src/den.rs")).unwrap(), DEN);
@@ -4106,6 +4114,47 @@ fn tasks_work_in_copies_until_their_results_are_kept() {
 }
 
 #[test]
+fn a_task_goes_on_until_it_is_done() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("until-done", port, None);
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
+    let _ = commit_all(&den);
+    w.see("ready");
+    w.click("tasks");
+    w.click("until done");
+    w.write("- paint a fox\n- paint a shy fox\n- paint a slow fox");
+    w.h.key_press(Key::Enter);
+    w.see("task 3: paint a slow fox");
+    w.click("start tasks");
+    w.see("open paint a fox: 2 of 2 points true · 1 file +2 -0");
+    // Nothing was different after the second look, so there is no third.
+    w.see("open paint a shy fox: 1 of 2 points true · 1 file +2 -0");
+    w.see("the model finds out what done means");
+    w.click("stop the task");
+    w.see("open paint a slow fox: not done: stopped by you");
+
+    let of = |title: &str| Window::saved_in(&dir).into_iter().find(|c| c["title"] == title).unwrap();
+    let asked = |c: &Value| c["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").map(|m| m["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    w.until("the sessions on the disk", |_| Window::saved_in(&dir).iter().filter(|c| c["errand"]["open"] == false).count() == 3);
+    let (look, more) = ("is it done? another look with fresh eyes", "go on: 1 point is not true yet");
+    let (red, shy) = (of("paint a fox"), of("paint a shy fox"));
+    assert_eq!(asked(&red), ["paint a fox", "do it. it is done when 2 points are true", look, more, look]);
+    assert_eq!(asked(&shy), ["paint a shy fox", "do it. it is done when 2 points are true", look, more]);
+    assert_eq!((&red["errand"]["goal"]["rounds"], &shy["errand"]["goal"]["points"][1]["state"]), (&json!(1), &json!("open")));
+
+    // The one who judges starts fresh, can only read, and gets the task, the points and the real changes.
+    let log = std::fs::read_to_string(dir.join("pi.log")).unwrap();
+    let judges: Vec<_> = log.lines().filter(|l| l.contains("--no-session")).collect();
+    assert!(judges.len() == 3 && judges.iter().all(|l| l.contains("--tools read,grep,find,ls ") && !l.contains("--session ")), "{judges:#?}");
+    let told = log.lines().find(|l| l.contains("Another agent worked")).unwrap();
+    assert!(["paint a fox", "1. a fox is there", "it is in the den", "fox.txt", "No tests were run"].iter().all(|s| told.contains(s)), "{told}");
+
+    // The user sees what is missing.
+    w.h.get_by_label_contains("open paint a shy fox").click();
+    w.see("the fox has no color");
+}
+
+#[test]
 #[ignore = "needs the pi coding agent and bubblewrap"]
 fn the_real_agent_does_tasks_and_repairs_what_the_check_finds() {
     let (port, seen) = fake_server();
@@ -4184,6 +4233,38 @@ fn the_real_agent_does_tasks_and_repairs_what_the_check_finds() {
 
 #[test]
 #[ignore = "needs the pi coding agent and bubblewrap"]
+fn only_the_work_of_a_task_can_change_files() {
+    let (port, seen) = fake_server();
+    let mut w = Window::project("real-goal", port, Some("pi"));
+    w.patience = Duration::from_secs(25);
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
+    let _ = commit_all(&den);
+    w.see("ready");
+    w.click("tasks");
+    w.click("until done");
+    // The server tries this whenever it reads the task: for the points, for the work, and as the one who judges.
+    w.write(&format!("repair: write {}", json!({"path": "tail.txt", "content": "red\n"})));
+    w.h.key_press(Key::Enter);
+    w.click("start tasks");
+    w.see("not judged · 1 file +1 -0");
+    w.until("the session on the disk", |_| Window::saved_in(&dir).first().is_some_and(|c| c["errand"]["open"] == false));
+    let chat = w.saved().remove(0);
+    let messages = chat["messages"].as_array().unwrap();
+    let wrote: Vec<(bool, String)> = messages.iter().flat_map(|m| m["tools"].as_array().cloned().unwrap_or_default()).map(|t| (t["failed"] == true, t["output"].as_str().unwrap().to_owned())).collect();
+    assert_eq!(wrote.iter().map(|(failed, _)| *failed).collect::<Vec<_>>(), [true, false, true], "{wrote:#?}");
+    assert!(wrote[0].1.contains("Nothing is changed or run now"), "{wrote:#?}");
+    assert!(!den.join("tail.txt").exists());
+    let asked = seen.chats.lock().unwrap();
+    let judge = asked.iter().find(|b| b["messages"].to_string().contains("Another agent worked")).unwrap();
+    let mut tools: Vec<_> = judge["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap()).collect();
+    tools.sort_unstable();
+    assert_eq!(tools, ["find", "grep", "ls", "read"]);
+    let sent = judge["messages"].to_string();
+    assert!(sent.contains("New files, not shown here:\\ntail.txt") && !sent.contains("Nothing is changed or run now"), "{sent}");
+}
+
+#[test]
+#[ignore = "needs the pi coding agent and bubblewrap"]
 fn the_model_gets_new_errors_right_after_a_change() {
     let (port, seen) = fake_server();
     let w = Window::project("real-check", port, Some("pi"));
@@ -4202,7 +4283,10 @@ fn the_model_gets_new_errors_right_after_a_change() {
     w.say(&format!("turns 3\n{}", turns.join("\n")));
     w.see("edit src/den.rs");
     w.until("the end", |h| h.query_by_label("stop").is_none());
-    let tools: Vec<Value> = w.saved()[0]["messages"].as_array().unwrap().iter().flat_map(|m| m["tools"].as_array().cloned().unwrap_or_default()).collect();
+    let dir = w.dir.clone();
+    let tools = || -> Vec<Value> { Window::saved_in(&dir)[0]["messages"].as_array().unwrap().iter().flat_map(|m| m["tools"].as_array().cloned().unwrap_or_default()).collect() };
+    w.until("the changes on the disk", |_| tools().iter().filter(|t| t["done"] != false).count() == 3);
+    let tools = tools();
     let checks: Vec<_> = tools.iter().map(|t| (t["errors"].as_u64().unwrap_or(0), t["check"].as_str().unwrap_or_default())).collect();
     assert_eq!((checks[0], checks[1].0, checks[2]), ((0, ""), 1, (0, "[cargo check has no new errors any more.]")), "{tools:#?}");
     assert!(checks[1].1.contains("src/main.rs:4:5: error[E0061]") && !checks[1].1.contains("_old"), "{}", checks[1].1);

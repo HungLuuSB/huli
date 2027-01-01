@@ -269,6 +269,17 @@ enum Part {
     Step,
     /// It works alone on a task from the queue.
     Task,
+    /// It reads, and writes down when such a task is done.
+    Goal,
+    /// It starts fresh, can only read, and says whether that is so.
+    Judge,
+}
+
+impl Part {
+    /// Whether this belongs to a task from the queue, where nobody can be asked.
+    fn is_task(self) -> bool {
+        matches!(self, Part::Task | Part::Goal | Part::Judge)
+    }
 }
 
 pub struct App {
@@ -1443,14 +1454,19 @@ impl App {
             Some(wish) => Task::Compact(wish),
             None => {
                 let m = chat.messages.last().cloned().unwrap_or_default();
-                let ran = shell::results(&mut chat.messages) + &chat.news();
+                // The one who judges is not the model of this session.
+                let ran = if w.part == Part::Judge { String::new() } else { shell::results(&mut chat.messages) + &chat.news() };
                 turn = Some(chat.messages.len() - 1);
                 chat.messages.push(Message::new(Role::Assistant, String::new()));
                 Task::Ask { text: if m.prompt.is_empty() { m.text } else { m.prompt } + &ran, files: m.files }
             }
         };
         let undo = turn.map(|t| self.paths.undo(&w.chat).join(t.to_string()));
-        let job = agent::Job { undo, alone: w.part == Part::Task, ..self.job(folder, self.paths.session(&w.chat), task, Some(&w.chat)) };
+        let job = self.job(folder, self.paths.session(&w.chat), task, Some(&w.chat));
+        let job = match w.part {
+            Part::Judge => agent::Job { helper: true, changes: true, web: false, memory: self.config.remembered(), ..job },
+            part => agent::Job { undo, alone: part.is_task(), ..job },
+        };
         self.next_id += 1;
         self.active = Some(Active {
             id: self.next_id,
@@ -1613,6 +1629,8 @@ impl App {
                 m.text += &s;
             }
             (U::Written { tokens, context, cut, error }, Some(m)) => {
+                // Another look does not fill the context of the session.
+                let context = if a.part == Part::Judge { 0 } else { context };
                 let s = a.first.unwrap_or(a.sent).elapsed().as_secs_f32();
                 m.tokens = if tokens > 0 { tokens } else { a.tokens };
                 m.context = context;
@@ -1714,7 +1732,7 @@ impl App {
                 events.send(Event::Counted(id, turn, lines));
             });
         }
-        let task = a.part == Part::Task;
+        let task = a.part.is_task();
         if !task {
             self.mark(&a.chat);
         }
@@ -1900,7 +1918,7 @@ impl App {
                 a.questions.clear();
             }
             let Some(q) = a.questions.front() else { return };
-            if a.part == Part::Task && q.tool == agent::ASK {
+            if a.part.is_task() && q.tool == agent::ASK {
                 self.tell_model(None);
                 continue;
             }
@@ -1915,8 +1933,9 @@ impl App {
                 _ if q.tool == agent::ASK => None,
                 // It can only read, and asks by itself for everything else.
                 _ if q.tool == agent::HELPER => Some(Answer::Allow),
-                _ if a.part == Part::Task => Some(rules::alone(q, &self.config, self.view.sandbox)),
-                _ if a.part == Part::Planning && changes => Some(Answer::Plan),
+                _ if matches!(a.part, Part::Planning | Part::Goal) && changes => Some(Answer::Plan),
+                _ if a.part == Part::Judge && changes => Some(Answer::Deny),
+                _ if a.part.is_task() => Some(rules::alone(q, &self.config, self.view.sandbox)),
                 _ if known => Some(Answer::Allow),
                 Work::Agent(_) => rules::answer(q, &self.config, self.view.sandbox, again),
                 // In a chat the switch is the permission, but not for addresses out of nowhere.

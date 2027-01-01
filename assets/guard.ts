@@ -257,7 +257,7 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
     if (answer === "plan") {
-      return block("You only make a plan now, so nothing is changed or run. Read the files you need, and write the plan.");
+      return block("Nothing is changed or run now. Only read the files you need, and then write what was asked for.");
     }
     if (answer !== "allow") {
       return block(denied);

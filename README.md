@@ -290,6 +290,10 @@ The list icon at the side, or `/tasks`, opens the page for tasks. Write one and 
   refused, and it says so in its report. It can only search the web when that is switched on.
 - **The check** is a command such as `cargo test`. Huli guesses it, and you can change it. It runs before the model starts and after
   it is done. If the task broke it, the model gets the output and up to two more tries.
+- **"until done"**, a switch next to the check, is for tasks that have to be right. The model first only reads, and writes down 1 to 5
+  points that are true when the task is done. After the work and the check, another look goes through these points. It starts fresh,
+  can only read, and sees the real changes. The model goes on with what is not true yet, up to 3 times, and the result names what is
+  still open. Such a task takes longer, and the same model judges, so it can be wrong.
 - **Then it is yours.** A click on a task shows the conversation and every change. You can also write what should be different. "keep" brings the
   changes into your project, without a commit, and "undo" takes them back. When you have changed other lines of the same files since, both stay. When it is
   the same place, your files stay as they are, and the model first brings both versions together in the copy. The check runs again, and you
