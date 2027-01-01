@@ -159,7 +159,7 @@ impl App {
         match result {
             Ok(()) => {
                 self.commit = None;
-                self.said = Some(("committed", Instant::now()));
+                self.said = Some(("committed".into(), Instant::now()));
                 self.view.focus_input = true;
             }
             Err(e) => c.problem = Some(e),

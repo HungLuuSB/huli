@@ -5,6 +5,7 @@ pub mod app;
 pub mod complete;
 pub mod diff;
 pub mod editor;
+pub mod extensions;
 pub mod files;
 pub mod git;
 pub mod greeting;

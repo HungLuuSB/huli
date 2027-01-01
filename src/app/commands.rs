@@ -35,6 +35,8 @@ enum Action {
     Tools,
     /// Puts the skill's name into the message box, to be followed by a question.
     Skill(String),
+    /// A command of an extension, and whether a text follows.
+    Extension(String, String, bool),
     /// Completes the name of a file of the project.
     File(String),
 }
@@ -64,6 +66,11 @@ const ALL: [(&str, &str, Action); 23] = [
     ("/skills", "see your skills and their instructions", Action::Tools),
     ("/settings", "open the settings", Action::Settings),
 ];
+
+/// Whether Huli has a command with this name.
+pub fn is_own(name: &str) -> bool {
+    ALL.iter().any(|(own, ..)| own.strip_prefix('/') == Some(name))
+}
 
 pub struct Command {
     pub name: String,
@@ -223,7 +230,14 @@ impl App {
             action: Action::Skill(s.name.clone()),
         });
         let skills = skills.filter(|s| ALL.iter().all(|(name, ..)| *name != s.name));
-        own.chain(skills).collect()
+        let more = self.extension_commands().into_iter().map(|(e, c)| Command {
+            name: format!("/{}", c.name),
+            about: c.about.clone(),
+            note: e.name.clone(),
+            ready: true,
+            action: Action::Extension(e.id.clone(), c.name.clone(), c.text),
+        });
+        own.chain(skills).chain(more).collect()
     }
 
     /// The files of the project that fit an unfinished "@name" at the end of the text.
@@ -303,6 +317,7 @@ impl App {
             Action::Layouts => Some("/layout ".to_owned()),
             Action::AutoCompacts => Some("/autocompact ".to_owned()),
             Action::Skill(name) => Some(format!("/{name} ")),
+            Action::Extension(_, name, true) => Some(format!("/{name} ")),
             Action::File(path) => {
                 let draft = self.drafts.get(&self.current).map_or("", |d| d.as_str());
                 mention(draft).map(|(before, _)| format!("{before}@{path} "))
@@ -349,6 +364,7 @@ impl App {
                 config.auto_compact = p;
                 self.set_config(config);
             }
+            Action::Extension(id, name, _) => self.command_extension(&id, &name, ""),
             Action::Add => self.choose_files(),
             Action::Retry => self.retry(),
             Action::Undo(redo) => self.undo(redo, false),

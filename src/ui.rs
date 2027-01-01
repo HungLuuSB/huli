@@ -34,9 +34,55 @@ pub enum Icon {
     Talk,
     Bell,
     Bolt,
+    Play,
+    Pause,
+    Next,
+    Back,
+    Link,
+    Piece,
+}
+
+/// The icons that an extension can use for its buttons.
+const NAMED: [(&str, Icon); 22] = [
+    ("add", Icon::Plus),
+    ("back", Icon::Back),
+    ("bell", Icon::Bell),
+    ("bolt", Icon::Bolt),
+    ("check", Icon::Check),
+    ("close", Icon::Close),
+    ("copy", Icon::Copy),
+    ("down", Icon::Down),
+    ("edit", Icon::Edit),
+    ("file", Icon::File),
+    ("folder", Icon::Folder),
+    ("link", Icon::Link),
+    ("next", Icon::Next),
+    ("pause", Icon::Pause),
+    ("play", Icon::Play),
+    ("power", Icon::Power),
+    ("retry", Icon::Retry),
+    ("right", Icon::Right),
+    ("send", Icon::Send),
+    ("settings", Icon::Sliders),
+    ("stop", Icon::Stop),
+    ("trash", Icon::Trash),
+];
+
+/// Draws lines on a 24 by 24 grid.
+pub fn draw<'a>(lines: impl Iterator<Item = &'a [(f32, f32)]>, painter: &Painter, rect: Rect, color: Color32) {
+    let k = rect.width() / 24.0;
+    let stroke = Stroke::new((1.8 * k).max(1.0), color);
+    for line in lines {
+        let points = line.iter().map(|&(x, y)| rect.min + vec2(x, y) * k).collect();
+        painter.add(Shape::line(points, stroke));
+    }
 }
 
 impl Icon {
+    pub fn named(name: &str) -> Option<Self> {
+        NAMED.iter().find(|(n, _)| *n == name).map(|(_, icon)| *icon)
+    }
+
     /// Lines on a 24 by 24 grid.
     fn lines(self) -> &'static [&'static [(f32, f32)]] {
         match self {
@@ -106,6 +152,18 @@ impl Icon {
                 &[(10., 20.), (14., 20.)],
             ],
             Icon::Bolt => &[&[(13., 3.), (5., 13.5), (11., 13.5), (10., 21.), (19., 10.5), (13., 10.5), (13., 3.)]],
+            Icon::Play => &[&[(7., 4.5), (19., 12.), (7., 19.5), (7., 4.5)]],
+            Icon::Pause => &[&[(8.5, 5.), (8.5, 19.)], &[(15.5, 5.), (15.5, 19.)]],
+            Icon::Next => &[&[(6., 5.), (15., 12.), (6., 19.), (6., 5.)], &[(19., 5.), (19., 19.)]],
+            Icon::Back => &[&[(18., 5.), (9., 12.), (18., 19.), (18., 5.)], &[(5., 5.), (5., 19.)]],
+            Icon::Link => &[
+                &[(11., 5.), (5., 5.), (5., 19.), (19., 19.), (19., 13.)],
+                &[(14., 4.), (20., 4.), (20., 10.)],
+                &[(20., 4.), (11., 13.)],
+            ],
+            Icon::Piece => &[&[
+                (4., 8.), (9., 8.), (9., 5.5), (10.5, 4.), (13.5, 4.), (15., 5.5), (15., 8.), (20., 8.), (20., 20.), (4., 20.), (4., 8.),
+            ]],
             Icon::Eject => &[&[(5., 14.), (12., 6.), (19., 14.), (5., 14.)], &[(5., 19.), (19., 19.)]],
             Icon::Retry => &[
                 &[(19.5, 14.), (17.4, 18.), (14., 20.), (10., 20.), (6.6, 18.), (4.4, 14.), (4.6, 10.), (7., 6.5), (11., 5.), (15., 5.6), (19., 9.)],
@@ -115,12 +173,7 @@ impl Icon {
     }
 
     pub fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
-        let k = rect.width() / 24.0;
-        let stroke = Stroke::new((1.8 * k).max(1.0), color);
-        for line in self.lines() {
-            let points = line.iter().map(|&(x, y)| rect.min + vec2(x, y) * k).collect();
-            painter.add(Shape::line(points, stroke));
-        }
+        draw(self.lines().iter().copied(), painter, rect, color);
     }
 }
 
@@ -177,7 +230,12 @@ pub fn icon_button(icon: Icon, name: &str) -> Button<'_> {
     Button { icon: Some(icon), text: "", name, kind: Kind::Quiet, enabled: true, width: None, trailing: None, color: None }
 }
 
-impl Button<'_> {
+impl<'a> Button<'a> {
+    /// Another name for screen readers.
+    pub fn named(mut self, name: &'a str) -> Self {
+        self.name = name;
+        self
+    }
     pub fn icon(mut self, icon: Icon) -> Self {
         self.icon = Some(icon);
         self

@@ -3476,3 +3476,103 @@ fn a_new_user_is_shown_the_first_steps() {
     w.write("/bake");
     w.see("/bake");
 }
+
+#[test]
+fn an_extension_adds_a_panel_and_commands() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("extension", port, "none");
+    w.see("ready");
+    // Added while Huli runs.
+    let folder = w.dir.join("config/extensions/den");
+    std::fs::create_dir_all(&folder).unwrap();
+    let about = r#"{"name": "den", "about": "Counts foxes", "run": ["sh", "den.sh"],
+        "commands": [{"name": "count", "about": "one more fox"}, {"name": "call", "about": "call a fox", "text": true}, {"name": "new"}]}"#;
+    let script = r#"
+n=0
+echo $$ > pid
+while read -r e; do
+    echo "$e" >> got
+    case "$e" in
+        *start*) ;;
+        *more*|*count*) n=$((n + 1)); echo '{"mark": true, "say": "a fox came"}' ;;
+        *call*) echo '{"insert": "come here "}' ;;
+        *bad*) echo 'the den is full' >&2; exit 1 ;;
+    esac
+    echo '{"show": [{"type": "text", "text": "foxes: '$n'"}, {"type": "slider", "id": "warm", "value": 2, "max": 10},
+        {"type": "row", "items": [{"type": "button", "id": "more", "text": "one more"}, {"type": "button", "id": "bad", "icon": "close"}]},
+        {"type": "input", "id": "name", "hint": "name"}, {"type": "list", "id": "all", "items": [{"id": "f1", "text": "red fox"}]}]}' | tr -d '\n'
+    echo
+done"#;
+    std::fs::write(folder.join("den.sh"), script).unwrap();
+    std::fs::write(folder.join("extension.json"), about).unwrap();
+    let got = |w: &mut Window, line: &str| {
+        w.until(line, |_| std::fs::read_to_string(folder.join("got")).is_ok_and(|g| g.lines().any(|l| l.contains(line))));
+    };
+
+    // It does not run until the user turns it on.
+    w.click("settings");
+    w.click("extensions settings");
+    w.see("Counts foxes");
+    w.see("comes with huli");
+    assert!(!w.shows("turn off den") && !folder.join("pid").exists());
+    w.click("turn on den");
+    w.see("turn off den");
+    w.click("close");
+    got(&mut w, r#"{"event":"start","version":1}"#);
+
+    w.click("den");
+    got(&mut w, r#"{"event":"open"}"#);
+    w.see("foxes: 0");
+    w.click("one more");
+    w.see("foxes: 1");
+    w.see("something new");
+    w.see("a fox came");
+    w.click("red fox");
+    got(&mut w, r#"{"event":"click","id":"all","value":"f1"}"#);
+    w.click("warm");
+    got(&mut w, r#"{"event":"change","id":"warm","value":5"#);
+    let boxes: Vec<_> = w.h.query_all_by_role(egui::accesskit::Role::TextInput).map(|n| n.rect().center()).collect();
+    w.h.event(Event::PointerMoved(boxes[0]));
+    for pressed in [true, false] {
+        w.h.event(Event::PointerButton { pos: boxes[0], button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+    }
+    w.write("rusty");
+    w.h.key_press(Key::Enter);
+    got(&mut w, r#"{"event":"change","id":"name","value":"rusty"}"#);
+    got(&mut w, r#"{"event":"submit","id":"name","value":"rusty"}"#);
+    let icon = |w: &mut Window| {
+        w.h.get_by_role_and_label(egui::accesskit::Role::Button, "den").click();
+        w.h.run_steps(3);
+    };
+    icon(&mut w); // closes it
+    got(&mut w, r#"{"event":"close"}"#);
+
+    // Its commands, without the one that Huli has itself.
+    w.click("conversations");
+    w.write("/c");
+    w.see("/count");
+    w.write("all red");
+    w.h.key_press(Key::Enter);
+    got(&mut w, r#"{"event":"command","id":"call","value":"red"}"#);
+    w.until("the text", |h| h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).any(|n| n.value().as_deref() == Some("come here ")));
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.write("/count");
+    w.h.key_press(Key::Enter);
+    got(&mut w, r#"{"event":"command","id":"count","value":""}"#);
+
+    // It says why it has ended, and can start again.
+    icon(&mut w);
+    w.see("foxes: 2");
+    w.click("bad");
+    w.see("it has ended with the code 1: the den is full");
+    w.click("start again");
+    w.see("foxes: 0");
+
+    let pid = std::fs::read_to_string(folder.join("pid")).unwrap();
+    w.click("settings");
+    w.click("turn off den");
+    w.see("turn on den");
+    w.until("its end", |_| !Path::new("/proc").join(pid.trim()).exists());
+    w.click("close");
+    assert!(!w.shows("foxes"));
+}

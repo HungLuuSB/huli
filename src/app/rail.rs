@@ -13,12 +13,14 @@ use eframe::egui::{
 /// Width of the icons.
 const RAIL: f32 = 46.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum Side {
     #[default]
     Chats,
     News,
     Skills,
+    /// The one in the folder with this name.
+    Extension(String),
 }
 
 const SIDES: [(Side, Icon, &str); 3] =
@@ -56,10 +58,11 @@ impl App {
         }
         ui.scope_builder(UiBuilder::new().id_salt("rail").max_rect(rail), |ui| self.rail(ui));
         if !self.config.side_closed {
-            ui.scope_builder(UiBuilder::new().id_salt("side").max_rect(rest), |ui| match self.view.side {
+            ui.scope_builder(UiBuilder::new().id_salt("side").max_rect(rest), |ui| match self.view.side.clone() {
                 Side::Chats => self.sidebar(ui),
                 Side::News => self.news_side(ui),
                 Side::Skills => self.skills_side(ui),
+                Side::Extension(id) => self.extension_side(ui, &id),
             });
         }
     }
@@ -72,30 +75,32 @@ impl App {
         for (i, (side, icon, name)) in SIDES.into_iter().enumerate() {
             let on = !self.config.side_closed && self.view.side == side;
             let r = Rect::from_center_size(pos2(x, all.top() + 66.0 + i as f32 * 40.0), vec2(34.0, 34.0));
-            let clicked = rail_button(ui, r, icon, name, on);
+            let clicked = rail_button(ui, r, &|p, r, c| icon.paint(p, r, c), name, on).clicked();
             if side == Side::News && news {
                 dot(ui, r);
             }
             if clicked {
-                // A click on the open one closes it.
-                if self.config.side_closed || on {
-                    self.close_side(on);
-                }
-                self.show_side(side);
-                self.view.focus_input = self.view.settings.is_none();
+                self.toggle_side(side, on);
             }
         }
+        let first = Rect::from_center_size(pos2(x, all.top() + 66.0 + SIDES.len() as f32 * 40.0), vec2(34.0, 34.0));
+        self.extension_icons(ui, first, all.bottom() - 46.0);
         let r = Rect::from_center_size(pos2(x, all.bottom() - 25.0), vec2(34.0, 34.0));
-        if rail_button(ui, r, Icon::Sliders, "settings", self.view.settings.is_some()) {
+        if rail_button(ui, r, &|p, r, c| Icon::Sliders.paint(p, r, c), "settings", self.view.settings.is_some()).clicked() {
             self.toggle_settings();
         }
     }
 
-    fn show_side(&mut self, side: Side) {
+    /// A click on the open one closes it.
+    pub fn toggle_side(&mut self, side: Side, open: bool) {
+        if self.config.side_closed || open {
+            self.close_side(open);
+        }
         if side == Side::Skills {
             self.disk.load_skills();
         }
         self.view.side = side;
+        self.view.focus_input = self.view.settings.is_none();
     }
 
     pub fn close_side(&mut self, closed: bool) {
@@ -231,7 +236,7 @@ impl App {
     }
 }
 
-fn rail_button(ui: &mut Ui, r: Rect, icon: Icon, name: &str, on: bool) -> bool {
+pub fn rail_button(ui: &mut Ui, r: Rect, icon: &dyn Fn(&egui::Painter, Rect, Color32), name: &str, on: bool) -> egui::Response {
     let t = t();
     let response = ui.interact(r, ui.scope_id().with(name), Sense::click());
     response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, on, name));
@@ -239,19 +244,19 @@ fn rail_button(ui: &mut Ui, r: Rect, icon: Icon, name: &str, on: bool) -> bool {
         ui.painter().rect_filled(r, t.radius * 0.6, t.surface);
     }
     let color = if on || response.hovered() { t.ink } else { t.muted };
-    icon.paint(ui.painter(), Rect::from_center_size(r.center(), vec2(18.0, 18.0)), color);
-    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name).clicked()
+    icon(ui.painter(), Rect::from_center_size(r.center(), vec2(18.0, 18.0)), color);
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(name)
 }
 
-/// The mark on the bell.
-fn dot(ui: &mut Ui, r: Rect) {
+/// The mark on an icon.
+pub fn dot(ui: &mut Ui, r: Rect) {
     let at = Rect::from_center_size(r.right_top() + vec2(-9.0, 9.0), vec2(6.0, 6.0));
     ui.interact(at, ui.scope_id().with("news"), Sense::hover()).widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, "something new"));
     ui.painter().circle_filled(at.center(), 3.0, t().accent);
 }
 
 /// The title of a list, with a button at its end.
-fn head(ui: &mut Ui, title: &str, end: Option<&str>) -> bool {
+pub fn head(ui: &mut Ui, title: &str, end: Option<&str>) -> bool {
     let t = t();
     ui.spacing_mut().item_spacing.y = 0.0;
     ui.add_space(10.0);
@@ -265,7 +270,7 @@ fn head(ui: &mut Ui, title: &str, end: Option<&str>) -> bool {
     clicked.inner
 }
 
-fn note(ui: &mut Ui, what: &str, color: Color32) {
+pub fn note(ui: &mut Ui, what: &str, color: Color32) {
     Frame::new().inner_margin(Margin { left: 19, right: 12, top: 4, bottom: 0 }).show(ui, |ui| {
         text(ui, what, t().small, color);
     });

@@ -120,6 +120,11 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Starts and stops the server, changes from one model to another in a menu, and frees the video memory
 - Skills in the [Agent Skills](https://agentskills.io) format
 
+**Extensions**
+
+- Add your own icon with a panel, and your own commands, with a small program in any language. [EXTENSIONS.md](EXTENSIONS.md) shows how
+- Huli player comes with it: it controls the music in your browser, Spotify or another player, and plays your own files
+
 ## Benchmarks
 
 Measured with Huli 0.2.0 at 1920×1080, on a 16-thread computer with a GTX 1660 SUPER (6 GB) and 32 GB of memory.
@@ -386,6 +391,19 @@ Only the name is needed, and what a preset does not say stays as in your setting
 when a model with that in its name is loaded. A preset can't change what the model is allowed to do, switch the web on,
 or start a program. Still, read the instructions in one from someone else before you use it.
 
+### Extensions
+
+Turn them on in the settings, on the "extensions" page. Each one adds an icon at the side. An extension is a program that can
+do everything you can do, so turn on only what you trust. Huli tells it nothing about your chats.
+
+Huli player shows what plays on your computer, with pause, next, the place in the song and the volume. It works with every player
+that the desktop knows, such as a browser with YouTube Music, or Spotify. Huli has no login for them: you stay signed in there, and
+control it from here. With [mpv](https://mpv.io) installed, it also plays the files in your music folder. Write another
+folder into the search and press Enter to change it. `/play rain`, `/pause` and `/next` work from the message box. It needs
+Python 3 and systemd.
+
+Your own extensions belong in `~/.config/huli/extensions`. See [EXTENSIONS.md](EXTENSIONS.md).
+
 ### Files and colors
 
 | Path | Content |
@@ -393,6 +411,8 @@ or start a program. Still, read the instructions in one from someone else before
 | `~/.config/huli/config.toml` | settings |
 | `~/.config/huli/theme.toml` | your colors and sizes, optional |
 | `~/.config/huli/presets/` | your presets, one JSON file each |
+| `~/.config/huli/extensions/` | your extensions, one folder each |
+| `~/.local/share/huli/extensions/` | what each extension keeps, and its log |
 | `~/.local/share/huli/chats/` | saved chats and sessions, one JSON file each |
 | `~/.local/share/huli/agent/` | settings for `pi`, and its record of each session |
 | `~/.local/share/huli/undo/` | the files that the model changed as they were, for undo, deleted with their session |

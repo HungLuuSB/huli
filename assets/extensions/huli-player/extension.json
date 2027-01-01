@@ -1,0 +1,16 @@
+{
+  "name": "huli player",
+  "about": "controls the music that plays on this computer, and plays your own files",
+  "icon": [
+    [[9, 17.5], [9, 5], [19, 3], [19, 15.5]],
+    [[9, 9], [19, 7]],
+    [[9, 17.5], [8, 15.5], [5.5, 15.5], [4, 17.5], [5.5, 19.5], [8, 19.5], [9, 17.5]],
+    [[19, 15.5], [18, 13.5], [15.5, 13.5], [14, 15.5], [15.5, 17.5], [18, 17.5], [19, 15.5]]
+  ],
+  "run": ["python3", "player.py"],
+  "commands": [
+    { "name": "play", "about": "go on with the music, or play a song of yours with these words in its name", "text": true },
+    { "name": "pause", "about": "pause the music" },
+    { "name": "next", "about": "the next song" }
+  ]
+}

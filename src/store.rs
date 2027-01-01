@@ -1,6 +1,7 @@
 //! Saved chats and settings. One thread does all disk work.
 
 use crate::app::{Event, Events};
+use crate::extensions;
 use crate::files::File;
 use crate::notes::Note;
 use crate::plan::Plan;
@@ -337,6 +338,8 @@ pub struct Config {
     pub skill_folders: String,
     /// Where the presets are. Empty is the folder in the settings of Huli.
     pub presets_folder: String,
+    /// The extensions that are turned on, by their folders.
+    pub extensions: Vec<String>,
     pub letters: Letters,
     pub sampling: Sampling,
     pub layout: Layout,
@@ -541,6 +544,7 @@ impl Default for Config {
             theme: theme::NAMES[0].into(),
             skill_folders: String::new(),
             presets_folder: String::new(),
+            extensions: Vec::new(),
             letters: Letters::default(),
             sampling: Sampling::default(),
             layout: Layout::default(),
@@ -691,13 +695,18 @@ impl Disk {
             if let Some(p) = problems {
                 events.send(Event::Problem(p));
             }
-            let mut known = None;
+            let (mut known, mut extensions) = (None, None);
             let mut own = |f: &Folders| {
                 let (skills, presets) = (skills::load(&f.skills), presets::load(&f.presets));
                 if known.as_ref() != Some(&(skills.clone(), presets.clone())) {
                     known = Some((skills.clone(), presets.clone()));
                     events.send(Event::Skills(skills));
                     events.send(Event::Presets(presets));
+                }
+                let now = extensions::load(&paths.config.join("extensions"), &paths.data.join("extensions"));
+                if extensions.as_ref() != Some(&now) {
+                    extensions = Some(now.clone());
+                    events.send(Event::Extensions(now));
                 }
             };
             own(&folders);

@@ -2,6 +2,7 @@
 
 mod commands;
 mod commit;
+mod extension;
 mod jump;
 mod preset;
 mod rail;
@@ -12,6 +13,7 @@ mod view;
 use crate::agent::{self, Agent, Answer, Question, Task};
 use crate::complete::{self, Found};
 use crate::editor;
+use crate::extensions::{Extensions, Running};
 use crate::files::{self, File, Source};
 use crate::git::{self, Change, Git};
 use crate::notes::{self, Note};
@@ -29,7 +31,8 @@ use crate::undo;
 use crate::usage;
 use crate::web;
 use eframe::egui;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -84,6 +87,7 @@ pub enum Event {
     Unsent(Vec<Unsent>),
     Skills(Skills),
     Presets(Presets),
+    Extensions(Extensions),
     /// The changes of this turn of a session were undone, or done again.
     Undone(String, usize, Result<undo::Outcome, String>),
     Problem(String),
@@ -312,9 +316,12 @@ pub struct App {
     deleted: HashMap<u64, String>,
     skills: Skills,
     presets: Presets,
+    extensions: Extensions,
+    /// Those that are turned on, by their folders.
+    running: BTreeMap<String, Running>,
     problem: Option<String>,
     /// Something that went well, shown for a moment.
-    said: Option<(&'static str, Instant)>,
+    said: Option<(Cow<'static, str>, Instant)>,
     view: view::ViewState,
 }
 
@@ -371,6 +378,8 @@ impl App {
             deleted: HashMap::new(),
             skills: Skills::default(),
             presets: Presets::default(),
+            extensions: Extensions::default(),
+            running: BTreeMap::new(),
             problem,
             said: None,
             view,
@@ -461,6 +470,10 @@ impl App {
                     self.view.preset_drafts.retain(|name, _| p.all.iter().any(|p| p.name == *name));
                     self.presets = p;
                 }
+                Event::Extensions(all) => {
+                    self.extensions = all;
+                    self.run_extensions();
+                }
                 Event::Undone(id, turn, result) => self.undone(&id, turn, result),
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
@@ -537,6 +550,7 @@ impl App {
                 }
             }
         }
+        self.hear_extensions();
     }
 
     /// Puts back what was not sent when Huli closed.
@@ -984,7 +998,7 @@ impl App {
         if self.own_command().is_some() {
             return self.run_command();
         }
-        if self.remember() {
+        if self.remember() || self.call_extension() {
             return;
         }
         if self.question().is_some_and(|q| q.tool == agent::ASK) {
@@ -1083,7 +1097,7 @@ impl App {
         let Some(note) = draft.strip_prefix("/remember").filter(|n| n.starts_with(char::is_whitespace)) else { return false };
         let mut config = self.config.clone();
         config.remember(&note.split_whitespace().collect::<Vec<_>>().join(" "));
-        self.said = Some((if config.memory { "remembered" } else { "kept, but the memory is off in the settings" }, Instant::now()));
+        self.said = Some((if config.memory { "remembered" } else { "kept, but the memory is off in the settings" }.into(), Instant::now()));
         self.set_config(config);
         self.drafts.remove(&self.current);
         self.view.focus_input = true;
@@ -2570,6 +2584,8 @@ impl Drop for App {
     /// Keeps what was written so far when the window closes.
     fn drop(&mut self) {
         self.waiting.clear();
+        // All at once, so that closing waits for the slowest one only.
+        self.running.values_mut().for_each(Running::stop);
         let shells = std::mem::take(&mut self.shells);
         for (id, shell) in shells {
             shell.end();

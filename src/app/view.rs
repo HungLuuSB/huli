@@ -50,15 +50,17 @@ pub enum Page {
     Replies,
     Code,
     Tools,
+    Extensions,
     Server,
     About,
 }
 
-const PAGES: [(Page, &str); 6] = [
+const PAGES: [(Page, &str); 7] = [
     (Page::Look, "look"),
     (Page::Replies, "replies"),
     (Page::Code, "code"),
     (Page::Tools, "tools"),
+    (Page::Extensions, "extensions"),
     (Page::Server, "server"),
     (Page::About, "about"),
 ];
@@ -205,6 +207,9 @@ pub struct ViewState {
     /// Whether the agent for Code mode was there when it was opened.
     pub agent: bool,
     pub fonts: Option<Vec<String>>,
+    /// The extension whose panel this frame shows, and the one that was told so.
+    pub panel_shown: Option<String>,
+    pub panel_told: Option<String>,
     pub fonts_asked: bool,
     pub preset_name: String,
     /// When the folders of presets and skills were last read, while a list of them is shown.
@@ -273,6 +278,8 @@ impl Default for ViewState {
             setup: None,
             agent: false,
             fonts: None,
+            panel_shown: None,
+            panel_told: None,
             fonts_asked: false,
             preset_name: String::new(),
             watched: None,
@@ -403,7 +410,8 @@ impl App {
         }
         self.set_polling(focused);
         if self.view.setup.is_some() {
-            return self.first_steps(ui);
+            self.first_steps(ui);
+            return self.tell_panels();
         }
         let zoom = self.config.layout.size.clamp(50, 300) as f32 / 100.0;
         if ui.ctx().zoom_factor() != zoom {
@@ -553,6 +561,7 @@ impl App {
         self.write_note(ui);
         self.jump_box(ui);
         self.load_thumbnails();
+        self.tell_panels();
     }
 
     /// The box for a note, below the line it is about.
@@ -759,6 +768,7 @@ impl App {
                     self.toggle_settings();
                 }
                 self.news_menu(ui);
+                self.extension_menus(ui);
                 if icon_button(Icon::Plus, self.new_label()).show(ui).clicked() {
                     self.open(None);
                 }
@@ -1440,10 +1450,10 @@ impl App {
             (_, State::Offline) => ("the server is off".into(), true),
             _ if self.reloading => ("loading the model…".into(), false),
             (_, State::Loading) => ("loading the model…".into(), false),
-            _ => match self.said {
+            _ => match &self.said {
                 Some((what, at)) if at.elapsed() < SAID => {
                     ui.ctx().request_repaint_after(SAID - at.elapsed());
-                    (what.into(), false)
+                    (what.to_string(), false)
                 }
                 _ => return,
             },
@@ -2686,6 +2696,10 @@ impl App {
                         divider(ui);
                         heading(ui, "folders");
                         self.folder_settings(ui, &mut c);
+                    }
+                    Page::Extensions => {
+                        self.extension_settings(ui);
+                        c.extensions = self.config.extensions.clone();
                     }
                     Page::Server => {
                         heading(ui, "model");
