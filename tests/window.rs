@@ -435,6 +435,14 @@ fn a_line_shows_how_far_the_model_is() {
     w.see("echo: a long read");
     w.see("ready");
     assert!(!w.shows("writing · "), "gone when the reply is complete");
+    // What took how long stays with the reply.
+    w.h.get_by_label_contains("echo: a long read").hover();
+    w.h.run_steps(3);
+    w.h.get_by_label_contains(" in all").hover();
+    w.see("thinking 8");
+    let times = w.saved()[0]["messages"][1]["times"].clone();
+    let time = |what: &str| times.as_array().unwrap().iter().find(|t| t[0] == what).map_or(0, |t| t[1].as_u64().unwrap());
+    assert!((1400..2200).contains(&time("reading")) && (700..1300).contains(&time("thinking")) && (600..1500).contains(&time("writing")), "{times}");
     // A server that says nothing: 200 tokens each second, as in an earlier request.
     w.say(&format!("a hidden read {}", "of a den ".repeat(600)));
     w.see("of 1.4k tokens · about 4 s left");
@@ -737,6 +745,12 @@ fn changes_from_one_server_to_another() {
     // The next start is the one chosen last, and the other one stays in the list.
     w.click("owl-1b");
     w.see("switch to fox");
+    w.h.key_press(Key::Escape);
+    w.click("settings");
+    w.click("server settings");
+    w.see("other programs");
+    w.click("close");
+    w.click("owl-1b");
     w.click("stop server");
     w.see("start owl");
     assert!(!alive(&pid("owl")));
@@ -2516,7 +2530,7 @@ fn deny_blocks_an_edit_and_a_command() {
     *seen.model.lock().unwrap() = ("bear", vec!["max"]);
     let mut w = Window::project("deny", port, Some("pi"));
     w.see("think max");
-    let den = w.dir.join("den");
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
     let read = |name: &str| std::fs::read_to_string(den.join(name)).unwrap();
     let edit = |from: &str, to: &str| json!({"path": "src/den.rs", "edits": [{"oldText": from, "newText": to}]});
     let touch = |name: &str| json!({"command": format!("touch {name}")});
@@ -2532,6 +2546,11 @@ fn deny_blocks_an_edit_and_a_command() {
     w.click("deny");
     w.see("denied");
     w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    w.until("the time of the question", |_| {
+        let chats = Window::saved_in(&dir);
+        let times = chats.iter().flat_map(|c| c["messages"].as_array().unwrap()).filter_map(|m| m["times"].as_array()).flatten();
+        times.into_iter().any(|t| t[0] == "waiting for you" && t[1].as_u64() >= Some(500))
+    });
     assert_eq!(seen.chats.lock().unwrap()[0]["reasoning_effort"], "max");
     assert_eq!(read("src/den.rs"), DEN);
 

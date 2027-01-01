@@ -341,6 +341,12 @@ fn duration(ms: u64) -> String {
     }
 }
 
+/// What an answer spent its time on, one part in each line.
+fn spent(times: &[(String, u64)]) -> String {
+    let time = |ms: u64| if ms < 60_000 { duration(ms) } else { clock(ms / 1000) };
+    times.iter().filter(|(_, ms)| *ms > 0).map(|(what, ms)| format!("{what} {}", time(*ms))).collect::<Vec<_>>().join("\n")
+}
+
 /// A path with "~" for the home folder.
 pub fn short(path: &Path) -> String {
     let home = std::env::var_os("HOME");
@@ -2619,10 +2625,19 @@ impl App {
                         field(ui, "program", "starts the server when none runs: rustingstrata, or your own script", &mut |ui, w| {
                             input(ui, &mut c.server_command, SERVER, w);
                         });
-                        field(ui, "other programs", "one in each line, such as a script for another model. change to them in the menu of the model", &mut |ui, w| {
-                            ui.set_max_width(w);
-                            long_text(ui, &mut c.other_servers, "none", t.ink);
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.allocate_ui_with_layout(vec2(136.0, 32.0), Layout::left_to_right(Align::Center), |ui| {
+                                ui.set_min_size(vec2(136.0, 32.0));
+                                text(ui, "other programs", t.small, t.muted);
+                            });
+                            ui.vertical(|ui| {
+                                long_text(ui, &mut c.other_servers, "none", t.ink);
+                                let about = "one in each line, such as a script for another model. change to them in the menu of the model";
+                                text(ui, about, t.small, t.muted);
+                            });
                         });
+                        ui.add_space(4.0);
                         if process::takes_model(&c) {
                             let mut choose = false;
                             field(ui, "model file", "a gguf file, for the next start. the first part, if it has several", &mut |ui, w| {
@@ -3640,8 +3655,15 @@ fn reply(
                 facts.push(format!("{:.1} tok/s", m.per_second));
                 facts.push(format!("ttft {}", duration(m.ttft_ms)));
             }
+            let all: u64 = m.times.iter().map(|(_, ms)| ms).sum();
+            if all >= 1000 {
+                facts.push(format!("{} in all", clock(all / 1000)));
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add(Label::new(RichText::new(facts.join(" · ")).size(t.small).color(t.muted)).truncate());
+                let r = ui.add(Label::new(RichText::new(facts.join(" · ")).size(t.small).color(t.muted)).truncate());
+                if all > 0 {
+                    r.on_hover_text(spent(&m.times));
+                }
             });
         });
     });
@@ -3808,6 +3830,7 @@ fn progress_line(ui: &mut Ui, p: &Progress) {
     let time = format!("{tools}{}", clock(p.time.as_secs()));
     let facts = p.facts.iter().map(|f| format!(" · {f}")).collect::<String>();
     response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, format!("{}{facts}", p.what)));
+    response.on_hover_text(spent(&p.times));
     let y = r.top() + 9.0;
     let put = |x: f32, g: std::sync::Arc<egui::Galley>| {
         let width = g.size().x;

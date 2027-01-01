@@ -46,6 +46,9 @@ pub struct Message {
     pub per_second: f32,
     /// Time from sending to the first token.
     pub ttft_ms: u64,
+    /// What the whole answer took, by what happened, in milliseconds. Only its last message has it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub times: Vec<(String, u64)>,
     /// Context taken by the conversation up to and including this reply.
     pub context: u64,
     pub stopped: bool,
@@ -113,6 +116,7 @@ impl Message {
             tokens: 0,
             per_second: 0.0,
             ttft_ms: 0,
+            times: Vec::new(),
             context: 0,
             stopped: false,
             cut: false,

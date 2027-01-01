@@ -112,9 +112,10 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 - The levels of thinking that your model has, temperature and other sampling settings, and MTP
 - Shows the speed and how full the context is, and summarizes long chats by itself
+- Shows what a reply spent its time on: reading, thinking, writing, tools, or waiting for you. Hold the mouse on the clock, or on the numbers below the reply
 - A click on the context shows what fills it: instructions, questions, thinking, replies, files and the results of tools. It also says how much of the
   last prompt the server still had in its cache
-- Starts and stops the server, switches the model, and frees the video memory
+- Starts and stops the server, changes from one model to another in a menu, and frees the video memory
 - Skills in the [Agent Skills](https://agentskills.io) format
 
 ## Benchmarks

@@ -120,6 +120,9 @@ struct Active {
     chat: String,
     work: Work,
     started: Instant,
+    /// How long each part of it took, up to `counted`.
+    times: Vec<(&'static str, Duration)>,
+    counted: Instant,
     /// When the model got something to answer: the question, or what a tool returned.
     sent: Instant,
     first: Option<Instant>,
@@ -147,6 +150,13 @@ struct Active {
     tasks: VecDeque<Question>,
     /// What the user wrote meanwhile, and the model has not got yet.
     steers: VecDeque<Message>,
+}
+
+impl Active {
+    /// The time of each part, in milliseconds.
+    fn spent(&self) -> Vec<(String, u64)> {
+        self.times.iter().map(|(what, time)| ((*what).to_owned(), time.as_millis() as u64)).collect()
+    }
 }
 
 /// A second agent, which works on one task of the first one.
@@ -191,6 +201,7 @@ struct Progress {
     part: Option<f32>,
     used: usize,
     time: Duration,
+    times: Vec<(String, u64)>,
 }
 
 enum Work {
@@ -356,6 +367,8 @@ impl App {
 
     /// Handles everything the background threads reported.
     pub fn update(&mut self) {
+        // What came in since the last time ends what was going on until now.
+        self.count_time();
         while let Ok(e) = self.inbox.try_recv() {
             match e {
                 Event::Server(s) => {
@@ -1243,6 +1256,8 @@ impl App {
                 chat: w.chat.clone(),
                 work: Work::Chat { _request: Request::start(self.next_id, options, history, self.events.clone()) },
                 started: Instant::now(),
+                times: Vec::new(),
+                counted: Instant::now(),
                 sent: Instant::now(),
                 first: None,
                 tokens: 0,
@@ -1288,6 +1303,8 @@ impl App {
             chat: w.chat,
             work: Work::Agent(Agent::start(self.next_id, job, self.events.clone())),
             started: Instant::now(),
+            times: Vec::new(),
+            counted: Instant::now(),
             sent: Instant::now(),
             first: None,
             tokens: 0,
@@ -1522,6 +1539,9 @@ impl App {
         if let Some(m) = chat.messages.last_mut().filter(|m| m.role == Role::Assistant) {
             end_tools(m);
             m.stopped |= a.stopping;
+            if a.turn.is_some() {
+                m.times = a.spent();
+            }
             if a.stopping {
                 m.error = None;
             } else {
@@ -2026,12 +2046,44 @@ impl App {
         }
     }
 
+    /// Adds the time since the last call to what happens in the running reply.
+    fn count_time(&mut self) {
+        let Some(a) = &self.active else { return };
+        let what = self.phase(a);
+        let Some(a) = &mut self.active else { return };
+        let time = a.counted.elapsed();
+        a.counted += time;
+        match a.times.iter_mut().find(|(name, _)| *name == what) {
+            Some((_, sum)) => *sum += time,
+            None => a.times.push((what, time)),
+        }
+    }
+
+    /// What the running reply spends its time on.
+    fn phase(&self, a: &Active) -> &'static str {
+        let m = self.chats.iter().find(|c| c.id == a.chat).and_then(|c| c.messages.last());
+        let state = self.snapshot.state;
+        match m {
+            _ if !a.questions.is_empty() => "waiting for you",
+            _ if self.reloading || a.first.is_none() && matches!(state, State::Loading | State::Unloaded) => "loading the model",
+            _ if a.summary.is_some() => "summarizing",
+            _ if a.helper.is_some() => "helpers",
+            Some(m) if m.tools.iter().any(|t| !t.done) => "tools",
+            Some(m) if a.first.is_some() && a.calling.is_empty() && m.text.is_empty() => "thinking",
+            _ if a.first.is_some() => "writing",
+            _ => "reading",
+        }
+    }
+
     /// The running reply ended, whatever the reason.
     fn finish(&mut self) {
         self.tally();
         let Some(a) = self.active.take() else { return };
         if let Some(m) = self.chat_mut(&a.chat).and_then(|c| c.messages.last_mut()) {
             end_tools(m);
+            if m.role == Role::Assistant && a.summary.is_none() {
+                m.times = a.spent();
+            }
         }
         self.mark(&a.chat);
         self.touch(&a.chat);
@@ -2342,7 +2394,7 @@ impl App {
             }
             facts.extend(self.speed(a).map(|v| format!("{v:.1} tok/s")));
         }
-        Some(Progress { what, facts, part: part.map(|p| p.min(1.0)), used: a.used, time: a.started.elapsed() })
+        Some(Progress { times: a.spent(), what, facts, part: part.map(|p| p.min(1.0)), used: a.used, time: a.started.elapsed() })
     }
 }
 
