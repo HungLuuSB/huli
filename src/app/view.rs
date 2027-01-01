@@ -152,6 +152,8 @@ pub struct ViewState {
     choice: (String, Option<usize>),
     /// The box that finds places, while it is open.
     pub jumping: Option<Jump>,
+    /// The lines of the open file that the pointer is going over, from the first to the last.
+    marking: Option<(usize, usize)>,
     /// The note that is being written.
     pub noting: Option<Noting>,
     /// The lines of the open file that are in sight.
@@ -230,6 +232,7 @@ impl Default for ViewState {
             compared: false,
             choice: Default::default(),
             jumping: None,
+            marking: None,
             noting: None,
             in_sight: 0..0,
             typed: false,
@@ -285,6 +288,7 @@ impl ViewState {
         self.summary_open = false;
         self.replaces = None;
         self.noting = None;
+        self.marking = None;
         self.jumping = None;
         self.usage = false;
         self.found = None;
@@ -518,9 +522,12 @@ impl App {
             panel(t.raised, t.accent, Margin::symmetric(12, 10)).show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing.y = 6.0;
-                let line = format!("{}  {} {}", n.note.place(), n.note.kind, n.note.code.trim());
+                let line = match n.note.to {
+                    Some(to) => format!("{}  {} lines", n.note.place(), to + 1 - n.note.line),
+                    None => format!("{}  {} {}", n.note.place(), n.note.kind, n.note.code.trim()),
+                };
                 ui.add(Label::new(elided(ui, &line, regular(t.small), t.muted, width)).selectable(false));
-                let r = input(ui, &mut n.note.text, "what should be different here?", width);
+                let r = input(ui, &mut n.note.text, "a question, or what should be different here", width);
                 if std::mem::take(&mut n.begin) {
                     r.request_focus();
                 }
@@ -868,6 +875,8 @@ impl App {
         let sight = self.view.in_sight.clone();
         let mut in_sight = 0..0;
         let mut notes = Notes { all: self.noted().to_vec(), picked: None };
+        let mut marking = self.view.marking;
+        let writing = self.view.noting.as_ref().map(|n| n.note.clone());
         let around = Frame::new().inner_margin(Margin { left: 20, right: 20, top: 4, bottom: 4 });
         around.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
@@ -949,7 +958,39 @@ impl App {
                 area.show_rows(ui, height, p.lines.len(), |ui, range| {
                     in_sight = range.clone();
                     ui.set_min_width(width);
-                    for i in range {
+                    // The numbers take notes: a click for one line, a pull for several.
+                    let top = ui.cursor().min;
+                    let numbers = Rect::from_min_size(top, vec2((digits + 1) as f32 * letter + 12.0, range.len() as f32 * height));
+                    let pull = ui.interact(numbers, ui.scope_id().with("numbers"), Sense::click_and_drag());
+                    pull.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, "line numbers"));
+                    let at = |y: f32| (range.start + ((y - top.y).max(0.0) / height) as usize).min(range.end - 1);
+                    let now = pull.interact_pointer_pos().or(pull.hover_pos()).map(|p| at(p.y));
+                    if let Some(now) = now.filter(|_| pull.is_pointer_button_down_on()) {
+                        marking = Some((marking.map_or(now, |m| m.0), now));
+                    } else if let Some((a, b)) = marking.take() {
+                        let (from, to) = (a.min(b), a.max(b));
+                        let known = notes.all.iter().find(|n| from == to && n.path == *path && n.covers(from + 1, p.line(from)));
+                        let code = || (from..=to).map(|i| p.line(i)).collect::<Vec<_>>().join("\n");
+                        let note = known.cloned().unwrap_or_else(|| Note::about(path, from + 1, to + 1, code()));
+                        let below = top.y + (to + 1).saturating_sub(range.start) as f32 * height;
+                        notes.picked = Some(Noting { note, at: pos2(ui.clip_rect().left(), below), begin: true });
+                    }
+                    let hot = now.filter(|_| marking.is_none());
+                    if hot.is_some() {
+                        let pull = pull.on_hover_cursor(CursorIcon::PointingHand);
+                        if writing.is_none() {
+                            pull.on_hover_text_at_pointer("click or drag to write a note");
+                        }
+                    }
+                    for i in range.clone() {
+                        let noted = notes.all.iter().chain(&writing).any(|n| n.path == *path && n.covers(i + 1, p.line(i)));
+                        let pulled = marking.is_some_and(|(a, b)| (a.min(b)..=a.max(b)).contains(&i));
+                        if noted || pulled || hot == Some(i) {
+                            let row = Rect::from_min_size(pos2(ui.clip_rect().left(), top.y + (i - range.start) as f32 * height), vec2(ui.clip_rect().width(), height));
+                            let color = if noted || pulled { t.accent } else { t.muted };
+                            ui.painter().rect_filled(row, 0.0, color.gamma_multiply(0.14));
+                            ui.painter().rect_filled(row.with_max_x(row.left() + 2.0), 0.0, color);
+                        }
                         ui.horizontal(|ui| {
                             ui.set_min_height(height);
                             ui.add_space(12.0);
@@ -968,6 +1009,7 @@ impl App {
         self.view.find = find;
         self.view.compared = compared;
         self.view.in_sight = in_sight;
+        self.view.marking = marking;
         if notes.picked.is_some() {
             self.view.noting = notes.picked;
         }

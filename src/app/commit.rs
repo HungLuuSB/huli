@@ -72,9 +72,8 @@ impl App {
         }
         self.view.usage = false;
         self.view.settings = None;
-        if !self.close_commit(false) {
-            self.view.focus_input = true;
-        }
+        // Only one of the two boxes may ask for the cursor.
+        self.view.focus_input = !self.close_commit(false);
         self.check_git();
     }
 

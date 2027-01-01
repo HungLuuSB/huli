@@ -93,7 +93,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - The files of the project at the side: read one or look at a picture with a click, mention it to the model, and see what has changed since
   the last commit in red and green
 - Undo takes back what the model changed in the files, turn by turn, and asks first when you have changed them since. Redo brings it back
-- Click a changed line and write a note, such as "round this". All notes go to the model with your next message, with their file and line
+- Click a changed line, or drag over the line numbers of a file, and write a note such as "round this" or "explain this". All notes go to the model with your next message, with their file and line
 - Commit from the window: choose the files, and write the message or let the model write it. Nothing is pushed
 - The model can ask you with a few choices, and you pick one or write another answer
 - One page shows every tool and skill of the model, and which of them work without asking
@@ -254,7 +254,7 @@ is told to make a `.venv` when you ask for one or when it needs packages.
 back. If a file has changed since, Huli names it and asks first. The model is told with your next message. Undo only knows the files that the model
 edited or wrote: what its commands did stays. The last 30 questions of a session can be undone.
 
-Click a line of a change, in the conversation or in an open file, to write a note on it. The notes wait above the message box, also when you
+Click a line of a change to write a note on it. In an open file, click the number of a line, or drag over the numbers of several. The notes wait above the message box, also when you
 close Huli, and go to the model with your next message.
 
 A click on "not committed" at the top, or `/commit`, opens the box for a commit. Only the files with a tick go into it, and a click on a name

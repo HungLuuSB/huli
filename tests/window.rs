@@ -1106,7 +1106,7 @@ fn changed_lines_take_notes_for_the_model() {
     w.see("it is in the den");
     assert!(!w.shows("note on "), "they were sent");
     let text = w.saved()[0]["messages"][0]["text"].as_str().unwrap().to_owned();
-    assert_eq!(text, "please fix\n\nNotes on the changes:\n\nsrc/den.rs:3\n+ fn nose() {}\ncall it snout\n\nsrc/den.rs:2\n- fn paw() {}\nkeep the paw");
+    assert_eq!(text, "please fix\n\nNotes on the code:\n\nsrc/den.rs:3\n+ fn nose() {}\ncall it snout\n\nsrc/den.rs:2\n- fn paw() {}\nkeep the paw");
     // A note alone is enough for a message.
     w.until("the agent to end", |h| h.query_by_label("stop").is_none());
     w.click("src");
@@ -1120,6 +1120,74 @@ fn changed_lines_take_notes_for_the_model() {
     w.until("the second message", |h| h.query_all_by_label_contains("note on ").next().is_none());
     let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
     assert!(log.contains("call it snout"), "{log}");
+}
+
+#[test]
+fn lines_of_a_file_take_notes() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("lines", port, None);
+    let den = w.dir.join("den");
+    std::fs::write(den.join("long.txt"), (1..=400).map(|i| format!("row {i}\n")).collect::<String>()).unwrap();
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.click("long.txt");
+    w.see("400 lines");
+    // Presses on the number of a line, and lets go on another one.
+    let pull = |w: &mut Window, from: usize, to: usize| {
+        w.h.run_steps(3);
+        let at = |w: &Window, line: usize| {
+            let r = w.h.get_by_label(&format!("row {line}")).rect();
+            egui::pos2(w.h.get_by_label("line numbers").rect().left() + 15.0, r.center().y)
+        };
+        let (a, b) = (at(w, from), at(w, to));
+        w.h.event(Event::PointerMoved(a));
+        w.h.run_steps(2);
+        w.h.event(Event::PointerButton { pos: a, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+        w.h.run_steps(2);
+        w.h.event(Event::PointerMoved(b));
+        w.h.run_steps(2);
+        w.h.event(Event::PointerButton { pos: b, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE });
+        w.h.run_steps(3);
+    };
+    pull(&mut w, 3, 3);
+    w.see("long.txt:3    row 3");
+    w.write("what is this?");
+    w.h.key_press(Key::Enter);
+    w.see("note on long.txt:3: what is this?");
+    // Several, also from the end to the start.
+    pull(&mut w, 9, 7);
+    w.see("long.txt:7-9  3 lines");
+    w.write("shorter");
+    w.h.key_press(Key::Enter);
+    w.see("note on long.txt:7-9: shorter");
+    // A line with a note opens that note, also one in the middle.
+    pull(&mut w, 8, 8);
+    w.see("long.txt:7-9  3 lines");
+    w.write(" please");
+    w.click("save note");
+    w.see("note on long.txt:7-9: shorter please");
+    // Nothing is kept without words, and the file can be read on.
+    pull(&mut w, 5, 5);
+    w.see("add note");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(!w.shows("add note") && w.shows("400 lines"));
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::F);
+    w.h.run_steps(3);
+    w.write("row 300");
+    w.see("1 of 1");
+    w.see("row 300");
+    pull(&mut w, 300, 302);
+    w.see("long.txt:300-302  3 lines");
+    w.write("and these");
+    w.h.key_press(Key::Enter);
+    w.see("note on long.txt:300-302: and these");
+    w.say("explain");
+    w.see("it is in the den");
+    let dir = w.dir.clone();
+    w.until("the session", |_| !Window::saved_in(&dir).is_empty());
+    let text = w.saved()[0]["messages"][0]["text"].as_str().unwrap().to_owned();
+    assert!(text.starts_with("explain\n\nNotes on the code:\n\nlong.txt:3\n  row 3\nwhat is this?\n\nlong.txt:7-9\n  row 7\n  row 8\n  row 9\nshorter please"), "{text}");
+    assert!(text.ends_with("long.txt:300-302\n  row 300\n  row 301\n  row 302\nand these"), "{text}");
 }
 
 #[test]
@@ -1178,12 +1246,15 @@ fn changes_can_be_committed() {
     w.write("/commit");
     w.h.key_press(Key::Enter);
     w.see("commit: 1 of 2 files");
+    // The files are known already, and the cursor still goes to the message of the commit.
+    w.write(" too");
+    assert_eq!(w.h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).filter_map(|n| n.value()).filter(|v| !v.is_empty()).collect::<Vec<_>>(), ["An ear too"]);
     w.click("commit");
     w.see("the den is wet");
     std::fs::remove_file(den.join(".git/hooks/pre-commit")).unwrap();
     w.click("commit");
     w.until("the commit", |h| h.query_by_label("close the commit").is_none());
-    assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "An ear");
+    assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "An ear too");
     assert_eq!(git(&["status", "--porcelain"]), "?? .env\n");
 }
 

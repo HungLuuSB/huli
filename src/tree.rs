@@ -106,6 +106,15 @@ pub fn read(file: &Path, side: u32) -> Result<Content, String> {
 const MOST: usize = 5000;
 
 impl Page {
+    /// The text of a line.
+    pub fn line(&self, i: usize) -> &str {
+        match self.lines.get(i).map(Vec::as_slice) {
+            Some([first, .., last]) => &self.text[first.0.start..last.0.end],
+            Some([only]) => &self.text[only.0.clone()],
+            _ => "",
+        }
+    }
+
     /// Compares it with an earlier text.
     pub fn compare(&mut self, before: &str) {
         self.changes = diff::lines(&clean(before), &self.text);
@@ -184,6 +193,7 @@ mod tests {
         let p = page("rs", "fn den() {\r\n\n    /* two\n    lines */\n}\n");
         let line = |i: usize| p.lines[i].iter().map(|(r, _)| &p.text[r.clone()]).collect::<String>();
         assert_eq!((0..p.lines.len()).map(line).collect::<Vec<_>>(), ["fn den() {", "", "    /* two", "    lines */", "}"]);
+        assert_eq!([p.line(0), p.line(1), p.line(4), p.line(9)], ["fn den() {", "", "}", ""]);
         assert_eq!(p.width, 12);
         let found = |what: &str| p.find(what).into_iter().map(|(i, r)| (i, &p.text[r])).collect::<Vec<_>>();
         assert_eq!(found("DEN("), [(0, "den(")]);
