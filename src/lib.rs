@@ -12,6 +12,7 @@ pub mod http;
 pub mod markdown;
 pub mod notes;
 pub mod plan;
+pub mod presets;
 pub mod process;
 pub mod rules;
 pub mod search;

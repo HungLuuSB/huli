@@ -180,7 +180,7 @@ pub struct ViewState {
     parsed: HashMap<usize, (usize, Vec<Block>)>,
     thinking_open: HashMap<usize, bool>,
     /// The uses of tools whose result is shown.
-    tools_open: HashSet<String>,
+    pub tools_open: HashSet<String>,
     summary_open: bool,
     /// Whether the message box shows what fills the context.
     pub usage: bool,
@@ -196,6 +196,9 @@ pub struct ViewState {
     customize: bool,
     /// The open page of the settings.
     pub page: Page,
+    /// The name of the preset that is being made, and whether it is only for the model that runs.
+    pub preset_name: String,
+    pub preset_model: bool,
     /// The skills were read again for the page that shows them.
     skills_read: bool,
     /// The color code being typed: its key and text.
@@ -253,6 +256,8 @@ impl Default for ViewState {
             wanted: Vec::new(),
             customize: false,
             page: Page::Look,
+            preset_name: String::new(),
+            preset_model: false,
             skills_read: false,
             code: None,
             recolored: false,
@@ -1067,7 +1072,7 @@ impl App {
         } else {
             model.push(line("server", "off".into()));
         }
-        let mut replies = vec![line("thinking", self.thinking().name()), line("temperature", format!("{:.2}", self.config.temperature))];
+        let mut replies = vec![line("thinking", self.thinking().name()), line("temperature", format!("{:.2}", self.config_for(self.current.as_deref()).temperature))];
         replies.extend(last.map(|m| line("first word after", duration(m.ttft_ms))));
         let mut columns = vec![("context", context), ("chat", now), ("model", model), ("memory", memory), ("replies", replies)];
         columns.retain(|(_, lines)| !lines.is_empty());
@@ -1734,7 +1739,7 @@ impl App {
         }
         let t = t();
         let ctx = self.snapshot.ctx;
-        let system = (self.config.system_prompt.chars().count() + self.config.remembered().chars().count()) as u64 / 4;
+        let system = self.instructions();
         let (used, parts) = self.current_chat().map_or((0, [0; 7]), |c| (c.context().0, usage::parts(c, system)));
         let ready = self.can_send() && self.can_compact();
         let color = |part: Part| match part {
@@ -1921,6 +1926,8 @@ impl App {
                         if self.view.mode == Mode::Code {
                             self.access_menu(ui);
                         }
+                        ui.add_space(4.0);
+                        self.preset_menu(ui);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let empty = self.has_nothing();
@@ -2472,7 +2479,7 @@ impl App {
         }
         ui.add_space(4.0);
         if button("open folder").icon(Icon::Folder).kind(Kind::Small).show(ui).clicked() {
-            self.open_skills();
+            self.open_own(self.paths.skills());
         }
     }
 
@@ -2538,10 +2545,11 @@ impl App {
             // The next look asks again.
             self.arguments = None;
         }
-        if page == Page::Tools && !self.view.skills_read {
+        let own = matches!(page, Page::Tools | Page::Replies);
+        if own && !self.view.skills_read {
             self.disk.load_skills();
         }
-        self.view.skills_read = page == Page::Tools && keep;
+        self.view.skills_read = own && keep;
         ScrollArea::vertical().id_salt(("settings", page)).auto_shrink(false).show(ui, |ui| {
             centered(ui, t.empty, |ui| {
                 ui.add_space(12.0);
@@ -2560,7 +2568,12 @@ impl App {
                         text(ui, "change them for every theme in this file:", t.small, t.muted);
                         text(ui, self.paths.theme().display().to_string(), t.small, t.ink);
                     }
-                    Page::Replies => reply_settings(ui, &mut c),
+                    Page::Replies => {
+                        heading(ui, "presets");
+                        self.preset_settings(ui, &c);
+                        divider(ui);
+                        reply_settings(ui, &mut c);
+                    }
                     Page::Code => access_settings(ui, &mut c, self.view.sandbox),
                     Page::Tools => self.tools_and_skills(ui),
                     Page::Server => {
@@ -2703,7 +2716,7 @@ fn long_text(ui: &mut Ui, value: &mut String, hint: &str, color: Color32) {
 fn reply_settings(ui: &mut Ui, c: &mut Config) {
     let t = t();
     heading(ui, "instructions");
-    text(ui, "for every chat. short ones make replies start sooner. code mode has its own", t.small, t.muted);
+    text(ui, "for every chat without a preset. short ones make replies start sooner. code mode has its own", t.small, t.muted);
     long_text(ui, &mut c.system_prompt, "", t.ink);
     divider(ui);
     heading(ui, "memory");

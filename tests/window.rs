@@ -493,6 +493,81 @@ fn what_was_not_sent_is_there_again() {
 }
 
 #[test]
+fn a_chat_remembers_its_preset() {
+    let (port, seen) = fake_server();
+    let mut w = Window::project("presets", port, None);
+    let folder = w.dir.join("config/presets");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("fox.json"), r#"{"name": "wise fox", "instructions": ["Speak like a fox.", "Be short."], "thinking": "high", "temperature": 0.1, "access": "full"}"#).unwrap();
+    std::fs::write(folder.join("odd.json"), "{").unwrap();
+    let system = |n: usize| seen.chats.lock().unwrap()[n]["messages"][0]["content"].as_str().unwrap().to_owned();
+    let asked = |n: usize, key: &str| seen.chats.lock().unwrap()[n][key].clone();
+
+    // In Code mode it goes on top of the agent's own instructions.
+    w.see("ready");
+    w.click("as huli");
+    w.click("coder huli");
+    w.say("where is the den?");
+    w.see("it is in the den");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    let args = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
+    assert!(args.contains("The user has chosen these instructions for you:\nYou are Huli, an experienced programmer.") && args.contains("You are Huli, a coding assistant"), "{args}");
+
+    // Chats have their own. The menu has read the new files.
+    w.click("chat");
+    w.say("hello");
+    w.see("echo: hello");
+    w.see("ready");
+    assert!(system(0).starts_with("You are Huli, a helpful assistant."));
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.write("/preset fox");
+    w.see("/preset wise fox");
+    w.h.key_press(Key::Enter);
+    w.see("as wise fox");
+    w.see("think high");
+    w.say("who are you");
+    w.see("echo: who are you");
+    w.see("ready");
+    assert!(system(1).starts_with("Speak like a fox.\nBe short."), "{}", system(1));
+    assert_eq!((asked(1, "temperature"), asked(1, "chat_template_kwargs")["enable_thinking"].clone()), (json!(0.1), json!(true)));
+    // Another level stays with the preset, and the settings keep theirs.
+    w.write("/thinking off");
+    w.h.key_press(Key::Enter);
+    w.see("think off");
+    w.say("and now");
+    w.see("echo: and now");
+    w.see("ready");
+    assert_eq!(asked(2, "chat_template_kwargs")["enable_thinking"], false);
+    w.click("hello");
+    w.see("as huli");
+    w.click("who are you");
+    w.see("as wise fox");
+
+    // The settings show what it does, and make a new one.
+    w.click("settings");
+    w.click("replies settings");
+    w.see("wise fox also asks for this, which a preset can't change: access");
+    w.see("odd.json can't be used: ");
+    w.click("wise fox");
+    w.see("temperature 0.1 · thinking high");
+    let y = w.h.get_by_label("save as preset").rect().center().y;
+    w.h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| (n.rect().center().y - y).abs() < 8.0).unwrap().focus();
+    w.h.run_steps(3);
+    w.write("My Own");
+    w.click("save as preset");
+    w.until("the file", |_| folder.join("my-own.json").exists());
+    w.see("My Own");
+    w.click("close");
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::reopen(dir.clone(), port, "none");
+    w.click("who are you");
+    w.see("as wise fox");
+    assert!(Window::saved_in(&dir).iter().any(|c| c["preset"] == "wise fox"));
+}
+
+#[test]
 fn messages_of_the_user_stand_at_the_right() {
     let (port, _) = fake_server();
     let mut w = Window::open("right", port, "none");

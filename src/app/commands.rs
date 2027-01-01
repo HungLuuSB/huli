@@ -15,6 +15,8 @@ enum Action {
     Theme(&'static str),
     Layouts,
     Layout(Preset),
+    Presets,
+    Preset(String),
     Plan,
     Web,
     Compact,
@@ -37,11 +39,12 @@ enum Action {
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 22] = [
+const ALL: [(&str, &str, Action); 23] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/go", "find a chat, a file or a command by its name, also with ctrl+k", Action::Go),
     ("/thinking", "choose how long the model thinks", Action::Think),
+    ("/preset", "choose who the model is: instructions and parameters under one name", Action::Presets),
     ("/plan", "in code mode: make a plan first, and start it when you agree", Action::Plan),
     ("/web", "let the model search the web, or not any more", Action::Web),
     ("/theme", "choose the colors", Action::Themes),
@@ -150,6 +153,19 @@ impl App {
                     note: if *l == self.thinking() { "now".into() } else { String::new() },
                     ready: true,
                     action: Action::Level(*l),
+                })
+                .collect();
+        }
+        if let Some(name) = typed.strip_prefix("/preset ") {
+            let now = self.preset_name();
+            let fits = self.preset_lines().into_iter().filter(|[n, ..]| n.to_lowercase().contains(name.trim()));
+            return fits
+                .map(|[name, about, note]| Command {
+                    note: if name == now { "now".into() } else { note },
+                    action: Action::Preset(name.clone()),
+                    name: format!("/preset {name}"),
+                    about,
+                    ready: true,
                 })
                 .collect();
         }
@@ -283,6 +299,7 @@ impl App {
     fn start(&self, command: &Command) -> Option<String> {
         match &command.action {
             Action::Think => Some("/thinking ".to_owned()),
+            Action::Presets => Some("/preset ".to_owned()),
             Action::Plan => Some("/plan ".to_owned()),
             Action::Remember => Some("/remember ".to_owned()),
             Action::Themes => Some("/theme ".to_owned()),
@@ -316,7 +333,8 @@ impl App {
             return self.set_draft(start);
         }
         self.drafts.remove(&self.current);
-        match command.action {
+        match command.action.clone() {
+            Action::Preset(name) => self.choose_preset(&name),
             Action::New => self.open(None),
             Action::Level(level) => self.set_thinking(level),
             Action::Theme(name) => self.set_theme(ctx, name),
@@ -348,7 +366,7 @@ impl App {
                 self.view.settings = Some(self.config.clone());
                 self.view.page = super::view::Page::Tools;
             }
-            Action::Think | Action::Plan | Action::Remember | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) | Action::File(_) => {}
+            Action::Think | Action::Presets | Action::Plan | Action::Remember | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) | Action::File(_) => {}
         }
     }
 
@@ -387,12 +405,15 @@ impl App {
 
     /// The chosen level, or the closest one the model has.
     pub fn thinking(&self) -> Thinking {
-        self.config.thinking.closest(&self.snapshot.levels)
+        self.level(self.preset()).closest(&self.snapshot.levels)
     }
 
     pub fn set_thinking(&mut self, level: Thinking) {
         let mut config = self.config.clone();
-        config.thinking = level;
+        match self.preset().filter(|p| p.thinking.is_some()) {
+            Some(p) => drop(config.preset_thinking.insert(p.name.clone(), level)),
+            None => config.thinking = level,
+        }
         self.set_config(config);
         self.view.focus_input = true;
     }

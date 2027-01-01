@@ -185,7 +185,7 @@ impl App {
             .frame(Frame::new().inner_margin(Margin { left: 10, right: 0, top: 4, bottom: 0 }))
             .show(ui, |ui| {
                 if button("open folder").icon(Icon::Folder).kind(Kind::Row).width(t().sidebar - 20.0).show(ui).clicked() {
-                    self.open_skills();
+                    self.open_own(self.paths.skills());
                 }
             });
         head(ui, "skills", None);

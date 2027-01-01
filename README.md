@@ -83,6 +83,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - The notifications list the replies that were ready while you were in another chat, and the questions that wait for you
 - The search looks through every message, and opens the chat at that place
 - Ctrl+K finds chats, sessions, projects, files and commands by their name
+- Presets give the model a role: "coder huli", "teacher huli", or your own, with instructions and parameters in a JSON file that you can share
 - A memory for what you want the model to know in every chat, which only you write and can switch off
 - What you typed and did not send is still there after you close Huli
 - Markdown, tables, and code blocks with highlighting and a copy button
@@ -329,6 +330,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/new`, `/clear` | start a new chat or session with an empty context, the old one stays in the list |
 | `/plan add a login` | in Code mode: make a plan first, and start it when you agree |
 | `/web` | let the model search the web, or not any more |
+| `/preset teacher` | choose who the model is in this chat, with a list of all presets |
 | `/thinking low` | set the thinking to one of the levels of your model |
 | `/theme nord` | change the colors, with a list of all themes |
 | `/layout tiles` | change the layout, with a list of all presets |
@@ -357,12 +359,33 @@ A skill is a folder with a `SKILL.md`, in the
 a skill instead of doing them. In Code mode it can also choose a skill by itself.
 The "tools" page of the settings lists your skills with their instructions, and says why one can't be used.
 
+### Presets
+
+A preset gives the model a role. Choose one below the message box or with `/preset`. Every chat remembers its own.
+"huli" is the settings as they are, "coder huli" and "teacher huli" come with the app, and "save as preset" on the
+"replies" page of the settings makes a new one. Each is one JSON file in `~/.config/huli/presets`, which you can share:
+
+```json
+{
+  "name": "strict reviewer",
+  "instructions": "You review code. Name the worst problem first.",
+  "thinking": "high",
+  "temperature": 0.2,
+  "model": "qwen"
+}
+```
+
+Only the name is needed, and what a preset does not say stays as in your settings. With `model`, it is used by itself
+when a model with that in its name is loaded. A preset can't change what the model is allowed to do, switch the web on,
+or start a program. Still, read the instructions in one from someone else before you use it.
+
 ### Files and colors
 
 | Path | Content |
 |---|---|
 | `~/.config/huli/config.toml` | settings |
 | `~/.config/huli/theme.toml` | your colors and sizes, optional |
+| `~/.config/huli/presets/` | your presets, one JSON file each |
 | `~/.local/share/huli/chats/` | saved chats and sessions, one JSON file each |
 | `~/.local/share/huli/agent/` | settings for `pi`, and its record of each session |
 | `~/.local/share/huli/undo/` | the files that the model changed as they were, for undo, deleted with their session |

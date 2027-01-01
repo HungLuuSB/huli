@@ -3,6 +3,7 @@
 mod commands;
 mod commit;
 mod jump;
+mod preset;
 mod rail;
 mod tabs;
 mod view;
@@ -14,6 +15,7 @@ use crate::files::{self, File, Source};
 use crate::git::{self, Change, Git};
 use crate::notes::{self, Note};
 use crate::plan::{self, Plan};
+use crate::presets::Presets;
 use crate::process;
 use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
@@ -76,6 +78,7 @@ pub enum Event {
     /// What was in the message boxes when Huli closed.
     Unsent(Vec<Unsent>),
     Skills(Skills),
+    Presets(Presets),
     /// The changes of this turn of a session were undone, or done again.
     Undone(String, usize, Result<undo::Outcome, String>),
     Problem(String),
@@ -283,6 +286,7 @@ pub struct App {
     /// Sessions that were deleted while their agent worked, by its number.
     deleted: HashMap<u64, String>,
     skills: Skills,
+    presets: Presets,
     problem: Option<String>,
     /// Something that went well, shown for a moment.
     said: Option<(&'static str, Instant)>,
@@ -340,6 +344,7 @@ impl App {
             failed: HashMap::new(),
             deleted: HashMap::new(),
             skills: Skills::default(),
+            presets: Presets::default(),
             problem,
             said: None,
             view,
@@ -419,6 +424,7 @@ impl App {
                 Event::Unsent(all) => self.restore(all),
                 Event::Shell(chat, tool, output) => self.ran(&chat, &tool, output),
                 Event::Skills(s) => self.skills = s,
+                Event::Presets(p) => self.presets = p,
                 Event::Undone(id, turn, result) => self.undone(&id, turn, result),
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
@@ -839,6 +845,7 @@ impl App {
             None => {
                 let mut c = Chat::new(&format!("!{command}"));
                 c.folder = Some(folder.clone());
+                c.preset = self.new_preset();
                 let id = c.id.clone();
                 self.chats.insert(0, c);
                 if let Some(files) = self.attached.remove(&self.current) {
@@ -936,6 +943,7 @@ impl App {
             None => {
                 let mut c = Chat::new(if text.is_empty() { &attached[0].name } else { task.unwrap_or(&text) });
                 c.folder = self.project().cloned();
+                c.preset = self.new_preset();
                 let id = c.id.clone();
                 self.chats.insert(0, c);
                 self.current = Some(id.clone());
@@ -1191,11 +1199,12 @@ impl App {
             return;
         }
         while let Some(w) = self.waiting.pop_front() {
+            let config = self.config_for(Some(&w.chat));
             let Some(chat) = self.chats.iter_mut().find(|c| c.id == w.chat) else { continue };
             if let Some(folder) = chat.folder.clone() {
                 return self.start_agent(w, folder);
             }
-            let mut options = options(&self.config, &self.snapshot, &self.paths, chat);
+            let mut options = options(&config, &self.snapshot, &self.paths, chat);
             // A full context is made smaller first, and the question keeps its place in the queue.
             let full = w.compact.is_none() && full(chat, self.config.auto_compact, self.snapshot.ctx);
             let wish = w.compact.clone().or(full.then(String::new));
@@ -1264,7 +1273,7 @@ impl App {
             }
         };
         let undo = turn.map(|t| self.paths.undo(&w.chat).join(t.to_string()));
-        let job = agent::Job { undo, ..self.job(folder, self.paths.session(&w.chat), task) };
+        let job = agent::Job { undo, ..self.job(folder, self.paths.session(&w.chat), task, Some(&w.chat)) };
         self.next_id += 1;
         self.active = Some(Active {
             id: self.next_id,
@@ -1289,8 +1298,10 @@ impl App {
         });
     }
 
-    fn job(&self, folder: PathBuf, session: PathBuf, task: Task) -> agent::Job {
-        let c = &self.config;
+    /// A helper has no chat of its own. It gets the parameters of the one it helps, and not the instructions.
+    fn job(&self, folder: PathBuf, session: PathBuf, task: Task, chat: Option<&str>) -> agent::Job {
+        let of = chat.or(self.active.as_ref().map(|a| a.chat.as_str()));
+        let c = &self.config_for(of);
         agent::Job {
             command: expand(&c.agent_command),
             folder,
@@ -1303,12 +1314,12 @@ impl App {
             images: self.snapshot.images,
             ctx: self.snapshot.ctx,
             auto_compact: c.auto_compact,
-            thinking: self.thinking(),
+            thinking: c.thinking.closest(&self.snapshot.levels),
             thinking_budget: c.thinking_budget,
             temperature: c.temperature,
             sampling: c.sampling.clone(),
             web: c.web,
-            memory: c.remembered(),
+            memory: chat.map(|id| self.told(id)).unwrap_or_default() + &c.remembered(),
             helper: false,
             changes: false,
             undo: None,
@@ -1328,7 +1339,7 @@ impl App {
         a.sent = Instant::now();
         let text = q.input["task"].as_str().unwrap_or_default().to_owned();
         let changes = q.input["changes"] == true;
-        let job = self.job(folder, PathBuf::new(), Task::Ask { text, files: Vec::new() });
+        let job = self.job(folder, PathBuf::new(), Task::Ask { text, files: Vec::new() }, None);
         self.next_id += 1;
         let id = self.next_id;
         let agent = Agent::start(id, agent::Job { helper: true, changes, ..job }, self.events.clone());
@@ -1790,6 +1801,7 @@ impl App {
 
     /// A tool for the web is done.
     fn brought(&mut self, id: &str, result: Result<String, String>) {
+        let config = self.config_for(self.active.as_ref().map(|a| a.chat.as_str()));
         let Some(a) = &mut self.active else { return };
         if let Work::Agent(agent) = &a.work {
             return agent.result(id.to_owned(), result);
@@ -1805,7 +1817,7 @@ impl App {
         }
         // Back to the model with what they brought.
         self.disk.save(chat);
-        let options = options(&self.config, &self.snapshot, &self.paths, chat);
+        let options = options(&config, &self.snapshot, &self.paths, chat);
         let history = chat.sent().to_vec();
         chat.messages.push(Message::new(Role::Assistant, String::new()));
         a.work = Work::Chat { _request: Request::start(a.id, options, history, self.events.clone()) };
@@ -1927,9 +1939,11 @@ impl App {
                 self.touch(&id);
             }
         } else if let Some(i) = self.chats.iter().position(|c| c.id == id) {
+            let config = self.config_for(Some(&id));
+            let instructions = config.system_prompt.len() + config.remembered().len();
             let c = &mut self.chats[i];
             let kept: u64 = c.messages[from..].iter().map(Message::estimate).sum();
-            let context = (self.config.system_prompt.len() + self.config.remembered().len() + summary.len()) as u64 / 4 + kept;
+            let context = (instructions + summary.len()) as u64 / 4 + kept;
             let seen = c.messages.len();
             c.compact = Some(Compact { summary, from, seen, context });
             self.disk.save(c);
@@ -2153,9 +2167,9 @@ impl App {
         server::unload(self.config.port, self.events.clone());
     }
 
-    /// Shows the folder for the skills in the file manager, and makes it first if there is none.
-    fn open_skills(&self) {
-        let (folder, events) = (self.paths.skills(), self.events.clone());
+    /// Shows a folder for skills or presets in the file manager, and makes it first if there is none.
+    fn open_own(&self, folder: PathBuf) {
+        let events = self.events.clone();
         std::thread::spawn(move || {
             let opened = std::fs::create_dir_all(&folder).and_then(|()| Command::new("xdg-open").arg(&folder).status());
             if !opened.is_ok_and(|s| s.success()) {
@@ -2208,7 +2222,7 @@ impl App {
 
     /// Thinking tokens at most, when that is known.
     fn budget(&mut self) -> Option<u64> {
-        let most = match self.config.thinking_budget {
+        let most = match self.config_for(self.current.as_deref()).thinking_budget {
             0 => self.arguments().iter().find(|(name, _)| name == "thinking-budget")?.1.parse().ok()?,
             own => own.into(),
         };
@@ -2224,12 +2238,18 @@ impl App {
         let known = match chat.folder.is_some() {
             // Every session starts with about the same instructions.
             true => self.chats.iter().filter(|c| c.folder.is_some()).find_map(usage::instructions),
-            false => Some((self.config.system_prompt.chars().count() + self.config.remembered().chars().count()) as u64 / 4),
+            false => Some(self.instructions()),
         };
         let all = usage::unread(chat, known)?;
         let read = (a.sent.elapsed().as_secs_f64() * speed as f64) as u64;
         // A few tokens are read at once.
         (all >= 200).then(|| (read, all, all.saturating_sub(read) / speed))
+    }
+
+    /// About how many tokens the instructions of the open chat have.
+    fn instructions(&self) -> u64 {
+        let c = self.config_for(self.current.as_deref());
+        (c.system_prompt.chars().count() + c.remembered().chars().count()) as u64 / 4
     }
 
     fn progress(&mut self) -> Option<Progress> {

@@ -4,6 +4,7 @@ use crate::app::{Event, Events};
 use crate::files::File;
 use crate::notes::Note;
 use crate::plan::Plan;
+use crate::presets;
 use crate::skills;
 use crate::theme::{self, Changes};
 use serde::{Deserialize, Serialize};
@@ -157,6 +158,9 @@ pub struct Chat {
     pub compact: Option<Compact>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<Plan>,
+    /// The name of its preset. Nothing is the settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
     /// Its last reply was complete while something else was open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
@@ -198,6 +202,7 @@ impl Chat {
             folder: None,
             compact: None,
             plan: None,
+            preset: None,
             unread: false,
         }
     }
@@ -324,6 +329,12 @@ pub struct Config {
     pub layout: Layout,
     /// Only the icons of the sidebar are shown.
     pub side_closed: bool,
+    /// The presets of new chats and sessions. Empty is the one for the model, or none.
+    pub chat_preset: String,
+    pub code_preset: String,
+    /// What the user chose instead of the thinking that a preset asks for.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub preset_thinking: BTreeMap<String, Thinking>,
     /// Changed colors, by theme.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub colors: BTreeMap<String, Changes>,
@@ -526,6 +537,9 @@ impl Default for Config {
             sampling: Sampling::default(),
             layout: Layout::default(),
             side_closed: false,
+            chat_preset: String::new(),
+            code_preset: String::new(),
+            preset_thinking: BTreeMap::new(),
             colors: BTreeMap::new(),
         }
     }
@@ -562,6 +576,9 @@ impl Paths {
         self.data.join("mode")
     }
 
+    pub fn presets(&self) -> PathBuf {
+        self.config.join("presets")
+    }
     pub fn skills(&self) -> PathBuf {
         self.config.join("skills")
     }
@@ -627,7 +644,9 @@ enum Job {
     Config(Box<Config>),
     Mode(Mode),
     Unsent(Vec<Unsent>),
+    /// Reads the skills and the presets.
     Skills,
+    Preset(Box<presets::Preset>),
     /// The files of a project.
     List(PathBuf),
 }
@@ -648,13 +667,18 @@ impl Disk {
             if let Some(p) = problems {
                 events.send(Event::Problem(p));
             }
-            events.send(Event::Skills(skills::load(&paths.skills())));
+            let own = || {
+                events.send(Event::Skills(skills::load(&paths.skills())));
+                events.send(Event::Presets(presets::load(&paths.presets())));
+            };
+            own();
             for job in rx {
                 let result = match &job {
                     Job::Skills => {
-                        events.send(Event::Skills(skills::load(&paths.skills())));
+                        own();
                         Ok(())
                     }
+                    Job::Preset(p) => p.save(&paths.presets()).inspect(|()| own()),
                     Job::Save(c) => serde_json::to_vec_pretty(c)
                         .map_err(io::Error::other)
                         .and_then(|b| write(&paths.chats().join(format!("{}.json", c.id)), &b)),
@@ -682,6 +706,7 @@ impl Disk {
                         Job::Delete(_) => "delete the chat",
                         Job::Remove(_) => "delete the copy of a file",
                         Job::Config(_) | Job::Mode(_) => "save the settings",
+                        Job::Preset(_) => "save the preset",
                         Job::Skills | Job::List(_) => "read the folder",
                     };
                     events.send(Event::Problem(format!("cannot {what}: {e}")));
@@ -711,7 +736,11 @@ impl Disk {
         }
     }
 
-    /// Reads the skills again, so that edited ones are up to date.
+    pub fn save_preset(&self, preset: presets::Preset) {
+        self.send(Job::Preset(Box::new(preset)));
+    }
+
+    /// Reads the skills and presets again, so that edited ones are up to date.
     pub fn load_skills(&self) {
         self.send(Job::Skills);
     }
