@@ -198,6 +198,8 @@ pub struct ViewState {
     pub page: Page,
     /// The name of the preset that is being made, and whether it is only for the model that runs.
     pub preset_name: String,
+    /// Changed instructions of presets that are not saved yet, by name.
+    pub preset_drafts: HashMap<String, String>,
     pub preset_model: bool,
     /// The skills were read again for the page that shows them.
     skills_read: bool,
@@ -257,6 +259,7 @@ impl Default for ViewState {
             customize: false,
             page: Page::Look,
             preset_name: String::new(),
+            preset_drafts: HashMap::new(),
             preset_model: false,
             skills_read: false,
             code: None,
@@ -2612,6 +2615,8 @@ impl App {
                     Page::Replies => {
                         heading(ui, "presets");
                         self.preset_settings(ui, &c);
+                        // One may have been chosen there.
+                        (c.chat_preset, c.code_preset) = (self.config.chat_preset.clone(), self.config.code_preset.clone());
                         divider(ui);
                         reply_settings(ui, &mut c);
                     }
@@ -2753,7 +2758,7 @@ fn field(ui: &mut Ui, name: &str, about: &str, add: &mut dyn FnMut(&mut Ui, f32)
 }
 
 /// A box for a text of several lines.
-fn long_text(ui: &mut Ui, value: &mut String, hint: &str, color: Color32) {
+pub fn long_text(ui: &mut Ui, value: &mut String, hint: &str, color: Color32) {
     let t = t();
     panel(t.bg, t.line, Margin::symmetric(8, 6)).show(ui, |ui| {
         egui::TextEdit::multiline(value)

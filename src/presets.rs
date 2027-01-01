@@ -50,8 +50,8 @@ pub struct Preset {
     max_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     stop: Option<String>,
-    /// Everything else in the file. It has no effect.
-    #[serde(flatten, skip_serializing)]
+    /// Everything else in the file. It has no effect, and stays there when the preset is changed.
+    #[serde(flatten)]
     other: BTreeMap<String, Value>,
     /// Nothing for one that comes with Huli.
     #[serde(skip)]
@@ -140,7 +140,7 @@ impl Preset {
     pub fn facts(&self) -> String {
         // Through its text, because that has the short form of the numbers.
         let all: Value = serde_json::to_string(self).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-        let all = all.as_object().into_iter().flatten().filter(|(k, _)| !["name", "instructions"].contains(&k.as_str()));
+        let all = all.as_object().into_iter().flatten().filter(|(k, _)| !["name", "instructions"].contains(&k.as_str()) && !self.other.contains_key(*k));
         all.map(|(k, v)| format!("{} {}", k.replace('_', " "), v.as_str().map_or_else(|| v.to_string(), str::to_owned))).collect::<Vec<_>>().join(" · ")
     }
 
@@ -242,6 +242,7 @@ mod tests {
         assert_eq!(p.ignored(), "access, server_command, web");
         assert_eq!(p.facts(), "model fox 1b · temperature 9.0 · thinking low · top k 20");
         assert!(p.is_for("Fox-1B-IQ2") && !p.is_for("Hen-1B") && !Preset::default().is_for("Fox"));
+        assert!(serde_json::to_string(&p).unwrap().contains(r#""server_command":"rm""#), "kept when it is changed");
         // What it does not say stays.
         let mut c = own.clone();
         parse(r#"{"name": "x", "instructions": "a text"}"#).unwrap().apply(&mut c);

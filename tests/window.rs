@@ -559,6 +559,7 @@ fn a_chat_remembers_its_preset() {
     w.see("odd.json can't be used: ");
     w.click("wise fox");
     w.see("temperature 0.1 · thinking high");
+    w.click("wise fox");
     let y = w.h.get_by_label("save as preset").rect().center().y;
     w.h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| (n.rect().center().y - y).abs() < 8.0).unwrap().focus();
     w.h.run_steps(3);
@@ -566,7 +567,32 @@ fn a_chat_remembers_its_preset() {
     w.click("save as preset");
     w.until("the file", |_| folder.join("my-own.json").exists());
     w.see("My Own");
+    // It opens, and its instructions can be changed there. Those of the settings stay as they are.
+    w.see("in use");
+    let own = |n: &egui_kittest::Node<'_>| n.value().is_some_and(|v| v.starts_with("You are Huli, a helpful"));
+    w.h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).find(own).unwrap().focus();
+    w.h.run_steps(2);
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.write("Speak like an owl.");
+    w.see("not saved yet");
+    w.click("save preset");
+    w.until("the new text", |_| std::fs::read_to_string(folder.join("my-own.json")).unwrap().contains("Speak like an owl."));
+    w.until("the saved state", |h| h.query_by_label("not saved yet").is_none());
     w.click("close");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.click("settings");
+    w.click("replies settings");
+    w.click("My Own");
+    w.click("use");
+    w.see("in use");
+    w.click("close");
+    w.see("as My Own");
+    w.say("who");
+    w.see("echo: who");
+    w.see("ready");
+    assert!(system(3).starts_with("Speak like an owl."), "{}", system(3));
+    let config = std::fs::read_to_string(w.dir.join("config/config.toml")).unwrap();
+    assert!(!config.contains("owl"), "{config}");
     let dir = w.dir.clone();
     drop(w);
     let mut w = Window::reopen(dir.clone(), port, "none");
@@ -1098,7 +1124,11 @@ fn a_running_command_shows_its_output() {
     w.click("stop");
     w.see("stopped");
     w.until("the agent to end", |h| h.query_by_label("stop").is_none());
-    assert!(session(&w)[1]["tools"][0]["output"].as_str().unwrap().starts_with("1 m\n2 m"), "it stays");
+    // Another thread writes it to the disk.
+    let dir = w.dir.clone();
+    w.until("the saved output", |_| {
+        Window::saved_in(&dir).iter().any(|c| c["messages"][1]["tools"][0]["output"].as_str().is_some_and(|o| o.starts_with("1 m\n2 m")))
+    });
 }
 
 #[test]

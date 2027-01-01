@@ -1,6 +1,6 @@
 //! Which preset a chat has, the menu to choose one, and the part of the settings about them.
 
-use super::view::line;
+use super::view::{line, long_text};
 use super::{App, Mode};
 use crate::presets::{self, OWN, Preset};
 use crate::store::{Config, Thinking};
@@ -127,22 +127,46 @@ impl App {
         text(ui, about, t.small, t.muted);
         ui.add_space(6.0);
         let width = ui.available_width();
+        let now = self.preset_name().to_owned();
+        let (mut changed, mut chosen) = (None, None);
         for p in &self.presets.all {
             let key = format!("preset {}", p.name);
             let open = self.view.tools_open.contains(&key);
             let first = p.instructions.lines().next().unwrap_or_default();
             let note = if p.is_built_in() { "built in" } else { "" };
             if line(ui, [&p.name, first, note], 130f32.min(width * 0.35), width, open, true).clicked() {
-                if open { self.view.tools_open.remove(&key) } else { self.view.tools_open.insert(key) };
+                if open { self.view.tools_open.remove(&key) } else { self.view.tools_open.insert(key.clone()) };
             }
             if open {
                 panel(t.surface, t.line, Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    text(ui, p.instructions.as_str(), t.small, t.ink);
+                    let drafts = &mut self.view.preset_drafts;
+                    let mut draft = drafts.get(&p.name).unwrap_or(&p.instructions).clone();
+                    ui.push_id(&key, |ui| long_text(ui, &mut draft, "the instructions of your settings", t.ink));
                     let facts = p.facts();
                     if !facts.is_empty() {
                         text(ui, facts, t.small, t.muted);
                     }
+                    let new = draft.trim() != p.instructions.trim();
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if button("save preset").icon(Icon::Check).kind(Kind::Small).enabled(new).show(ui).clicked() {
+                            let mut p = p.clone();
+                            p.instructions = draft.trim().to_owned();
+                            changed = Some(p);
+                        }
+                        let tip = "for the open chat, or for new ones when none is open";
+                        if p.name == now {
+                            text(ui, "in use", t.small, t.muted);
+                        } else if button("use").kind(Kind::Small).show(ui).on_hover_text(tip).clicked() {
+                            chosen = Some(p.name.clone());
+                        }
+                        if new {
+                            text(ui, "not saved yet", t.small, t.muted);
+                        }
+                    });
+                    // What is not saved is still there when this is opened again.
+                    if new { drafts.insert(p.name.clone(), draft) } else { drafts.remove(&p.name) };
                 });
             }
             let ignored = p.ignored();
@@ -152,6 +176,12 @@ impl App {
         }
         for (file, why) in &self.presets.broken {
             text(ui, format!("{file} can't be used: {why}"), t.small, t.warning);
+        }
+        if let Some(p) = changed {
+            self.disk.save_preset(p);
+        }
+        if let Some(name) = chosen {
+            self.choose_preset(&name);
         }
         ui.add_space(4.0);
         let online = self.snapshot.online();
@@ -177,6 +207,9 @@ impl App {
             match presets::refused(&p.name) {
                 Some(why) => self.problem = Some(format!("the preset was not saved: {why}")),
                 None => {
+                    // Open, because its instructions are its own from now on.
+                    self.view.tools_open.insert(format!("preset {}", p.name));
+                    self.view.preset_drafts.remove(&p.name);
                     self.disk.save_preset(p);
                     self.view.preset_name.clear();
                 }
