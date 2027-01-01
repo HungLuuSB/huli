@@ -70,7 +70,7 @@ One JSON object in each line of its standard input.
 
 | Line | When |
 |---|---|
-| `{"event": "start", "version": 2}` | first. Parts marked with ² need at least this version: an older Huli refuses `lines`, and ignores the other keys |
+| `{"event": "start", "version": 2}` | first. Huli 0.5.0 and newer say 2. Parts marked with ² need at least this version: an older Huli refuses `lines`, and ignores the other keys |
 | `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
 | `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
 | `{"event": "change", "id": "…", "value": …}` | a slider was moved, or the text of an input has changed |

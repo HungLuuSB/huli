@@ -133,7 +133,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 **Extensions**
 
 - Add your own icon with a panel or a whole page, and your own commands, with a small program in any language. [EXTENSIONS.md](EXTENSIONS.md) shows how
-- [Huli player](https://github.com/HungLuuSB/huli-player) is one of them: music from YouTube Music that starts at once, with a small dock below the list of chats
+- [Huli player](https://github.com/HungLuuSB/huli-player) is one of them: music from YouTube Music that starts at once, with lyrics that follow the song, and a small dock below the list of chats
 
 ## Benchmarks
 
