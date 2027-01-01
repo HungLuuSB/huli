@@ -113,9 +113,11 @@ figure img { aspect-ratio: 1494 / 570; border-top: 1px solid var(--line); }
 /* A hand of cards: the one in the middle is in front, and its text is below. */
 .fan { --out: 33%; border-top: 1px solid var(--line); display: grid; justify-items: center; overflow: hidden; padding: clamp(2.5rem, 6vw, 4.5rem) 0 clamp(3rem, 7vw, 5.5rem); }
 .card { grid-area: 1 / 1; display: block; width: 56%; aspect-ratio: 16 / 10; overflow: hidden; border: 1px solid var(--line); background: var(--raised); text-decoration: none; container-type: inline-size;
-  transform-origin: 50% 130%; transform: translate(calc(var(--at) * var(--out)), -9%) rotate(calc(var(--at) * 9deg)) scale(.86); filter: brightness(.7); transition: transform .45s cubic-bezier(.2, .8, .2, 1), filter .3s, border-color .3s; }
+  transform-origin: 50% 130%; transform: translate(calc(var(--at) * var(--out)), -9%) rotate(calc(var(--at) * 9deg)) scale(.86); filter: brightness(.7); transition: transform .45s cubic-bezier(.2, .8, .2, 1), filter .3s, opacity .3s, visibility .3s, border-color .3s; }
 .card:hover { color: inherit; filter: brightness(.9); border-color: var(--muted); }
 .card[aria-current] { z-index: 1; transform: none; filter: none; border-color: color-mix(in srgb, var(--accent) 70%, var(--bg)); }
+/* Only the cards at its sides can be seen, the others wait behind them. */
+.card.far { opacity: 0; pointer-events: none; visibility: hidden; }
 .card:focus-visible { border-color: var(--ink); }
 .card img { height: 100%; object-fit: cover; }
 .card code { display: grid; align-content: center; height: 100%; padding: 0 9cqw; font: 2.75cqw/1.75 Mono, monospace; white-space: pre; }
@@ -145,8 +147,6 @@ footer nav a:hover { color: var(--ink); }
   .r2, .r3 { grid-template-columns: minmax(0, 1fr); }
   .r3 .cell span { display: block; }
   .r2 > * + *, .r3 > * + * { border-left: 0; border-top: 1px solid var(--line); }
-  .names { grid-template-columns: repeat(3, 1fr); }
-  .names button + button { border-left: 1px solid var(--line); border-top: 0; }
   .fan { --out: 27%; }
   .card { width: 68%; }
   .themes { grid-template-columns: 1fr 1fr; }
@@ -275,7 +275,8 @@ footer nav a:hover { color: var(--ink); }
     <p><span>Each one is a small program in any language. </span><span>Click on a card to see what that one can do.</span></p>
   </div>
   <div class="fan" id="fan">
-    <a class="card" style="--at:-1" href="ethereal/dice.webp" aria-label="dice"><img data-pic="dice" src="ethereal/dice.webp" width="1920" height="1200" loading="lazy" alt="A small panel with a button that rolls a die, next to a chat in which the model rolled two dice"></a>
+    <a class="card far" style="--at:-2" href="ethereal/dice.webp" aria-label="dice"><img data-pic="dice" src="ethereal/dice.webp" width="1920" height="1200" loading="lazy" alt="A small panel with a button that rolls a die, next to a chat in which the model rolled two dice"></a>
+    <a class="card" style="--at:-1" href="ethereal/notes.webp" aria-label="huli notes"><img data-pic="notes" src="ethereal/notes.webp" width="1920" height="1200" loading="lazy" alt="A note with a table and code, next to the list of all notes"></a>
     <a class="card" style="--at:0" href="ethereal/player.webp" aria-label="huli player" aria-current=true><img data-pic="player" src="ethereal/player.webp" width="1920" height="1200" loading="lazy" alt="A search in Huli player, with the song that plays below it"></a>
     <a class="card" style="--at:1" href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md" aria-label="your own"><code aria-label="A short Python program that shows a text and a button"><span><b>import</b> json, sys
 
@@ -290,8 +291,9 @@ footer nav a:hover { color: var(--ink); }
         print(json.dumps({"show": show}),
               flush=<b>True</b>)</span></code></a>
   </div>
-  <div class="row r3 names" role="group" aria-label="extension">
+  <div class="row r4 names" role="group" aria-label="extension">
     <button type="button" aria-pressed="false">dice</button>
+    <button type="button" aria-pressed="false">huli notes</button>
     <button type="button" aria-pressed="true">huli player</button>
     <button type="button" aria-pressed="false">your own</button>
   </div>
@@ -303,6 +305,14 @@ footer nav a:hover { color: var(--ink); }
         <div class="cell"><h3>for the model</h3><ul><li>Rolls one die or several at once</li><li>Gets the numbers, and uses those</li><li>Asks you before it rolls for you</li></ul></div>
       </div>
       <p class="note"><a href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md#a-first-one">Copy it from the guide</a>, and change what you like</p>
+    </div>
+    <div class="one">
+      <p class="cell"><span>Your own notes, in a folder that you choose. </span><span>It only reads them, and it uses no internet.</span></p>
+      <div class="row r2">
+        <div class="cell"><h3>for you</h3><ul><li>Finds the best part while you type</li><li>Opens it with its tables and lists</li><li>Puts a note right into the message</li></ul></div>
+        <div class="cell"><h3>for the model</h3><ul><li>Finds the one that has an answer</li><li>Asks you before it looks at them</li><li>Says from which of them it comes</li></ul></div>
+      </div>
+      <p class="note"><a href="https://github.com/HungLuuSB/huli-notes">Get huli notes</a>, and choose the folder in its panel</p>
     </div>
     <div class="one" data-on>
       <p class="cell"><span>A small client for YouTube Music. It needs no </span><span>account, and plays on while you do your work.</span></p>
@@ -374,6 +384,7 @@ function front(n) {
   cards.forEach((c, i) => {
     const at = (i - n + half + all) % all - half;
     c.style.setProperty("--at", at);
+    c.classList.toggle("far", Math.abs(at) > 1);
     at ? c.removeAttribute("aria-current") : c.setAttribute("aria-current", "true");
     names[i].setAttribute("aria-pressed", !at);
     texts[i].toggleAttribute("data-on", !at);
