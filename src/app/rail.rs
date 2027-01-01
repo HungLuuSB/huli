@@ -1,7 +1,7 @@
 //! The icons at the side of the window, and what they open: the chats, the notifications, or the skills.
 
 use super::view::{day, short, time};
-use super::{App, Mode};
+use super::{App, Mode, Own};
 use crate::store::{Chat, Chats, Panels};
 use crate::theme::{bold, regular, t};
 use crate::ui::{Icon, Kind, button, elided, fox, icon_button, panel, text};
@@ -186,7 +186,7 @@ impl App {
             .frame(Frame::new().inner_margin(Margin { left: 10, right: 0, top: 4, bottom: 0 }))
             .show(ui, |ui| {
                 if button("open folder").icon(Icon::Folder).kind(Kind::Row).width(t().sidebar - 20.0).show(ui).clicked() {
-                    self.open_own(self.paths.skills());
+                    self.open_own(self.own_folder(Own::Skills));
                 }
             });
         head(ui, "skills", None);

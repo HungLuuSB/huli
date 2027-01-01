@@ -5,6 +5,7 @@ mod commit;
 mod jump;
 mod preset;
 mod rail;
+mod setup;
 mod tabs;
 mod view;
 
@@ -74,6 +75,10 @@ pub enum Event {
     Completed(String, Found),
     /// The dialog for a project folder closed.
     Folder(Option<PathBuf>),
+    /// A folder for skills, or for presets.
+    OwnFolder(Own, Option<PathBuf>),
+    /// The fonts to choose from.
+    Fonts(Vec<String>),
     ChatsLoaded(Vec<Chat>),
     /// What was in the message boxes when Huli closed.
     Unsent(Vec<Unsent>),
@@ -191,6 +196,13 @@ impl Active {
             m.ttft_ms = self.sent.elapsed().as_millis() as u64;
         }
     }
+}
+
+/// What the user has own folders for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Own {
+    Skills,
+    Presets,
 }
 
 /// What happens in the open chat until its reply is complete.
@@ -315,10 +327,10 @@ impl App {
         let mut view = view::ViewState::default();
         view.mode = last_mode(&paths);
         let (current, other) = if view.mode == Mode::Code { (Some(String::new()), None) } else { (None, Some(String::new())) };
-        let problem = theme::select(ctx, &config.theme, &changes, round).or(problem);
+        let problem = theme::select(ctx, &config.theme, &changes, round, &config.letters).or(problem);
         Self {
             poller: Poller::start(config.port, events.clone()),
-            disk: Disk::start(paths.clone(), events.clone()),
+            disk: Disk::start(paths.clone(), paths.folders(&config), events.clone()),
             interval: Duration::ZERO,
             events,
             inbox,
@@ -417,7 +429,7 @@ impl App {
                     let Some(file) = file else { continue };
                     let mut config = self.config.clone();
                     config.model_file = file.display().to_string();
-                    if let Some(open) = &mut self.view.settings {
+                    if let Some(open) = self.view.settings.as_mut().or(self.view.setup.as_deref_mut()) {
                         open.model_file = config.model_file.clone();
                     }
                     self.set_config(config);
@@ -509,6 +521,13 @@ impl App {
                 }
                 Event::Venv(folder, venv) => self.venv = venv.map(|v| (folder, v)),
                 Event::Completed(draft, found) => self.completed(&draft, found),
+                Event::OwnFolder(own, folder) => {
+                    self.choosing = false;
+                    if let Some(folder) = folder {
+                        self.add_folder(own, view::short(&folder));
+                    }
+                }
+                Event::Fonts(all) => self.view.fonts = Some(all),
                 Event::Folder(folder) => {
                     self.choosing = false;
                     if folder.is_some() {
@@ -752,6 +771,41 @@ impl App {
         }
         all.truncate(6);
         all
+    }
+
+    /// Lets the user pick a folder for skills or for presets.
+    fn choose_own(&mut self, own: Own) {
+        if std::mem::replace(&mut self.choosing, true) {
+            return;
+        }
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            let title = if own == Own::Skills { "choose a folder with skills" } else { "choose the folder for presets" };
+            events.send(Event::OwnFolder(own, rfd::FileDialog::new().set_title(title).pick_folder()));
+        });
+    }
+
+    /// Into the open settings, to be saved there, or right away.
+    fn add_folder(&mut self, own: Own, folder: String) {
+        let add = |c: &mut Config| match own {
+            Own::Presets => c.presets_folder = folder.clone(),
+            Own::Skills if c.skill_folders.lines().any(|l| l.trim() == folder) => {}
+            Own::Skills => c.skill_folders = format!("{}\n{folder}", c.skill_folders.trim_end()).trim_start().to_owned(),
+        };
+        if let Some(c) = self.view.settings.as_mut().or(self.view.setup.as_deref_mut()) {
+            return add(c);
+        }
+        let mut config = self.config.clone();
+        add(&mut config);
+        self.set_config(config);
+    }
+
+    /// Looks for the fonts, once.
+    fn find_fonts(&mut self) {
+        if !std::mem::replace(&mut self.view.fonts_asked, true) {
+            let events = self.events.clone();
+            std::thread::spawn(move || events.send(Event::Fonts(theme::fonts())));
+        }
     }
 
     fn choose_folder(&mut self) {
@@ -1336,7 +1390,7 @@ impl App {
             folder,
             session,
             home: self.paths.agent(),
-            skills: self.paths.skills(),
+            skills: self.paths.folders(c).skills,
             files: self.paths.files(),
             port: c.port,
             model: self.snapshot.model.clone(),
@@ -2252,6 +2306,11 @@ impl App {
     fn unload(&mut self) {
         self.unloading = true;
         server::unload(self.config.port, self.events.clone());
+    }
+
+    fn own_folder(&self, own: Own) -> PathBuf {
+        let all = self.paths.folders(&self.config);
+        if own == Own::Skills { all.skills[0].clone() } else { all.presets }
     }
 
     /// Shows a folder for skills or presets in the file manager, and makes it first if there is none.

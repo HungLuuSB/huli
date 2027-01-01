@@ -3434,3 +3434,45 @@ fn a_new_chat_greets_by_name() {
     w.see("echo: hello");
     assert!(!seen.chats.lock().unwrap()[0].to_string().contains("Rotfuchs"), "the model does not get the name");
 }
+
+#[test]
+fn a_new_user_is_shown_the_first_steps() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("setup");
+    let _ = std::fs::remove_dir_all(&dir);
+    let paths = Paths { config: dir.join("config"), data: dir.join("data") };
+    assert!(paths.is_new());
+    std::fs::create_dir_all(dir.join("more/bake")).unwrap();
+    std::fs::write(dir.join("more/bake/SKILL.md"), "---\nname: bake\ndescription: A cake\n---\nMix.").unwrap();
+    let more = dir.join("more").display().to_string();
+    let config = Config { port, agent_command: "no-pi".into(), skill_folders: more, notify: false, ..Default::default() };
+    let own = paths.clone();
+    let mut app = None;
+    let h = Harness::builder().with_size([1200.0, 2400.0]).with_step_dt(1.0 / 60.0).allow_missing_glyphs().with_context_setup(theme::apply).build_ui(move |ui| {
+        let app = app.get_or_insert_with(|| {
+            let mut app = App::new(ui.ctx(), own.clone(), config.clone(), None);
+            app.set_up();
+            app
+        });
+        app.update();
+        app.draw(ui);
+    });
+    let mut w = Window { h, dir: dir.clone(), patience: Duration::from_secs(8) };
+    for part in ["Welcome to Huli", "no model server runs yet", "npm install -g", "your name", "text size", "folders"] {
+        w.see(part);
+    }
+    w.click("nord");
+    w.click("tiles");
+    let y = w.h.get_by_label("your name").rect().center().y;
+    w.h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| (n.rect().center().y - y).abs() < 8.0).unwrap().focus();
+    w.h.run_steps(3);
+    w.write("Rotfuchs");
+    w.click("start");
+    w.see(", Rotfuchs");
+    let file = dir.join("config/config.toml");
+    w.until("the settings", |_| std::fs::read_to_string(&file).is_ok_and(|c| c.contains("Rotfuchs") && c.contains("nord") && c.contains("tiles")));
+    assert!(!paths.is_new(), "it is not shown again");
+    // The skills of the other folder are there.
+    w.write("/bake");
+    w.see("/bake");
+}

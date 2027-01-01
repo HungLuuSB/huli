@@ -385,7 +385,7 @@ impl App {
     /// Applies the theme and the changes to it.
     pub fn recolor(&mut self, ctx: &egui::Context) {
         let changes = self.config.colors.get(&self.config.theme).cloned().unwrap_or_default();
-        if let Some(p) = theme::select(ctx, &self.config.theme, &changes, self.config.layout.corners == Corners::Round) {
+        if let Some(p) = theme::select(ctx, &self.config.theme, &changes, self.config.layout.corners == Corners::Round, &self.config.letters) {
             self.problem = Some(p);
         }
     }

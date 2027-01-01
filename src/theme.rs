@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock, RwLock};
 use toml::Table;
 
+use crate::store::Letters;
+
 const DEFAULTS: &str = include_str!("../assets/theme.toml");
 const PALETTES: &str = include_str!("../assets/palettes.toml");
 
@@ -128,11 +130,17 @@ pub fn named(name: &str, changes: &Changes) -> (Theme, Option<String>) {
     }
 }
 
-/// Changes the colors and corners of a running window.
-pub fn select(ctx: &egui::Context, name: &str, changes: &Changes, round: bool) -> Option<String> {
+/// Changes the colors, the corners and the text of a running window.
+pub fn select(ctx: &egui::Context, name: &str, changes: &Changes, round: bool, letters: &Letters) -> Option<String> {
     let (mut theme, problem) = named(name, changes);
     theme.radius = if round { 8.0 } else { 0.0 };
-    *ACTIVE.write().unwrap() = Some(Arc::new(theme));
+    theme.write(letters);
+    let before = ACTIVE.write().unwrap().replace(Arc::new(theme));
+    if before.is_some_and(|b| b.font != t().font) {
+        let ctx = ctx.clone();
+        // Reads files, so the window does not wait for it.
+        std::thread::spawn(move || load_fonts(&ctx));
+    }
     style(ctx);
     problem
 }
@@ -229,6 +237,23 @@ fn build(name: &str, user: &Table, changes: &Changes) -> Result<Theme, String> {
 }
 
 impl Theme {
+    /// Takes over what the user chose for the text. The small text keeps its share of the size.
+    fn write(&mut self, l: &Letters) {
+        if !l.font.trim().is_empty() {
+            self.font = l.font.trim().to_owned();
+        }
+        if l.size > 0.0 {
+            let share = l.size.clamp(8.0, 40.0) / self.text;
+            for size in [&mut self.small, &mut self.label] {
+                *size = (*size * share * 2.0).round() / 2.0;
+            }
+            self.text *= share;
+        }
+        if l.line_height > 0.0 {
+            self.line_height = l.line_height.clamp(1.0, 3.0);
+        }
+    }
+
     /// The color with this key of [`COLORS`].
     pub fn color(&self, key: &str) -> Color32 {
         match key {
@@ -283,24 +308,62 @@ pub fn bold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("bold".into()))
 }
 
-/// The font file for one style, as fontconfig resolves it.
-fn font_file(family: &str, style: &str) -> Option<Vec<u8>> {
+/// The fonts with letters of one width, which the window can draw.
+pub fn fonts() -> Vec<String> {
+    let args = [":lang=en", "-f", "%{family[0]}\t%{fontformat}\t%{spacing}\n"];
+    let out = std::process::Command::new("fc-list").args(args).output().map(|o| o.stdout).unwrap_or_default();
+    families(&String::from_utf8_lossy(&out))
+}
+
+fn families(list: &str) -> Vec<String> {
+    let mut all: Vec<String> = list
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.split('\t');
+            let (name, format, spacing) = (parts.next()?, parts.next()?, parts.next()?);
+            let fixed = !spacing.is_empty() && spacing != "0" || ["mono", "code"].iter().any(|w| name.to_lowercase().contains(w));
+            (fixed && ["TrueType", "CFF"].contains(&format)).then(|| name.to_owned())
+        })
+        .collect();
+    all.sort_by_key(|n| n.to_lowercase());
+    all.dedup();
+    all
+}
+
+/// The font file for one style, as fontconfig resolves it, and the place of the font in it.
+fn font_file(family: &str, style: &str) -> Option<(Vec<u8>, u32)> {
+    // These mean something in its patterns.
+    let mut name = String::new();
+    for c in family.chars() {
+        if "\\:,-".contains(c) {
+            name.push('\\');
+        }
+        name.push(c);
+    }
     let out = std::process::Command::new("fc-match")
-        .args(["-f", "%{file}", &format!("{family}:style={style}")])
+        .args(["-f", "%{file}\t%{index}", &format!("{name}:style={style}")])
         .output()
         .ok()?;
-    std::fs::read(String::from_utf8(out.stdout).ok()?).ok()
+    let out = String::from_utf8(out.stdout).ok()?;
+    let (file, index) = out.split_once('\t')?;
+    // The upper half names a variant of a variable font.
+    Some((std::fs::read(file).ok()?, index.parse::<u32>().unwrap_or(0) & 0xffff))
 }
 
 /// Loads the fonts and applies the active theme.
 pub fn apply(ctx: &egui::Context) {
+    load_fonts(ctx);
+    style(ctx);
+}
+
+fn load_fonts(ctx: &egui::Context) {
     let t = t();
     let mut fonts = egui::FontDefinitions::default();
     let fallback = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
     let mut add = |key: &str, style: &str| -> Vec<String> {
         let mut names = Vec::new();
-        if let Some(bytes) = font_file(&t.font, style) {
-            fonts.font_data.insert(key.into(), Arc::new(egui::FontData::from_owned(bytes)));
+        if let Some((bytes, index)) = font_file(&t.font, style) {
+            fonts.font_data.insert(key.into(), Arc::new(egui::FontData { index, ..egui::FontData::from_owned(bytes) }));
             names.push(key.to_owned());
         }
         names.extend(fallback.iter().cloned());
@@ -312,7 +375,6 @@ pub fn apply(ctx: &egui::Context) {
     fonts.families.insert(FontFamily::Monospace, normal);
     fonts.families.insert(FontFamily::Name("bold".into()), strong);
     ctx.set_fonts(fonts);
-    style(ctx);
 }
 
 fn style(ctx: &egui::Context) {
@@ -373,6 +435,22 @@ mod tests {
 
     fn changes(pairs: &[(&str, &str)]) -> Changes {
         pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn letters_of_the_settings_win() {
+        let mut t = build("nord", &Table::new(), &Changes::new()).unwrap();
+        let plain = t.clone();
+        t.write(&Letters::default());
+        assert_eq!(t, plain);
+        t.write(&Letters { font: " Fox Mono ".into(), size: 26.0, line_height: 9.0 });
+        assert_eq!((t.font.as_str(), t.text, t.small, t.label, t.line_height), ("Fox Mono", 26.0, 24.0, 22.0, 3.0));
+    }
+
+    #[test]
+    fn only_fonts_that_fit_are_offered() {
+        let list = "Owl Mono\tTrueType\t100\nDen Code\tCFF\t\nSerif\tTrueType\t\nOld\tPCF\t110\nbear\tCFF\t90\nOwl Mono\tTrueType\t100\n";
+        assert_eq!(families(list), ["bear", "Den Code", "Owl Mono"]);
     }
 
     #[test]

@@ -4,7 +4,7 @@ use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, 
 use super::jump::Jump;
 use super::rail::Side;
 use super::tabs::{Tab, Tabs, changed_files};
-use super::{App, Choice, Mode, Progress};
+use super::{App, Choice, Mode, Own, Progress};
 use crate::agent::{self, ASK, HELPER, installed};
 use crate::complete::Found;
 use crate::diff;
@@ -200,6 +200,12 @@ pub struct ViewState {
     /// The name of the preset that is being made, and whether it is only for the model that runs.
     /// Counts the greetings, for another one each time.
     greeting: usize,
+    /// The settings on the page for a new user, while it is open.
+    pub setup: Option<Box<Config>>,
+    /// Whether the agent for Code mode was there when it was opened.
+    pub agent: bool,
+    pub fonts: Option<Vec<String>>,
+    pub fonts_asked: bool,
     pub preset_name: String,
     /// When the folders of presets and skills were last read, while a list of them is shown.
     pub watched: Option<Instant>,
@@ -264,6 +270,10 @@ impl Default for ViewState {
             customize: false,
             page: Page::Look,
             greeting: Local::now().timestamp_subsec_nanos() as usize / 1000,
+            setup: None,
+            agent: false,
+            fonts: None,
+            fonts_asked: false,
             preset_name: String::new(),
             watched: None,
             preset_drafts: HashMap::new(),
@@ -392,6 +402,9 @@ impl App {
             ui.ctx().request_repaint_after(Duration::from_secs(2));
         }
         self.set_polling(focused);
+        if self.view.setup.is_some() {
+            return self.first_steps(ui);
+        }
         let zoom = self.config.layout.size.clamp(50, 300) as f32 / 100.0;
         if ui.ctx().zoom_factor() != zoom {
             ui.ctx().set_zoom_factor(zoom);
@@ -1404,7 +1417,7 @@ impl App {
         });
     }
 
-    fn stop_button(&mut self, ui: &mut Ui, kind: Kind) {
+    pub fn stop_button(&mut self, ui: &mut Ui, kind: Kind) {
         let own = self.server.is_some();
         let label = if self.stopping { "stopping…" } else { "stop server" };
         let mut r = button(label).icon(Icon::Power).kind(kind).enabled(own && !self.stopping).show(ui);
@@ -2535,11 +2548,33 @@ impl App {
         }
         if self.skills == Default::default() {
             text(ui, "none yet. a skill is a folder with a SKILL.md in it, and belongs here:", t.small, t.muted);
-            text(ui, self.paths.skills().display().to_string(), t.small, t.ink);
+            text(ui, self.own_folder(Own::Skills).display().to_string(), t.small, t.ink);
         }
         ui.add_space(4.0);
         if button("open folder").icon(Icon::Folder).kind(Kind::Small).show(ui).clicked() {
-            self.open_own(self.paths.skills());
+            self.open_own(self.own_folder(Own::Skills));
+        }
+    }
+
+    /// Where the skills and the presets come from.
+    pub fn folder_settings(&mut self, ui: &mut Ui, c: &mut Config) {
+        let mut wanted = None;
+        let about = "more folders with skills, one in each line, for example those of another program. huli only reads them";
+        several(ui, "skills", about, "only the folder above", &mut c.skill_folders);
+        beside(ui, "", &mut |ui| {
+            if button("add a folder").icon(Icon::Plus).kind(Kind::Small).enabled(!self.choosing).show(ui).clicked() {
+                wanted = Some(Own::Skills);
+            }
+        });
+        let own = self.paths.folders(&Config::default()).presets;
+        field(ui, "presets", "the folder that your presets are read from and saved to", &mut |ui, w| {
+            input(ui, &mut c.presets_folder, &short(&own), w - 86.0);
+            if button("choose").kind(Kind::Small).enabled(!self.choosing).show(ui).clicked() {
+                wanted = Some(Own::Presets);
+            }
+        });
+        if let Some(own) = wanted {
+            self.choose_own(own);
         }
     }
 
@@ -2571,7 +2606,7 @@ impl App {
     fn settings(&mut self, ui: &mut Ui) {
         let t = t();
         let Some(mut c) = self.view.settings.take() else { return };
-        let mut keep = true;
+        let (mut keep, mut again) = (true, false);
         Panel::bottom("settings_foot")
             .exact_size(50.0)
             .resizable(false)
@@ -2629,8 +2664,11 @@ impl App {
                             input(ui, &mut c.user_name, "none", w);
                         });
                         divider(ui);
-                        heading(ui, "font and sizes");
-                        text(ui, "change them for every theme in this file:", t.small, t.muted);
+                        heading(ui, "text");
+                        self.letter_settings(ui);
+                        c.letters = self.config.letters.clone();
+                        ui.add_space(4.0);
+                        text(ui, "for more sizes, and for colors in every theme, write this file:", t.small, t.muted);
                         text(ui, self.paths.theme().display().to_string(), t.small, t.ink);
                     }
                     Page::Replies => {
@@ -2643,7 +2681,12 @@ impl App {
                         reply_settings(ui, &mut c);
                     }
                     Page::Code => access_settings(ui, &mut c, self.view.sandbox),
-                    Page::Tools => self.tools_and_skills(ui),
+                    Page::Tools => {
+                        self.tools_and_skills(ui);
+                        divider(ui);
+                        heading(ui, "folders");
+                        self.folder_settings(ui, &mut c);
+                    }
                     Page::Server => {
                         heading(ui, "model");
                         self.model_settings(ui);
@@ -2652,19 +2695,8 @@ impl App {
                         field(ui, "program", "starts the server when none runs: rustingstrata, or your own script", &mut |ui, w| {
                             input(ui, &mut c.server_command, SERVER, w);
                         });
-                        ui.horizontal_top(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.allocate_ui_with_layout(vec2(136.0, 32.0), Layout::left_to_right(Align::Center), |ui| {
-                                ui.set_min_size(vec2(136.0, 32.0));
-                                text(ui, "other programs", t.small, t.muted);
-                            });
-                            ui.vertical(|ui| {
-                                long_text(ui, &mut c.other_servers, "none", t.ink);
-                                let about = "one in each line, such as a script for another model. change to them in the menu of the model";
-                                text(ui, about, t.small, t.muted);
-                            });
-                        });
-                        ui.add_space(4.0);
+                        let about = "one in each line, such as a script for another model. change to them in the menu of the model";
+                        several(ui, "other programs", about, "none", &mut c.other_servers);
                         if process::takes_model(&c) {
                             let mut choose = false;
                             field(ui, "model file", "a gguf file, for the next start. the first part, if it has several", &mut |ui, w| {
@@ -2683,12 +2715,20 @@ impl App {
                         });
                         started_with(ui, self.arguments(), &c);
                     }
-                    Page::About => about_huli(ui),
+                    Page::About => {
+                        about_huli(ui);
+                        ui.add_space(8.0);
+                        if button("first steps").kind(Kind::Small).show(ui).on_hover_text("the page that a new user sees").clicked() {
+                            again = true;
+                        }
+                    }
                 }
                 ui.add_space(16.0);
             });
         });
-        if keep {
+        if again {
+            self.set_up();
+        } else if keep {
             self.view.settings = Some(c);
         } else {
             self.view.focus_input = true;
@@ -2759,7 +2799,7 @@ fn about_huli(ui: &mut Ui) {
 }
 
 /// A line between two groups of settings.
-fn divider(ui: &mut Ui) {
+pub fn divider(ui: &mut Ui) {
     ui.add_space(12.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, t().line));
@@ -2767,7 +2807,7 @@ fn divider(ui: &mut Ui) {
 }
 
 /// A row of the settings with an explanation below its control, which gets its width.
-fn field(ui: &mut Ui, name: &str, about: &str, add: &mut dyn FnMut(&mut Ui, f32)) {
+pub fn field(ui: &mut Ui, name: &str, about: &str, add: &mut dyn FnMut(&mut Ui, f32)) {
     let t = t();
     let width = ui.available_width();
     setting_in(ui, vec2(width, 32.0), name, &mut |ui| add(ui, width - 136.0));
@@ -2777,6 +2817,30 @@ fn field(ui: &mut Ui, name: &str, about: &str, add: &mut dyn FnMut(&mut Ui, f32)
         text(ui, about, t.small, t.muted);
     });
     ui.add_space(4.0);
+}
+
+/// A control of any height, with its name at the left.
+pub fn beside(ui: &mut Ui, name: &str, add: &mut dyn FnMut(&mut Ui)) {
+    let t = t();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let size = vec2(136.0, if name.is_empty() { 1.0 } else { 32.0 });
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_size(size);
+            text(ui, name, t.small, t.muted);
+        });
+        ui.vertical(add);
+    });
+    ui.add_space(4.0);
+}
+
+/// A setting with one entry in each line.
+pub fn several(ui: &mut Ui, name: &str, about: &str, hint: &str, value: &mut String) {
+    let t = t();
+    beside(ui, name, &mut |ui| {
+        long_text(ui, value, hint, t.ink);
+        text(ui, about, t.small, t.muted);
+    });
 }
 
 /// A box for a text of several lines.
@@ -3129,7 +3193,7 @@ fn command_list(area: &egui::Response, above: bool, commands: &[super::commands:
 
 impl App {
     /// The themes as small previews, and the colors of the chosen one. These apply at once.
-    fn theme_settings(&mut self, ui: &mut Ui) {
+    pub fn theme_choice(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let columns = 4;
         let gap = 6.0;
@@ -3149,6 +3213,12 @@ impl App {
             self.view.code = None;
             self.set_theme(&ctx, name);
         }
+    }
+
+    /// The themes, and the colors of the one that is chosen.
+    fn theme_settings(&mut self, ui: &mut Ui) {
+        self.theme_choice(ui);
+        let ctx = ui.ctx().clone();
         let changed = self.config.colors.contains_key(&self.config.theme);
         ui.horizontal(|ui| {
             let open = self.view.customize;
@@ -3214,7 +3284,7 @@ impl App {
     }
 
     /// These apply at once.
-    fn layout_settings(&mut self, ui: &mut Ui) {
+    pub fn layout_choice(&mut self, ui: &mut Ui) {
         let mut l = self.config.layout.clone();
         let now = l.preset();
         let columns = Preset::ALL.len();
@@ -3226,6 +3296,52 @@ impl App {
                 }
             }
         });
+        if l != self.config.layout {
+            let ctx = ui.ctx().clone();
+            self.set_layout(&ctx, l);
+        }
+    }
+
+    /// The font of the window, and its size. Each change shows at once.
+    pub fn letter_settings(&mut self, ui: &mut Ui) {
+        let t = t();
+        self.find_fonts();
+        let mut l = self.config.letters.clone();
+        let now = if l.font.is_empty() { "the one of the theme" } else { &l.font }.to_owned();
+        setting(ui, "font", &mut |ui| {
+            let r = button(&now).trailing(Icon::Down).kind(Kind::Small).show(ui);
+            egui::Popup::menu(&r).gap(4.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    let all = self.view.fonts.iter().flatten().map(String::as_str);
+                    for name in std::iter::once("").chain(all) {
+                        let label = if name.is_empty() { "the one of the theme" } else { name };
+                        if line(ui, [label, "", ""], 300.0, 340.0, *name == l.font, true).clicked() {
+                            l.font = name.to_owned();
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        });
+        // What is chosen in theme.toml is not in the list, and then nothing is marked.
+        let sizes = [12.0, 13.0, 14.0, 15.0, 16.0, 18.0].map(|s: f32| (s, s.to_string()));
+        setting(ui, "text size", &mut |ui| l.size = choices(ui, t.text, &sizes).unwrap_or(l.size));
+        let heights = [(1.35, "tight".to_owned()), (1.55, "normal".to_owned()), (1.8, "loose".to_owned())];
+        setting(ui, "line height", &mut |ui| l.line_height = choices(ui, t.line_height, &heights).unwrap_or(l.line_height));
+        if l != self.config.letters {
+            let ctx = ui.ctx().clone();
+            let mut config = self.config.clone();
+            config.letters = l;
+            self.set_config(config);
+            self.recolor(&ctx);
+            self.view.rearranged();
+        }
+    }
+
+    fn layout_settings(&mut self, ui: &mut Ui) {
+        self.layout_choice(ui);
+        let mut l = self.config.layout.clone();
         ui.add_space(4.0);
         fn names<T: Copy + std::fmt::Debug>(all: &[T]) -> Vec<(T, String)> {
             all.iter().map(|v| (*v, format!("{v:?}").to_lowercase())).collect()
@@ -3418,7 +3534,7 @@ fn preview(ui: &mut Ui, name: &str, look: &theme::Theme, width: f32, on: bool) -
 }
 
 /// A centered column of at most `width`, with room at the sides.
-fn centered<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn centered<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     let room = ui.available_width();
     let width = width.min(room - 40.0).max(100.0);
     let side = ((room - width) / 2.0).floor().max(0.0);
@@ -3435,7 +3551,7 @@ fn centered<R>(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
     .inner
 }
 
-fn heading(ui: &mut Ui, s: &str) {
+pub fn heading(ui: &mut Ui, s: &str) {
     let t = t();
     let format = |color| egui::TextFormat { font_id: bold(16.0), color, ..Default::default() };
     let mut job = egui::text::LayoutJob::default();
@@ -3444,7 +3560,7 @@ fn heading(ui: &mut Ui, s: &str) {
 }
 
 /// The start of a new chat, this share of the height from the top.
-fn welcome(ui: &mut Ui, down: f32, title: &str, about: &str) {
+pub fn welcome(ui: &mut Ui, down: f32, title: &str, about: &str) {
     let t = t();
     centered(ui, t.empty, |ui| {
         ui.add_space((ui.available_height() * down).round());

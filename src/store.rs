@@ -333,6 +333,11 @@ pub struct Config {
     pub user_name: String,
     /// The name of the color theme.
     pub theme: String,
+    /// More folders with skills, one in each line.
+    pub skill_folders: String,
+    /// Where the presets are. Empty is the folder in the settings of Huli.
+    pub presets_folder: String,
+    pub letters: Letters,
     pub sampling: Sampling,
     pub layout: Layout,
     /// Only the icons of the sidebar are shown.
@@ -361,6 +366,15 @@ pub struct Sampling {
     pub dry_multiplier: f32,
     pub max_tokens: u32,
     pub stop: String,
+}
+
+/// The text of the window. 0 and an empty name leave it to the theme.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Letters {
+    pub font: String,
+    pub size: f32,
+    pub line_height: f32,
 }
 
 /// How the window is arranged.
@@ -525,6 +539,9 @@ impl Default for Config {
             notify: true,
             user_name: String::new(),
             theme: theme::NAMES[0].into(),
+            skill_folders: String::new(),
+            presets_folder: String::new(),
+            letters: Letters::default(),
             sampling: Sampling::default(),
             layout: Layout::default(),
             side_closed: false,
@@ -567,11 +584,19 @@ impl Paths {
         self.data.join("mode")
     }
 
-    pub fn presets(&self) -> PathBuf {
-        self.config.join("presets")
+    /// Where the presets and the skills are with these settings.
+    pub fn folders(&self, c: &Config) -> Folders {
+        let more = c.skill_folders.lines().map(str::trim).filter(|l| !l.is_empty()).map(expand);
+        let presets = match c.presets_folder.trim() {
+            "" => self.config.join("presets"),
+            own => expand(own),
+        };
+        Folders { skills: std::iter::once(self.config.join("skills")).chain(more).collect(), presets }
     }
-    pub fn skills(&self) -> PathBuf {
-        self.config.join("skills")
+
+    /// Whether Huli was never used here.
+    pub fn is_new(&self) -> bool {
+        !self.settings().exists() && !self.chats().exists()
     }
 
     fn settings(&self) -> PathBuf {
@@ -600,6 +625,13 @@ impl Paths {
     pub fn session(&self, id: &str) -> PathBuf {
         self.agent().join("sessions").join(format!("{id}.jsonl"))
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Folders {
+    /// The first one belongs to Huli.
+    pub skills: Vec<PathBuf>,
+    pub presets: PathBuf,
 }
 
 /// Replaces a leading `~/` with the home folder.
@@ -650,7 +682,7 @@ pub struct Disk {
 
 impl Disk {
     /// Starts the thread, which first sends all saved chats.
-    pub fn start(paths: Paths, events: Events) -> Self {
+    pub fn start(paths: Paths, mut folders: Folders, events: Events) -> Self {
         let (tx, rx) = channel::<Job>();
         let thread = std::thread::spawn(move || {
             let (chats, problems) = load_chats(&paths.chats());
@@ -660,23 +692,23 @@ impl Disk {
                 events.send(Event::Problem(p));
             }
             let mut known = None;
-            let mut own = || {
-                let (skills, presets) = (skills::load(&paths.skills()), presets::load(&paths.presets()));
+            let mut own = |f: &Folders| {
+                let (skills, presets) = (skills::load(&f.skills), presets::load(&f.presets));
                 if known.as_ref() != Some(&(skills.clone(), presets.clone())) {
                     known = Some((skills.clone(), presets.clone()));
                     events.send(Event::Skills(skills));
                     events.send(Event::Presets(presets));
                 }
             };
-            own();
+            own(&folders);
             for job in rx {
                 let result = match &job {
                     Job::Skills => {
-                        own();
+                        own(&folders);
                         Ok(())
                     }
-                    Job::Preset(p) => p.save(&paths.presets()).inspect(|()| own()),
-                    Job::RemovePreset(file) => remove(file).inspect(|()| own()),
+                    Job::Preset(p) => p.save(&folders.presets).inspect(|()| own(&folders)),
+                    Job::RemovePreset(file) => remove(file).inspect(|()| own(&folders)),
                     Job::Save(c) => serde_json::to_vec_pretty(c)
                         .map_err(io::Error::other)
                         .and_then(|b| write(&paths.chats().join(format!("{}.json", c.id)), &b)),
@@ -689,9 +721,14 @@ impl Disk {
                         Ok(())
                     }
                     Job::Remove(copies) => copies.iter().try_for_each(|c| remove(&paths.files().join(c))),
-                    Job::Config(c) => toml::to_string_pretty(c)
-                        .map_err(io::Error::other)
-                        .and_then(|s| write(&paths.settings(), s.as_bytes())),
+                    Job::Config(c) => {
+                        let now = paths.folders(c);
+                        if now != folders {
+                            folders = now;
+                            own(&folders);
+                        }
+                        toml::to_string_pretty(c).map_err(io::Error::other).and_then(|s| write(&paths.settings(), s.as_bytes()))
+                    }
                     Job::Unsent(all) => {
                         serde_json::to_vec_pretty(all).map_err(io::Error::other).and_then(|b| write(&paths.unsent(), &b))
                     }

@@ -97,7 +97,7 @@ pub struct Job {
     pub session: PathBuf,
     /// Where its settings are.
     pub home: PathBuf,
-    pub skills: PathBuf,
+    pub skills: Vec<PathBuf>,
     /// Where the files of the messages are.
     pub files: PathBuf,
     pub port: u16,
@@ -279,7 +279,7 @@ pub struct Agent(Sender<In>);
 impl Agent {
     pub fn start(id: u64, mut job: Job, events: Events) -> Self {
         // The agent runs in the project folder, where another path would mean something else.
-        for path in [&mut job.session, &mut job.home, &mut job.skills] {
+        for path in [&mut job.session, &mut job.home].into_iter().chain(&mut job.skills) {
             if let Ok(full) = std::path::absolute(&*path) {
                 *path = full;
             }
@@ -426,6 +426,11 @@ pub fn installed(program: &str) -> bool {
     find(program).is_some()
 }
 
+/// Whether this command can be run: a name, or the path of a file.
+pub fn is_there(command: &Path) -> bool {
+    if command.components().count() == 1 { installed(&command.to_string_lossy()) } else { command.is_file() }
+}
+
 fn find(program: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?).map(|dir| dir.join(program)).find(|p| p.is_file())
 }
@@ -436,8 +441,7 @@ fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
     }
     let log = fs::File::create(log).map_err(|e| format!("cannot write {}: {e}", log.display()))?;
     let missing = || format!("Code mode needs the pi coding agent, and “{}” is not installed", job.command.display());
-    let named = job.command.components().count() == 1;
-    if !(if named { installed(&job.command.to_string_lossy()) } else { job.command.is_file() }) {
+    if !is_there(&job.command) {
         return Err(missing());
     }
     let mut c = match scope {
@@ -470,8 +474,8 @@ fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
         true => c.arg("--no-session"),
         false => c.arg("--session").arg(&job.session),
     };
-    if job.skills.is_dir() {
-        c.arg("--skill").arg(&job.skills);
+    for folder in job.skills.iter().filter(|f| f.is_dir()) {
+        c.arg("--skill").arg(folder);
     }
     if let Some(dir) = &job.undo {
         dir.parent().into_iter().for_each(undo::prune);

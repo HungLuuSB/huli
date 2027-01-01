@@ -53,11 +53,23 @@ pub struct Skills {
     pub broken: Vec<(String, &'static str)>,
 }
 
-/// All skills in this folder. The first one with a name wins.
-pub fn load(folder: &Path) -> Skills {
+/// All skills in these folders. The first one with a name wins. Only the first folder may be missing.
+pub fn load(all: &[PathBuf]) -> Skills {
     let mut skills = Skills::default();
-    let mut folders: Vec<PathBuf> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).collect();
-    folders.sort();
+    let mut folders = Vec::new();
+    for (i, folder) in all.iter().enumerate() {
+        let entries = match fs::read_dir(folder) {
+            Ok(entries) => entries,
+            Err(_) if i == 0 => continue,
+            Err(_) => {
+                skills.broken.push((folder.display().to_string(), "there is no such folder"));
+                continue;
+            }
+        };
+        let mut found: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        found.sort();
+        folders.extend(found);
+    }
     for folder in folders {
         let name = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if name.starts_with('.') || !folder.is_dir() {
@@ -109,6 +121,21 @@ fn field(head: &str, key: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_folders_give_their_skills() {
+        let dir = std::env::temp_dir().join(format!("huli-skills-{}", std::process::id()));
+        let [own, more, gone] = ["own", "more", "gone"].map(|n| dir.join(n));
+        for (folder, name, about) in [(&own, "tidy", "mine"), (&more, "tidy", "theirs"), (&more, "bake", "a cake")] {
+            fs::create_dir_all(folder.join(name)).unwrap();
+            fs::write(folder.join(name).join("SKILL.md"), format!("---\nname: {name}\ndescription: {about}\n---\nx")).unwrap();
+        }
+        let s = load(&[own, more, gone.clone()]);
+        assert_eq!(s.all.iter().map(|s| (s.name.as_str(), s.about.as_str())).collect::<Vec<_>>(), [("bake", "a cake"), ("tidy", "mine")]);
+        assert_eq!(s.broken, [(gone.display().to_string(), "there is no such folder"), ("tidy".into(), "another skill has the same name")]);
+        assert_eq!(load(&[gone]), Skills::default());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn reads_names_and_folded_descriptions() {

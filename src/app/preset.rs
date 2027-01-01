@@ -1,7 +1,7 @@
 //! Which preset a chat has, the menu to choose one, and the part of the settings about them.
 
 use super::view::{line, long_text, parameters, setting, setting_in};
-use super::{App, Mode};
+use super::{App, Mode, Own};
 use crate::presets::{self, OWN, Preset};
 use crate::store::{Config, Thinking};
 use crate::theme::t;
@@ -290,7 +290,7 @@ impl App {
             }
         }
         if folder {
-            self.open_own(self.paths.presets());
+            self.open_own(self.own_folder(Own::Presets));
         }
     }
 }

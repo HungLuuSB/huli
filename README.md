@@ -86,6 +86,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Presets give the model a role: "coder huli", "teacher huli", or your own, with instructions and parameters in a JSON file that you can share
 - A memory for what you want the model to know in every chat, which only you write and can switch off
 - What you typed and did not send is still there after you close Huli
+- The first start shows one page with the model, the look, the folders and your name. You can skip all of it, and find it again on the "about" page of the settings
 - A new chat greets you with a line that fits the time of day, with your name when you set it on the "look" page of the settings
 - Markdown, tables, and code blocks with highlighting and a copy button
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
@@ -360,7 +361,8 @@ Tab completes what you type, the up and down arrows move through the list, Enter
 
 A skill is a folder with a `SKILL.md`, in the
 [Agent Skills](https://agentskills.io) format. Put yours into
-`~/.config/huli/skills`. A chat has no tools, so the model explains the steps of
+`~/.config/huli/skills`, or add more folders on the "tools" page of the settings, for example one that you already use with
+another program. A chat has no tools, so the model explains the steps of
 a skill instead of doing them. In Code mode it can also choose a skill by itself.
 The "tools" page of the settings lists your skills with their instructions, and says why one can't be used.
 
@@ -398,7 +400,7 @@ or start a program. Still, read the instructions in one from someone else before
 | `~/.local/share/huli/server.log` | output of the server Huli started |
 
 Pick a theme on the "look" page of the settings, and use "customize colors" there to change the colors of that
-theme. To change the font, a size, or a color in every theme, copy its line from
+theme. The font, the size of the text and the line height are there too. To change another size, or a color in every theme, copy its line from
 [assets/theme.toml](assets/theme.toml) into your own `theme.toml`. For example,
 `accent = "#7fd18b"` makes the accent green everywhere.
 

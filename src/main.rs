@@ -31,8 +31,13 @@ fn main() -> eframe::Result {
         "huli",
         options,
         Box::new(move |cc| {
-            theme::apply(&cc.egui_ctx);
+            let new = paths.is_new();
             let mut app = App::new(&cc.egui_ctx, paths, config, config_problem.or(theme_problem));
+            // The settings name the font.
+            theme::apply(&cc.egui_ctx);
+            if new {
+                app.set_up();
+            }
             if let Some(f) = folder {
                 app.open_folder(f);
             }
