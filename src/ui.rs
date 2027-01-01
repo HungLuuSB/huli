@@ -273,6 +273,14 @@ pub fn elided(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> 
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
+/// The same line, slanted.
+pub fn slanted(ui: &Ui, text: &str, font: FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let format = egui::TextFormat { italics: true, ..egui::TextFormat::simple(font, color) };
+    let mut job = egui::text::LayoutJob::single_section(text.to_owned(), format);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
 /// Plain text with the theme's line height.
 pub fn text(ui: &mut Ui, s: impl Into<String>, size: f32, color: Color32) -> Response {
     let format = egui::TextFormat {

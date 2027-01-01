@@ -234,10 +234,11 @@ impl App {
                         }
                         // There is nothing to see of a deleted file.
                         let toggles = tick.on_hover_cursor(CursorIcon::PointingHand).clicked();
-                        let clicked = name.on_hover_cursor(CursorIcon::PointingHand).clicked();
+                        let (clicked, twice) = (name.clicked(), name.double_clicked());
+                        name.on_hover_cursor(CursorIcon::PointingHand);
                         *on ^= toggles || clicked && f.gone;
                         if clicked && !f.gone {
-                            look = Some(f.path.clone());
+                            look = Some((f.path.clone(), twice));
                         }
                     }
                 });
@@ -288,8 +289,11 @@ impl App {
         } else if close {
             self.close_commit(true);
             self.view.focus_input = true;
-        } else if let Some(path) = look {
-            self.show_file(path, None);
+        } else if let Some((path, twice)) = look {
+            self.show_file(path.clone(), None);
+            if twice {
+                self.view.tabs.keep(&path);
+            }
             if let Some(tab) = self.view.tabs.shown_mut() {
                 tab.compared = true;
             }

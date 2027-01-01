@@ -805,7 +805,7 @@ impl App {
         }
         let rows = self.view.tree.take().unwrap_or_else(|| tree::rows(files, &self.view.folders_open));
         let shown = self.view.tabs.shown().map(|o| o.path.clone());
-        let (mut opened, mut mentioned) = (None, None);
+        let (mut opened, mut mentioned, mut keep) = (None, None, false);
         ui.spacing_mut().item_spacing.y = 0.0;
         ScrollArea::vertical().id_salt(("files", &folder)).auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
             for row in &rows[range] {
@@ -846,6 +846,7 @@ impl App {
                 if response.clicked() {
                     opened = Some((row.path.clone(), row.folder));
                 }
+                keep |= response.double_clicked();
             }
         });
         self.view.tree = Some(rows);
@@ -858,9 +859,9 @@ impl App {
             self.view.tree = None;
             self.view.focus_input = true;
         } else if let Some((path, _)) = opened {
-            match shown == Some(path.clone()) {
-                true => drop(self.close_file()),
-                false => self.show_file(path, None),
+            self.show_file(path.clone(), None);
+            if keep {
+                self.view.tabs.keep(&path);
             }
         }
     }

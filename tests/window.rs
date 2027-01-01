@@ -1101,6 +1101,7 @@ fn files_are_tabs_next_to_the_conversation() {
     let (port, _) = fake_server();
     let w = Window::project("tabs", port, None);
     std::fs::write(w.dir.join("den/src/wall.rs"), "fn wall() {}\n").unwrap();
+    std::fs::write(w.dir.join("den/top.txt"), "the top\n").unwrap();
     // An editor that writes down what it gets.
     let out = w.dir.join("edited");
     let config = Config { port, agent_command: w.dir.join("pi").display().to_string(), notify: false, editor: format!("echo >{} ", out.display()), ..Default::default() };
@@ -1111,14 +1112,36 @@ fn files_are_tabs_next_to_the_conversation() {
     w.see("it is in the den");
     assert!(w.h.query_by_label("conversation").is_none());
     w.click("src");
-    w.click("src/den.rs");
-    w.see("fn paw() {}");
+    let tab = |w: &Window, name: &str| w.h.query_by_role_and_label(egui::accesskit::Role::Tab, name).is_some();
+    let twice = |w: &mut Window, role: egui::accesskit::Role, label: &str| {
+        for _ in 0..2 {
+            w.h.get_by_role_and_label(role, label).click();
+            w.h.run_steps(2);
+        }
+        w.h.run_steps(30);
+    };
+    // The next file takes the place of one that was only clicked, and not of one that was double clicked.
     w.click("src/wall.rs");
     w.see("fn wall() {}");
+    w.h.run_steps(30);
+    w.click("src/den.rs");
+    w.see("fn paw() {}");
+    assert!(tab(&w, "den.rs") && !tab(&w, "wall.rs"));
+    w.h.run_steps(30);
+    twice(&mut w, egui::accesskit::Role::TreeItem, "src/den.rs");
+    w.click("src/wall.rs");
+    w.see("fn wall() {}");
+    assert!(tab(&w, "den.rs") && tab(&w, "wall.rs"));
+    w.h.run_steps(30);
+    twice(&mut w, egui::accesskit::Role::Tab, "wall.rs");
+    // Both are kept now.
+    w.click("top.txt");
+    w.see("the top");
+    assert!(tab(&w, "den.rs") && tab(&w, "wall.rs"));
+    w.click("close file");
+    w.click("wall.rs");
     w.click("edit");
     w.until("the editor", |_| std::fs::read_to_string(&out).is_ok_and(|t| t.trim().ends_with("den/src/wall.rs")));
-    let tab = |w: &Window, name: &str| w.h.query_by_role_and_label(egui::accesskit::Role::Tab, name).is_some();
-    assert!(tab(&w, "den.rs") && tab(&w, "wall.rs"));
     w.click("conversation");
     w.see("it is in the den");
     assert!(!w.shows("fn wall() {}") && tab(&w, "wall.rs"));

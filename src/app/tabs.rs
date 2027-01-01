@@ -4,7 +4,7 @@ use super::App;
 use super::view::Shown;
 use crate::store::Changed;
 use crate::theme::{bold, regular, t};
-use crate::ui::{Icon, elided, icon_button, panel};
+use crate::ui::{Icon, elided, icon_button, panel, slanted};
 use eframe::egui::{Align, Align2, CursorIcon, Layout, Margin, Rect, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2};
 use eframe::egui;
 use std::collections::HashSet;
@@ -24,6 +24,8 @@ pub struct Tab {
     pub page: Option<Result<Shown, String>>,
     /// Whether only what has changed is shown.
     pub compared: bool,
+    /// The next file that is opened takes its place.
+    passing: bool,
     used: Instant,
 }
 
@@ -50,14 +52,19 @@ impl Tabs {
         self.at = self.at.filter(|at| *at != i).map(|at| at - usize::from(at > i));
     }
 
-    /// Opens a file, or shows the tab that has it already.
+    /// Opens a file in the place of the last one that was not kept, or shows the tab that has it already.
     fn open(&mut self, path: String, since: Option<PathBuf>) {
         let i = self.all.iter().position(|o| o.path == path).unwrap_or_else(|| {
+            let tab = Tab { path, since: None, page: None, compared: false, passing: true, used: Instant::now() };
+            if let Some(i) = self.all.iter().position(|o| o.passing) {
+                self.all[i] = tab;
+                return i;
+            }
             if self.all.len() >= MOST {
                 let oldest = (0..self.all.len()).min_by_key(|i| self.all[*i].used).unwrap_or(0);
                 self.close(oldest);
             }
-            self.all.push(Tab { path, since: None, page: None, compared: false, used: Instant::now() });
+            self.all.push(tab);
             self.all.len() - 1
         });
         let tab = &mut self.all[i];
@@ -66,6 +73,13 @@ impl Tabs {
             (tab.since, tab.page) = (since, None);
         }
         self.at = Some(i);
+    }
+
+    /// No other file takes the place of this one.
+    pub fn keep(&mut self, path: &str) {
+        if let Some(tab) = self.all.iter_mut().find(|o| o.path == path) {
+            tab.passing = false;
+        }
     }
 
     /// The name of a file, with its folder when another one has the same name.
@@ -131,7 +145,7 @@ impl App {
         let tabs = &self.view.tabs;
         let edge = ui.max_rect();
         ui.painter().hline(edge.x_range(), edge.bottom() - 0.5, Stroke::new(1.0, t.line));
-        let (mut show, mut close) = (None, None);
+        let (mut show, mut close, mut keep) = (None, None, None);
         let most = ((edge.width() - 40.0) / (tabs.all.len() + 1) as f32).min(200.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -141,7 +155,8 @@ impl App {
                 let name = i.map_or("conversation", |i| tabs.name(i));
                 // Room for the cross.
                 let end = if i.is_some() { 28.0 } else { 12.0 };
-                let galley = elided(ui, name, regular(t.small), egui::Color32::PLACEHOLDER, most - 12.0 - end);
+                let passing = i.is_some_and(|i| tabs.all[i].passing);
+                let galley = (if passing { slanted } else { elided })(ui, name, regular(t.small), egui::Color32::PLACEHOLDER, most - 12.0 - end);
                 let (r, _) = ui.allocate_exact_size(vec2(galley.size().x + 12.0 + end, edge.height()), Sense::hover());
                 let response = ui.interact(r, ui.scope_id().with(("tab", i.map(|i| &tabs.all[i].path))), Sense::click());
                 response.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, name));
@@ -165,14 +180,21 @@ impl App {
                 }
                 let response = response.on_hover_cursor(CursorIcon::PointingHand);
                 let response = match i {
+                    Some(i) if passing => response.on_hover_text(format!("{}\nthe next file replaces it. double click to keep it", tabs.all[i].path)),
                     Some(i) => response.on_hover_text(&tabs.all[i].path),
                     None => response,
                 };
                 if response.clicked() {
                     show = Some(i);
                 }
+                if response.double_clicked() {
+                    keep = i.map(|i| tabs.all[i].path.clone());
+                }
             }
         });
+        if let Some(path) = keep {
+            self.view.tabs.keep(&path);
+        }
         if let Some(i) = close {
             if self.view.tabs.at == Some(i) {
                 self.close_file();
@@ -257,6 +279,7 @@ mod tests {
         let mut t = Tabs::default();
         for name in ["a/mod.rs", "b/c/mod.rs", "x.rs"] {
             t.open(name.into(), None);
+            t.keep(name);
         }
         assert_eq!([t.name(0), t.name(1), t.name(2)], ["a/mod.rs", "c/mod.rs", "x.rs"]);
         t.close(1);
@@ -266,9 +289,15 @@ mod tests {
         t.all[0].used = Instant::now();
         for i in 0..MOST {
             t.open(format!("{i}"), None);
+            t.keep(&format!("{i}"));
         }
         assert!(t.all.len() == MOST && t.shown().unwrap().path == "7" && t.all[0].path == "0");
         t.close(t.at.unwrap());
         assert!(t.shown().is_none());
+        // Files that are not kept share one place.
+        for name in ["one", "two", "0", "three"] {
+            t.open(name.into(), None);
+        }
+        assert!(t.all.len() == MOST && t.shown().unwrap().path == "three" && t.all[0].path == "0");
     }
 }
