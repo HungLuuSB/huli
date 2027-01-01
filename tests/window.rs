@@ -3851,7 +3851,7 @@ here = os.getcwd()
 for line in sys.stdin:
     with open("got", "a") as f: f.write(line)
     bar = [
-        {"type": "slider", "id": "seek", "value": 10, "max": 100},
+        {"type": "slider", "id": "seek", "value": 10, "max": 100, "start": time.time() - 20},
         {"type": "row", "align": "end", "items": [
             {"type": "button", "id": "toggle", "icon": "pause", "main": True},
             {"type": "text", "text": "0:10 / 1:40"},
@@ -3880,6 +3880,11 @@ for line in sys.stdin:
 
     // The first slider is the edge of the bar, and as wide as the page.
     let seek = w.h.get_by_role_and_label(egui::accesskit::Role::Slider, "seek").rect();
+    // It moves on without a word from the program.
+    let value = |h: &Harness<'_>| h.get_by_role_and_label(egui::accesskit::Role::Slider, "seek").accesskit_node().numeric_value().unwrap();
+    let before = value(&w.h);
+    assert!((20.0..40.0).contains(&before), "{before}");
+    w.until("the time to go on", |h| value(h) > before + 0.05);
     let toggle = w.h.get_by_label("toggle").rect();
     assert!(seek.width() > w.h.get_by_label("cover").rect().width() && seek.center().y < toggle.top(), "{seek:?} {toggle:?}");
     assert!((toggle.width() - toggle.height()).abs() < 1.0);

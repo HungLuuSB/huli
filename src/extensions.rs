@@ -180,6 +180,9 @@ pub enum Item {
         id: String,
         value: f32,
         max: f32,
+        /// The Unix time at which it was at 0. It then moves on by itself, a second for each.
+        #[serde(default)]
+        start: Option<f64>,
         /// Shown below it, at both ends.
         #[serde(default)]
         from: String,

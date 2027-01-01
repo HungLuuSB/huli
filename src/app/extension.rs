@@ -273,7 +273,7 @@ impl App {
         }
         // A slider at the start of the bar is its upper edge.
         let (edge, bar) = match bar.split_first() {
-            Some((Item::Slider { id, value, max, from, to, .. }, rest)) if from.is_empty() && to.is_empty() => (Some((id, *value, *max)), rest),
+            Some((Item::Slider { id, value, max, start, from, to, .. }, rest)) if from.is_empty() && to.is_empty() => (Some((id, *value, *max, *start)), rest),
             _ => (None, &bar[..]),
         };
         if edge.is_some() || !bar.is_empty() {
@@ -282,7 +282,8 @@ impl App {
             let r = Panel::bottom("extension_bar").resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| pen.items(ui, bar));
             let r = r.response.rect;
             match edge {
-                Some((id, value, max)) => {
+                Some((id, value, max, start)) => {
+                    let value = start.map_or(value, |start| moved(ui, start, r.width(), max));
                     let place = Rect::from_center_size(r.center_top(), vec2(r.width(), 14.0));
                     let mut ui = ui.new_child(UiBuilder::new().id_salt("edge").max_rect(place).layer_id(egui::LayerId::new(egui::Order::Middle, Id::unique("edge"))));
                     if let Some(value) = slider(&mut ui, pen.key.with(id), id, r.width(), value, max, count) {
@@ -873,7 +874,7 @@ impl Pen<'_> {
                 }
             }
             Item::Columns { columns, widths } => self.columns(ui, columns, widths),
-            Item::Slider { id, value, max, from, to, icon, width } => {
+            Item::Slider { id, value, max, start, from, to, icon, width } => {
                 let height = t.label + 2.0;
                 let name = |s: &str| elided(ui, s, regular(t.label), t.muted, ui.available_width() / 3.0);
                 let (from, to) = (name(from), name(to));
@@ -899,7 +900,7 @@ impl Pen<'_> {
                     }
                     text(ui, from);
                     let width = (ui.available_width() - end).max(20.0);
-                    if let Some(value) = slider(ui, self.key.with(id), id, width, *value, *max, self.count) {
+                    if let Some(value) = slider(ui, self.key.with(id), id, width, start.map_or(*value, |start| moved(ui, start, width, *max)), *max, self.count) {
                         self.events.push(json!({"event": "change", "id": id, "value": value}));
                     }
                     text(ui, to);
@@ -1274,6 +1275,16 @@ fn slide(ui: &Ui, key: Id, what: &str, font: egui::FontId, color: egui::Color32,
     }
     let g = elided(ui, what, font, color, place.width());
     ui.painter().galley(pos2(place.left().round(), y(&g)), g, color);
+}
+
+/// The value of a slider that goes along with the time. It is drawn again when it has moved by a pixel.
+fn moved(ui: &Ui, start: f64, width: f32, max: f32) -> f32 {
+    let value = since(start).max(0.0);
+    if value < f64::from(max) {
+        let pixels = f64::from((width * ui.pixels_per_point()).max(1.0));
+        ui.ctx().request_repaint_after(Duration::from_secs_f64((f64::from(max) / pixels).clamp(1.0 / 30.0, 1.0)));
+    }
+    (value as f32).min(max)
 }
 
 /// Returns the value when the user lets go.
