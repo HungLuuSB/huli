@@ -346,6 +346,10 @@ pub struct App {
     /// Files are being put back.
     undoing: bool,
     choosing: bool,
+    /// What was open before a session of a task: the mode, its chat, and the one of the other mode.
+    away: Option<(Mode, Draft, Draft)>,
+    /// Settings that were left without saving: as they were, and as they are wanted.
+    unsaved: Option<(Config, Config)>,
     /// The message of the open chat that the draft will replace.
     editing: Option<usize>,
     /// What the user allowed in each session, until Huli closes.
@@ -415,6 +419,8 @@ impl App {
             adding: 0,
             undoing: false,
             choosing: false,
+            away: None,
+            unsaved: None,
             editing: None,
             allowed: HashMap::new(),
             failed: HashMap::new(),
@@ -605,6 +611,9 @@ impl App {
                 Event::Fonts(all) => self.view.fonts = Some(all),
                 Event::Folder(folder) => {
                     self.choosing = false;
+                    if self.chose_for_tasks(&folder) {
+                        continue;
+                    }
                     if folder.is_some() {
                         self.folder = folder;
                     }
@@ -726,13 +735,14 @@ impl App {
         (self.mode() == Mode::Code).then(String::new)
     }
 
-    /// Whether a chat belongs to the open mode.
+    /// Whether a chat belongs to the open mode. Those of tasks have a place of their own.
     fn fits(&self, chat: &Chat) -> bool {
-        chat.folder.is_some() == (self.mode() == Mode::Code)
+        chat.errand.is_none() && chat.folder.is_some() == (self.mode() == Mode::Code)
     }
 
     fn set_mode(&mut self, mode: Mode) {
-        self.view.settings = None;
+        self.leave_settings();
+        self.leave_tasks();
         self.view.focus_input = true;
         if self.mode() != mode {
             self.cancel_edit();
@@ -2425,7 +2435,9 @@ impl App {
         self.drafts.remove(&draft);
         self.notes.remove(&draft);
         if self.current.as_deref() == Some(id) {
+            let task = self.view.tasks;
             self.open(None);
+            self.view.tasks = task;
         }
         if self.other.as_deref() == Some(id) {
             self.other = (self.mode() == Mode::Chat).then(String::new);
@@ -2439,6 +2451,8 @@ impl App {
     }
 
     fn open(&mut self, id: Option<String>) {
+        self.leave_settings();
+        self.leave_tasks();
         self.cancel_edit();
         self.current = id.or(self.blank());
         self.view.opened();

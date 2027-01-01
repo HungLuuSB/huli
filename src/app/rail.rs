@@ -39,9 +39,24 @@ impl App {
         RAIL + if self.side_hidden() { 0.0 } else { t().sidebar }
     }
 
-    /// A page of an extension takes the room of the lists too.
+    /// A page of an extension takes the room of the lists too. The settings and the tasks always have one.
     pub fn side_hidden(&self) -> bool {
-        self.config.side_closed || self.page_open().is_some()
+        self.page_open().is_some() || self.config.side_closed && !self.has_menu()
+    }
+
+    /// Whether the settings or the tasks are open, with their own list at the side.
+    fn has_menu(&self) -> bool {
+        self.view.settings.is_some() || self.in_tasks()
+    }
+
+    /// Whether this list is open. Only one icon is lit at a time.
+    pub fn shows(&self, side: &Side) -> bool {
+        !self.side_hidden() && !self.has_menu() && self.view.side == *side
+    }
+
+    /// Whether there is a place at the side for lists.
+    pub fn has_side(&self) -> bool {
+        matches!(self.config.layout.chats, Chats::Left | Chats::Right)
     }
 
     pub fn side(&mut self, ui: &mut Ui) {
@@ -66,6 +81,8 @@ impl App {
             ui.scope_builder(UiBuilder::new().id_salt("side").max_rect(rest), |ui| {
                 self.docks(ui, None);
                 match self.view.side.clone() {
+                    _ if self.view.settings.is_some() => self.settings_side(ui),
+                    _ if self.in_tasks() => self.tasks_side(ui),
                     Side::Chats => self.sidebar(ui),
                     Side::News => self.news_side(ui),
                     Side::Skills => self.skills_side(ui),
@@ -81,7 +98,7 @@ impl App {
         fox(ui.painter(), Rect::from_center_size(pos2(x, all.top() + 22.0), vec2(20.0, 20.0)));
         let news = !self.news().is_empty();
         for (i, (side, icon, name)) in SIDES.into_iter().enumerate() {
-            let on = !self.side_hidden() && self.view.side == side;
+            let on = self.shows(&side);
             let r = Rect::from_center_size(pos2(x, all.top() + 66.0 + i as f32 * 40.0), vec2(34.0, 34.0));
             let clicked = rail_button(ui, r, &|p, r, c| icon.paint(p, r, c), name, on).clicked();
             if side == Side::News && news {
@@ -93,7 +110,7 @@ impl App {
         }
         let place = |i: usize| Rect::from_center_size(pos2(x, all.top() + 66.0 + i as f32 * 40.0), vec2(34.0, 34.0));
         let r = place(SIDES.len());
-        if rail_button(ui, r, &|p, r, c| Icon::List.paint(p, r, c), "tasks", self.tasks_open()).clicked() {
+        if rail_button(ui, r, &|p, r, c| Icon::List.paint(p, r, c), "tasks", self.in_tasks()).clicked() {
             self.toggle_tasks();
         }
         if self.has_results() {
@@ -105,10 +122,40 @@ impl App {
         if rail_button(ui, r, &|p, r, c| Icon::Sliders.paint(p, r, c), "settings", self.view.settings.is_some()).clicked() {
             self.toggle_settings();
         }
+        if self.unsaved.is_some() {
+            dot(ui, r);
+        }
+    }
+
+    fn settings_side(&mut self, ui: &mut Ui) {
+        head(ui, "settings", None);
+        ScrollArea::vertical().id_salt("settings_side").show(ui, |ui| {
+            Frame::new().inner_margin(Margin { left: 10, right: 10, top: 0, bottom: 10 }).show(ui, |ui| self.settings_pages(ui));
+        });
+    }
+
+    /// Opens the settings, with what was changed and not saved the last time.
+    pub fn open_settings(&mut self) {
+        let config = self.config.clone();
+        self.view.settings = Some(match self.unsaved.take() {
+            Some((base, draft)) => config.with_changes(&base, &draft),
+            None => config,
+        });
+    }
+
+    /// Closes the settings, and keeps what is not saved for the next time. Returns whether they were open.
+    pub fn leave_settings(&mut self) -> bool {
+        let Some(draft) = self.view.settings.take() else { return false };
+        if draft != self.config {
+            self.unsaved = Some((self.config.clone(), draft));
+        }
+        true
     }
 
     /// A click on the open one closes it.
     pub fn toggle_side(&mut self, side: Side, open: bool) {
+        self.leave_settings();
+        self.leave_tasks();
         self.view.page_of = None;
         if self.config.side_closed || open {
             self.close_side(open);
@@ -117,7 +164,7 @@ impl App {
             self.disk.load_skills();
         }
         self.view.side = side;
-        self.view.focus_input = self.view.settings.is_none();
+        self.view.focus_input = true;
     }
 
     pub fn close_side(&mut self, closed: bool) {
@@ -245,7 +292,7 @@ impl App {
         let words = if other { rest } else { draft.as_str() }.trim_start();
         *draft = format!("/{name} {words}");
         self.view.typed = true;
-        self.view.settings = None;
+        self.leave_settings();
         self.view.focus_input = true;
         self.view.cursor_to_end = true;
     }
@@ -253,6 +300,9 @@ impl App {
     /// Opens a chat, also one of the other mode.
     pub fn visit(&mut self, id: String) {
         let Some(chat) = self.chats.iter().find(|c| c.id == id) else { return };
+        if chat.errand.is_some() {
+            return self.open_task(id);
+        }
         self.set_mode(if chat.folder.is_some() { Mode::Code } else { Mode::Chat });
         self.open(Some(id));
     }
@@ -300,15 +350,27 @@ pub fn note(ui: &mut Ui, what: &str, color: Color32) {
 
 /// A name with a line about it.
 fn row(ui: &mut Ui, name: &str, about: &str, color: Color32) -> egui::Response {
+    entry(ui, format!("{name}: {about}"), [name, about], color, false, false)
+}
+
+/// A task with a line about it.
+pub fn result(ui: &mut Ui, name: &str, about: &str, color: Color32, on: bool, unread: bool) -> egui::Response {
+    entry(ui, format!("open {name}: {about}"), [name, about], color, on, unread).on_hover_text(format!("{name}\n{about}"))
+}
+
+fn entry(ui: &mut Ui, label: String, [name, about]: [&str; 2], color: Color32, on: bool, unread: bool) -> egui::Response {
     let t = t();
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width() - 1.0, 48.0), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("{name}: {about}")));
+    response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, &label));
     let r = r.shrink2(vec2(10.0, 0.5));
-    if response.hovered() {
+    if on || response.hovered() {
         ui.painter().rect_filled(r, t.radius * 0.6, t.surface);
     }
-    for (what, size, color, y) in [(name, t.text, t.ink, 15.0), (about, t.label, color, 34.0)] {
-        let galley = elided(ui, what, regular(size), color, r.width() - 18.0);
+    if unread {
+        ui.painter().circle_filled(pos2(r.right() - 9.0, r.top() + 15.0), 3.0, t.accent);
+    }
+    for (what, size, color, y, less) in [(name, t.text, t.ink, 15.0, if unread { 12.0 } else { 0.0 }), (about, t.label, color, 34.0, 0.0)] {
+        let galley = elided(ui, what, regular(size), color, r.width() - 18.0 - less);
         ui.painter().galley(pos2(r.left() + 9.0, r.top() + y - galley.size().y / 2.0).round(), galley, color);
     }
     response.on_hover_cursor(CursorIcon::PointingHand)

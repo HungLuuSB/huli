@@ -2,7 +2,7 @@
 //! looks at the results later.
 
 use super::view::{centered, heading, short, time};
-use super::{Active, App, Event, Mode, Part, Waiting, Work, announce, title};
+use super::{Active, App, Draft, Event, Mode, Part, Waiting, Work, announce, title};
 use crate::goal::{self, Goal, ROUNDS, State};
 use crate::shell::{Output, Shell};
 use crate::store::{Changed, Chat, Message, Role};
@@ -70,6 +70,8 @@ pub struct Tasks {
     pub closing: bool,
     draft: String,
     focus: bool,
+    /// A folder is being chosen for the tasks, and not for a session.
+    choosing: bool,
     /// The task that is being changed, and its text.
     editing: Option<(usize, String)>,
     /// The session whose result is thrown away with another click.
@@ -125,7 +127,27 @@ impl App {
         }
     }
 
-    /// The project that the page of the tasks is about.
+    /// The project that new tasks are for.
+    fn task_project(&self) -> Option<PathBuf> {
+        self.tasks.saved.project.clone().filter(|p| p.is_dir()).or_else(|| self.projects().into_iter().next())
+    }
+
+    fn set_task_project(&mut self, project: PathBuf) {
+        self.tasks.saved.project = Some(project);
+        self.tasks.focus = true;
+        self.save_queue();
+    }
+
+    /// Takes the folder that the user has chosen, when that was for the tasks.
+    pub fn chose_for_tasks(&mut self, folder: &Option<PathBuf>) -> bool {
+        let here = std::mem::take(&mut self.tasks.choosing);
+        if let Some(f) = folder.as_ref().filter(|_| here) {
+            self.set_task_project(f.clone());
+        }
+        here
+    }
+
+    /// The project of the open or the new session.
     pub fn home(&self) -> Option<PathBuf> {
         self.current_chat().and_then(Chat::project).or(self.folder.as_ref()).cloned()
     }
@@ -148,20 +170,91 @@ impl App {
         self.disk.save_queue(&self.tasks.saved);
     }
 
-    /// Opens the page of the tasks, or closes it.
+    /// Opens the page of the tasks, or closes it. From the session of a task it goes back to the page.
     pub fn toggle_tasks(&mut self) {
         let open = self.tasks_open();
-        self.set_mode(Mode::Code);
+        self.leave_settings();
+        self.leave_tasks();
         self.view.page_of = None;
-        self.view.settings = None;
         self.view.tasks = !open;
         self.view.focus_input = open;
         self.tasks.focus = !open;
+    }
+
+    /// Whether the tasks are open: their page, or the session of one.
+    pub fn in_tasks(&self) -> bool {
+        self.view.tasks && self.view.settings.is_none() && self.page_open().is_none()
+    }
+
+    /// Whether their page is.
+    pub fn tasks_open(&self) -> bool {
+        self.in_tasks() && !self.view.task
+    }
+
+    /// Shows the session of a task, and remembers what was open before.
+    pub fn open_task(&mut self, id: String) {
+        self.leave_settings();
+        self.cancel_edit();
+        self.away.get_or_insert_with(|| (self.view.mode, self.current.clone(), self.other.clone()));
+        if self.view.mode != Mode::Code {
+            self.view.mode = Mode::Code;
+            std::mem::swap(&mut self.current, &mut self.other);
+        }
+        self.current = Some(id);
+        self.view.opened();
+        (self.view.tasks, self.view.task) = (true, true);
         self.check_git();
     }
 
-    pub fn tasks_open(&self) -> bool {
-        self.view.tasks && self.view.mode == Mode::Code && self.view.settings.is_none() && self.page_open().is_none()
+    /// Goes back to what was open before the tasks.
+    pub fn leave_tasks(&mut self) {
+        (self.view.tasks, self.view.task) = (false, false);
+        let Some((mode, current, other)) = self.away.take() else { return };
+        self.cancel_edit();
+        let here = |draft: Draft, mode: Mode| match draft {
+            Some(id) if !id.is_empty() && self.chats.iter().all(|c| c.id != id) => (mode == Mode::Code).then(String::new),
+            draft => draft,
+        };
+        let another = if mode == Mode::Code { Mode::Chat } else { Mode::Code };
+        (self.current, self.other) = (here(current, mode), here(other, another));
+        self.view.mode = mode;
+        self.view.opened();
+        self.check_git();
+    }
+
+    /// The list at the side: the task that is being done, and the results.
+    pub fn tasks_side(&mut self, ui: &mut Ui) {
+        super::rail::head(ui, "tasks", None);
+        Frame::new().inner_margin(Margin { left: 10, right: 0, top: 0, bottom: 4 }).show(ui, |ui| {
+            let b = button("new task").icon(Icon::Plus).kind(Kind::Row).width(t().sidebar - 20.0);
+            if b.show(ui).clicked() {
+                self.leave_tasks();
+                (self.view.tasks, self.tasks.focus) = (true, true);
+            }
+        });
+        let all: Vec<(String, String, Errand, bool)> = self.chats.iter().filter_map(|c| Some((c.id.clone(), c.title.clone(), c.errand.clone()?, c.unread))).collect();
+        if all.is_empty() {
+            return super::rail::note(ui, "the results of your tasks show up here", t().muted);
+        }
+        ScrollArea::vertical().id_salt("tasks_side").auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for now in [true, false] {
+                let rows: Vec<_> = all.iter().filter(|(_, _, e, _)| e.open == now).collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                super::rail::note(ui, if now { "now" } else { "to review" }, t().muted);
+                ui.add_space(4.0);
+                for (id, name, e, unread) in rows {
+                    let (about, color) = if now { (self.doing(id), t().accent) } else { self.about_result(e) };
+                    let on = self.view.task && self.current.as_ref() == Some(id);
+                    if super::rail::result(ui, name, &about, color, on, *unread).clicked() {
+                        return self.open_task(id.clone());
+                    }
+                }
+                ui.add_space(6.0);
+            }
+        });
     }
 
     /// Whether a result is there that the user has not seen.
@@ -169,9 +262,9 @@ impl App {
         self.chats.iter().any(|c| c.unread && c.errand.as_ref().is_some_and(|e| !e.open))
     }
 
-    /// Adds the tasks of this text for the open project.
-    pub fn plan_tasks(&mut self, text: &str) -> bool {
-        let Some(project) = self.home() else { return false };
+    /// Adds the tasks of this text for a project.
+    pub fn plan_tasks(&mut self, text: &str, project: Option<PathBuf>) -> bool {
+        let Some(project) = project else { return false };
         let new = tasks::split(text);
         if new.is_empty() {
             return false;
@@ -186,7 +279,7 @@ impl App {
     pub fn write_tasks(&mut self) -> bool {
         let draft = self.drafts.get(&self.current).cloned().unwrap_or_default();
         let Some(text) = draft.trim().strip_prefix("/tasks").filter(|t| t.starts_with(char::is_whitespace)) else { return false };
-        if self.plan_tasks(text) {
+        if self.plan_tasks(text, self.home()) {
             self.drafts.remove(&self.current);
             self.view.focus_input = true;
             self.said = Some(("added to the tasks".into(), Instant::now()));
@@ -760,6 +853,7 @@ impl App {
         self.tasks.saved.waiting.insert(0, Planned { text, project });
         self.save_queue();
         self.delete(id);
+        self.leave_tasks();
         self.view.tasks = true;
         self.start_tasks(true);
     }
@@ -929,7 +1023,7 @@ impl App {
     /// The page with the tasks: new ones, those to review, and those that wait.
     pub fn tasks_page(&mut self, ui: &mut Ui) {
         let t = t();
-        let project = self.home();
+        let project = self.task_project();
         if let Some(p) = &project {
             self.know_project(p);
         }
@@ -939,11 +1033,11 @@ impl App {
                 ui.add_space(14.0);
                 self.tasks_head(ui, project.as_ref());
                 let Some(project) = &project else {
-                    return drop(text(ui, "choose a folder for a new session first. tasks work on that project.", t.text, t.muted));
+                    return drop(text(ui, "choose the folder of a project first. tasks work on that.", t.text, t.muted));
                 };
                 self.new_task(ui, project);
                 ui.add_space(6.0);
-                self.results(ui);
+                self.results(ui, project);
                 self.planned(ui);
                 ui.add_space(20.0);
             });
@@ -972,9 +1066,30 @@ impl App {
                 text(ui, about, t().small, t().muted);
             });
         });
-        let about = "The model does them alone, one after the other, while you do something else. Each one works in its own copy of ";
-        let name = project.map_or_else(|| "the project".to_owned(), |p| short(p));
-        text(ui, format!("{about}{name}. Your files only change when you keep a result."), t().small, t().muted);
+        let about = "The model does them alone, one after the other, while you do something else. Each one works in its own copy of the \
+            project. Your files only change when you keep a result.";
+        text(ui, about, t().small, t().muted);
+        self.pick_project(ui, project);
+    }
+
+    /// The project for new tasks, with the others in a menu.
+    fn pick_project(&mut self, ui: &mut Ui, project: Option<&PathBuf>) {
+        let name = project.map_or_else(|| "choose a project".to_owned(), |p| short(p));
+        let r = button(&name).icon(Icon::Folder).trailing(Icon::Down).kind(Kind::Small).named("project of new tasks").show(ui);
+        egui::Popup::menu(&r).gap(4.0).frame(panel(t().surface, t().line, Margin::same(6))).show(|ui| {
+            ui.set_width(300.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for p in self.projects() {
+                let icon = if Some(&p) == project { Icon::Check } else { Icon::Folder };
+                if button(&short(&p)).icon(icon).kind(Kind::Row).width(300.0).show(ui).clicked() {
+                    self.set_task_project(p);
+                }
+            }
+            if button("another folder").icon(Icon::Plus).kind(Kind::Row).width(300.0).enabled(!self.choosing).show(ui).clicked() {
+                self.choose_folder();
+                self.tasks.choosing = true;
+            }
+        });
     }
 
     fn new_task(&mut self, ui: &mut Ui, project: &PathBuf) {
@@ -1030,7 +1145,7 @@ impl App {
         });
         if add {
             let draft = std::mem::take(&mut self.tasks.draft);
-            if !self.plan_tasks(&draft) {
+            if !self.plan_tasks(&draft, Some(project.clone())) {
                 self.tasks.draft = draft;
             }
             self.tasks.focus = true;
@@ -1044,8 +1159,8 @@ impl App {
         }
     }
 
-    /// The one that is being done, and those that are.
-    fn results(&mut self, ui: &mut Ui) {
+    /// The one that is being done. Also those that are, when there is no list at the side.
+    fn results(&mut self, ui: &mut Ui, project: &PathBuf) {
         let t = t();
         let all: Vec<(String, String, Errand, Option<String>, bool)> = self
             .chats
@@ -1056,7 +1171,8 @@ impl App {
                 Some((c.id.clone(), c.title.clone(), e, Some(at).filter(|a| !a.is_empty()), c.unread))
             })
             .collect();
-        for now in [true, false] {
+        for now in if self.has_side() { &[true][..] } else { &[true, false] } {
+            let now = *now;
             let rows: Vec<_> = all.iter().filter(|(_, _, e, ..)| e.open == now).collect();
             if rows.is_empty() {
                 continue;
@@ -1070,13 +1186,13 @@ impl App {
                         (at.iter().fold(about, |all, at| format!("{all} · {at}")), color)
                     }
                 };
-                let place = Some(&e.project).filter(|p| self.home().as_ref() != Some(p)).map(|p| format!(" · {}", short(p))).unwrap_or_default();
+                let place = Some(&e.project).filter(|p| *p != project).map(|p| format!(" · {}", short(p))).unwrap_or_default();
                 let can = self.can_finish(id);
                 let sure = self.tasks.confirm.as_deref() == Some(id);
                 let buttons = if now { 56.0 } else if sure { 180.0 } else if can { 236.0 } else { 0.0 };
                 let (clicked, end) = row(ui, name, &format!("{about}{place}"), color, *unread, buttons);
                 if clicked {
-                    return self.open(Some(id.clone()));
+                    return self.open_task(id.clone());
                 }
                 let mut side = ui.new_child(UiBuilder::new().id_salt(("result", id)).max_rect(end).layout(Layout::right_to_left(Align::Center)));
                 if now {

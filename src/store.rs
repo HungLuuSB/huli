@@ -384,6 +384,21 @@ pub fn title(text: &str) -> String {
     t
 }
 
+impl Config {
+    /// This one with what was changed from `base` to `draft`, and nothing else of them.
+    pub fn with_changes(&self, base: &Self, draft: &Self) -> Self {
+        let table = |c: &Self| toml::Table::try_from(c).unwrap_or_default();
+        let (base, draft, mut all) = (table(base), table(draft), table(self));
+        for key in base.keys().chain(draft.keys()).filter(|k| base.get(*k) != draft.get(*k)) {
+            match draft.get(key) {
+                Some(v) => drop(all.insert(key.clone(), v.clone())),
+                None => drop(all.remove(key)),
+            }
+        }
+        all.try_into().unwrap_or_else(|_| self.clone())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {

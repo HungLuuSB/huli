@@ -217,8 +217,9 @@ pub struct ViewState {
     pub panel_told: Option<String>,
     /// The extension whose page is open in place of the conversation.
     pub page_of: Option<String>,
-    /// The page of the tasks is open in place of the conversation.
+    /// The place of the tasks is open: their page, or the session of one.
     pub tasks: bool,
+    pub task: bool,
     pub pictures: super::extension::Pictures,
     pub fonts_asked: bool,
     pub preset_name: String,
@@ -292,6 +293,7 @@ impl Default for ViewState {
             panel_told: None,
             page_of: None,
             tasks: false,
+            task: false,
             pictures: Default::default(),
             fonts_asked: false,
             preset_name: String::new(),
@@ -344,7 +346,7 @@ impl ViewState {
         self.thumbs.clear();
         self.settings = None;
         self.page_of = None;
-        self.tasks = false;
+        (self.tasks, self.task) = (false, false);
         self.skills_read = false;
         self.tabs.at = None;
         self.confirm = None;
@@ -473,7 +475,7 @@ impl App {
             self.view.page_of = None;
             self.view.focus_input = true;
         } else if escape && self.view.jumping.is_none() && self.tasks_open() {
-            self.view.tasks = false;
+            self.leave_tasks();
             self.view.focus_input = true;
         } else if escape && (self.view.jumping.take().is_some() || self.view.noting.take().is_some()) {
             self.view.focus_input = true;
@@ -482,7 +484,7 @@ impl App {
             self.view.focus_input = true;
         } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some() || self.closes_usage() || self.closes_commit()) {
             self.view.focus_input = true;
-        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && !self.close_file() && !self.cancel_edit() {
+        } else if escape && self.view.rename.take().is_none() && !self.leave_settings() && !self.close_file() && !self.cancel_edit() {
             self.stop();
         }
 
@@ -783,10 +785,9 @@ impl App {
     }
 
     pub fn toggle_settings(&mut self) {
-        self.view.settings = match self.view.settings {
-            Some(_) => None,
-            None => Some(self.config.clone()),
-        };
+        if !self.leave_settings() {
+            self.open_settings();
+        }
     }
 
     /// The chats as tabs, for the layouts without a sidebar.
@@ -1219,7 +1220,7 @@ impl App {
             if on {
                 ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.ink));
             }
-            if !on && self.chats.iter().any(|c| c.unread && c.folder.is_some() == (mode == Mode::Code)) {
+            if !on && self.chats.iter().any(|c| c.unread && c.errand.is_none() && c.folder.is_some() == (mode == Mode::Code)) {
                 ui.painter().circle_filled(pos2(r.right() + 5.0, r.top() + 6.0), 2.5, t.accent);
             }
             if response.clicked() {
@@ -1383,7 +1384,7 @@ impl App {
                 self.view.follow = false;
             }
         } else if response.clicked() {
-            self.view.settings = None;
+            self.leave_settings();
         }
     }
 
@@ -2570,7 +2571,7 @@ impl App {
         });
         match picked {
             Some(Access::Full) if now != Access::Full => {
-                self.view.settings = Some(self.config.clone());
+                self.open_settings();
                 self.view.page = Page::Code;
             }
             Some(access) => self.set_access(access),
@@ -2668,10 +2669,9 @@ impl App {
     }
 
     /// The names of the pages, below each other. Those of extensions stand below "extensions".
-    fn settings_pages(&mut self, ui: &mut Ui) {
+    pub fn settings_pages(&mut self, ui: &mut Ui) {
         let t = t();
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.add_space(14.0);
         let mut all = Vec::new();
         for (page, name) in PAGES {
             let extensions = page == Page::Extensions;
@@ -2704,15 +2704,18 @@ impl App {
         if matches!(&self.view.page, Page::Extension(id) if self.with_settings().all(|e| e.id != *id)) {
             self.view.page = Page::Extensions;
         }
-        let pages = Panel::left("settings_pages")
-            .exact_size(PAGES_WIDTH)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(t.bg).inner_margin(Margin::symmetric(8, 0)))
-            .show(ui, |ui| ScrollArea::vertical().id_salt("settings_pages").show(ui, |ui| self.settings_pages(ui)))
-            .response
-            .rect;
-        ui.painter().vline(pages.right(), pages.y_range(), Stroke::new(1.0, t.line));
+        // They are in place of the chats, where those have a list.
+        if !self.has_side() {
+            let pages = Panel::left("settings_pages")
+                .exact_size(PAGES_WIDTH)
+                .resizable(false)
+                .show_separator_line(false)
+                .frame(Frame::new().fill(t.bg).inner_margin(Margin { left: 8, right: 8, top: 14, bottom: 0 }))
+                .show(ui, |ui| ScrollArea::vertical().id_salt("settings_pages").show(ui, |ui| self.settings_pages(ui)))
+                .response
+                .rect;
+            ui.painter().vline(pages.right(), pages.y_range(), Stroke::new(1.0, t.line));
+        }
         Panel::bottom("settings_foot")
             .exact_size(50.0)
             .resizable(false)

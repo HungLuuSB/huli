@@ -97,7 +97,9 @@ impl App {
     /// what has changed since then.
     pub fn show_file(&mut self, path: String, since: Option<PathBuf>) {
         self.check_tabs();
-        self.view.tasks = false;
+        if self.tasks_open() {
+            self.leave_tasks();
+        }
         self.view.tabs.open(path, since);
         self.show_tab(self.view.tabs.at);
     }
@@ -108,7 +110,7 @@ impl App {
         self.view.full = false;
         self.view.find = None;
         self.view.noting = None;
-        self.view.settings = None;
+        self.leave_settings();
         self.view.focus_input = true;
         if let Some(tab) = self.view.tabs.shown_mut() {
             tab.used = Instant::now();

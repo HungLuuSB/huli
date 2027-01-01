@@ -319,7 +319,9 @@ impl Window {
     fn click(&mut self, label: &str) {
         self.see(label);
         self.h.run_steps(2); // a new line in the message box moves things once more
-        self.h.get_by_label(label).click();
+        // The title of a list can have the name of its button.
+        let several = self.h.query_all_by_label(label).count() > 1;
+        if several { self.h.get_by_role_and_label(egui::accesskit::Role::Button, label) } else { self.h.get_by_label(label) }.click();
         self.h.run_steps(3);
     }
 
@@ -1097,13 +1099,17 @@ fn layout_choices_apply_at_once_and_are_kept() {
     };
     choose(&mut w, "status bar", "full");
     w.see("vram 4.7 GB");
-    let x = |w: &Window| w.h.get_by_label("huli").rect().left();
-    assert!(x(&w) < 100.0);
+    // The list of the settings is where the chats were.
+    let menu = |w: &Window| w.h.get_by_label("look settings").rect().left();
+    assert!(menu(&w) < 100.0 && w.h.query_by_label("new chat").is_none());
     choose(&mut w, "chats", "right");
-    assert!(x(&w) > 900.0);
+    assert!(menu(&w) > 900.0);
     choose(&mut w, "files", "left");
     choose(&mut w, "info panel", "shown");
     w.see("vram: 4.7 of 5.6 GB");
+    w.click("conversations");
+    let x = |w: &Window| w.h.get_by_label("huli").rect().left();
+    assert!(x(&w) > 900.0 && !w.shows("look settings"));
     w.h.key_press_modifiers(Modifiers::CTRL, Key::B);
     w.h.run_steps(3);
     assert!(w.h.query_by_label("huli").is_none());
@@ -1113,8 +1119,10 @@ fn layout_choices_apply_at_once_and_are_kept() {
     w.click("conversations");
     assert!(w.h.query_by_label("huli").is_none());
     w.click("settings");
+    w.see("look settings");
     w.click("skills");
     w.see("none yet. a skill is a folder");
+    assert!(!w.shows("look settings"));
     w.click("conversations");
     w.see("no chats yet");
     let file = w.dir.join("config/config.toml");
@@ -4183,8 +4191,12 @@ fn tasks_work_in_copies_until_their_results_are_kept() {
 
     // Once more, and then not at all.
     w.click("tasks");
+    w.see("project of new tasks");
+    w.h.get_by_label_contains("open look around twice").click();
     w.click("run again");
-    w.until("the new result", |h| h.query_by_label_contains("open look around twice").is_some() && h.query_by_label("run again").is_some());
+    w.see("project of new tasks");
+    w.until("the new result", |h| h.query_by_label_contains("open look around twice: nothing changed").is_some());
+    w.h.get_by_label_contains("open look around twice").click();
     w.click("throw away");
     w.click("throw it away");
     w.until("the session to go", |h| h.query_by_label_contains("open look around").is_none());
@@ -4197,8 +4209,8 @@ fn tasks_work_in_copies_until_their_results_are_kept() {
     w.click("start tasks");
     w.see("the model works");
     w.click("stop the task");
-    w.see("open slow one: not done");
     w.see("stopped by you");
+    w.h.get_by_label_contains("open slow one: not done").click();
     w.click("run again");
     w.see("the model works");
     drop(w);
@@ -4212,6 +4224,61 @@ fn tasks_work_in_copies_until_their_results_are_kept() {
     w.h.key_press(Key::Enter);
     w.click("tasks");
     w.see("task 1: grow a tail");
+}
+
+#[test]
+fn only_one_place_is_open_at_a_time() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("places", port, None);
+    w.see("ready");
+    let places = ["conversations", "notifications", "skills", "tasks", "settings"];
+    let lit = |w: &Window| -> Vec<&str> {
+        let on = |name: &&str| {
+            let mut all = w.h.query_all_by_role_and_label(egui::accesskit::Role::Button, name);
+            all.next().unwrap().accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+        };
+        places.into_iter().filter(on).collect()
+    };
+    assert_eq!(lit(&w), ["conversations"]);
+    for name in ["settings", "conversations", "tasks", "settings", "skills", "tasks", "notifications", "settings", "tasks", "conversations"] {
+        w.click(name);
+        assert_eq!(lit(&w), [name]);
+    }
+    // A chat stays open behind the tasks.
+    w.click("chat");
+    w.say("hello fox");
+    w.see("echo: hello fox");
+    w.click("tasks");
+    w.see("project of new tasks");
+    assert!(!w.shows("echo: hello fox"));
+    w.click("conversations");
+    w.see("echo: hello fox");
+
+    // What was changed in the settings and not saved is still there, next to what has changed since then.
+    let file = w.dir.join("config/config.toml");
+    let saved = |what: &str| std::fs::read_to_string(&file).is_ok_and(|s| s.contains(what));
+    w.click("settings");
+    w.click("server settings");
+    let y = w.h.get_by_label("program").rect().center().y;
+    w.h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| (n.rect().center().y - y).abs() < 8.0).unwrap().focus();
+    w.write("my-server");
+    w.see("not saved yet");
+    w.click("conversations");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::B);
+    w.until("the closed list", |_| saved("side_closed = true"));
+    assert!(!saved("my-server"));
+    w.click("settings");
+    w.see("not saved yet");
+    w.click("save");
+    w.until("the program on the disk", |_| saved("my-server") && saved("side_closed = true"));
+    w.click("close");
+    // "close" forgets it.
+    w.click("settings");
+    w.h.get_all_by_role(egui::accesskit::Role::TextInput).find(|n| (n.rect().center().y - y).abs() < 8.0).unwrap().focus();
+    w.write("no");
+    w.click("close");
+    w.click("settings");
+    assert!(!w.shows("not saved yet"));
 }
 
 #[test]

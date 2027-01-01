@@ -377,9 +377,9 @@ impl App {
                 }
             }
             Action::Unload => self.unload(),
-            Action::Settings => self.view.settings = Some(self.config.clone()),
+            Action::Settings => self.open_settings(),
             Action::Tools => {
-                self.view.settings = Some(self.config.clone());
+                self.open_settings();
                 self.view.page = super::view::Page::Tools;
             }
             Action::Think | Action::Presets | Action::Plan | Action::Remember | Action::Themes | Action::Layouts | Action::AutoCompacts | Action::Skill(_) | Action::File(_) => {}

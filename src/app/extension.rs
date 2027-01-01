@@ -131,7 +131,7 @@ impl App {
         }
         if open.is_some() {
             self.view.page_of = open;
-            self.view.settings = None;
+            self.leave_settings();
         }
         if let Some(what) = said {
             self.said = Some((what.into(), Instant::now()));
@@ -202,7 +202,7 @@ impl App {
                 break;
             }
             let side = Side::Extension(e.id.clone());
-            let on = if e.page { self.page_open() == Some(&e.id) } else { !self.side_hidden() && self.view.side == side };
+            let on = if e.page { self.page_open() == Some(&e.id) } else { self.shows(&side) };
             let clicked = rail_button(ui, r, &|p, r, c| paint(&e.icon, p, r, c), &e.name, on).clicked();
             if self.is_marked(&e.id) {
                 dot(ui, r);
@@ -339,7 +339,7 @@ impl App {
     fn toggle_page(&mut self, id: &str) {
         let open = self.page_open() == Some(id);
         self.view.page_of = (!open).then(|| id.to_owned());
-        self.view.settings = None;
+        self.leave_settings();
         self.view.focus_input = open;
     }
 

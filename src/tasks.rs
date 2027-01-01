@@ -29,6 +29,8 @@ const MOST_OUTPUT: usize = 6_000;
 pub struct Queue {
     pub waiting: Vec<Planned>,
     pub checks: BTreeMap<PathBuf, String>,
+    /// What new tasks are for.
+    pub project: Option<PathBuf>,
     /// Tasks go on until somebody with fresh eyes says that they are done.
     pub until_done: bool,
 }
