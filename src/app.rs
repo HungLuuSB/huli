@@ -1831,7 +1831,10 @@ impl App {
     /// Answers a question of the model with what is in the message box.
     fn write_answer(&mut self) {
         let draft = self.drafts.get(&self.current).map_or("", |d| d.trim());
-        let text = notes::message(draft, self.noted());
+        // Only a number stands for that choice.
+        let choices = self.question().map(Question::choices).unwrap_or_default();
+        let choice = draft.parse::<usize>().ok().and_then(|n| choices.get(n.checked_sub(1)?)).copied();
+        let text = notes::message(choice.unwrap_or(draft), self.noted());
         if !text.is_empty() {
             self.drafts.remove(&self.current);
             self.notes.remove(&self.current);

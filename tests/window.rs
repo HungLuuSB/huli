@@ -778,7 +778,7 @@ fn a_session_shows_what_the_agent_does() {
     let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
     let start = log.lines().next().unwrap();
     assert!(start.starts_with(w.dir.join("den").to_str().unwrap()), "{start}");
-    for part in ["--mode rpc", "--offline", "--provider huli", "--tools read,grep,find,ls,edit,write,bash,helper ", "--no-extensions", "--no-mcp", "--no-approve"] {
+    for part in ["--mode rpc", "--offline", "--provider huli", "--tools read,grep,find,ls,edit,write,bash,helper,ask_user ", "--no-extensions", "--no-mcp", "--no-approve"] {
         assert!(start.contains(part), "{part} in {start}");
     }
     let models = std::fs::read_to_string(w.dir.join("data/agent/models.json")).unwrap();
@@ -1965,6 +1965,12 @@ fn the_model_can_ask_with_choices() {
     w.h.key_press(Key::Enter);
     answered(&mut w, "on the roof");
     assert!(w.saved().iter().all(|c| c["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").count() == 1));
+    // With the number of a choice.
+    w.say(&format!("use ask_user {question}"));
+    w.see("or write another answer");
+    w.write("2");
+    w.h.key_press(Key::Enter);
+    answered(&mut w, "under a tree");
     // Without an answer, and without choices.
     w.say(r#"use ask_user {"question": "And now?", "choices": []}"#);
     w.see("write your answer below");

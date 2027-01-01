@@ -80,6 +80,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
   still takes, how much of its thinking limit is used, the speed, and the time
 - A dot in the list marks a chat whose reply was ready while you were in another one
 - The search looks through every message, and opens the chat at that place
+- Ctrl+K finds chats, sessions, projects, files and commands by their name
 - A memory for what you want the model to know in every chat, which only you write and can switch off
 - What you typed and did not send is still there after you close Huli
 - Markdown, tables, and code blocks with highlighting and a copy button
@@ -92,6 +93,9 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - The files of the project at the side: read one or look at a picture with a click, mention it to the model, and see what has changed since
   the last commit in red and green
 - Undo takes back what the model changed in the files, turn by turn, and asks first when you have changed them since. Redo brings it back
+- Click a changed line and write a note, such as "round this". All notes go to the model with your next message, with their file and line
+- Commit from the window: choose the files, and write the message or let the model write it. Nothing is pushed
+- The model can ask you with a few choices, and you pick one or write another answer
 - One page shows every tool and skill of the model, and which of them work without asking
 - Three levels of access: ask before everything, work alone in a sandbox, or full access
 - `/plan` for larger work: check the steps first, then let the model do them one by one
@@ -131,7 +135,7 @@ Code mode uses the [pi](https://pi.dev) coding agent. Compared with running pi 1
 
 <sub>Memory is the proportional share (PSS), which counts shared libraries only in part. Start time is the median of 10
 starts with the files already in memory. The CPU values come from a stand-in server that writes at a fixed speed. The
-prompt was counted with Huli 0.1.0 and has grown by about 2% since then.</sub>
+prompt was counted with Huli 0.1.0 and has grown by about a tenth since then, by estimate.</sub>
 
 ## Install
 
@@ -250,6 +254,16 @@ is told to make a `.venv` when you ask for one or when it needs packages.
 back. If a file has changed since, Huli names it and asks first. The model is told with your next message. Undo only knows the files that the model
 edited or wrote: what its commands did stays. The last 30 questions of a session can be undone.
 
+Click a line of a change, in the conversation or in an open file, to write a note on it. The notes wait above the message box, also when you
+close Huli, and go to the model with your next message.
+
+A click on "not committed" at the top, or `/commit`, opens the box for a commit. Only the files with a tick go into it, and a click on a name
+shows what has changed. Files that often hold secrets, such as `.env`, have no tick at first. "let the model write it" gives the changes of the
+chosen files to your model for the message. The commit runs the project's own git hooks, and is never pushed.
+
+When a decision is yours, the model can ask, at every level of access. Click a choice, type its number, or write another answer in the message
+box. "skip" lets the model decide.
+
 Stop ends the model's work, its helper, and every command it started.
 
 Huli warns when the folder has no git repository, or changes that are not committed. The output
@@ -288,9 +302,11 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | Enter | send |
 | Shift+Enter | new line |
 | Tab | complete a command, a file after `@`, or a program or file after `!` |
-| ↑, ↓ | move in the list, or after `!` go through earlier commands |
-| Esc | cancel an edit, or stop the reply |
+| ↑, ↓ | move in the list or the choices, or after `!` go through earlier commands |
+| Esc | close a box or a file, cancel an edit, or stop the reply |
+| Ctrl+Enter | commit, in the box for the message of a commit |
 | Ctrl+V | paste text or a picture |
+| Ctrl+K | find a chat, a file or a command by its name |
 | Ctrl+N | new chat or session |
 | Ctrl+B | show or hide the sidebar |
 | Ctrl+E | in Code mode: show or hide the files |
@@ -306,6 +322,8 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/thinking low` | set the thinking to one of the levels of your model |
 | `/theme nord` | change the colors, with a list of all themes |
 | `/layout tiles` | change the layout, with a list of all presets |
+| `/go` | find a chat, a file or a command by its name, like Ctrl+K |
+| `/commit` | in Code mode: save the changes in git |
 | `/context` | see what fills the context, and how much of the last prompt came from the cache |
 | `/compact` | summarize the older messages to make room. `/compact the code` says what matters most |
 | `/autocompact 80` | do that by itself at 50 to 90% of the context, or `off` |
