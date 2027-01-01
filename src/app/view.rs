@@ -1705,8 +1705,9 @@ impl App {
         let running = self.shells.get(&id).map(|s| s.started);
         let can_retry = self.can_retry();
         let can_edit = self.can_edit();
-        let mut edit = false;
+        let mut edit = None;
         let mut asked = None;
+        let answers = self.chats[index].answers();
         let [undo, redo] = [false, true].map(|r| self.chats[index].changed_last(r).filter(|_| self.can_undo(r)));
         let mut share = None;
         let steers = self.active.as_ref().filter(|a| a.chat == id).map_or(Vec::new(), |a| a.steers.iter().cloned().collect());
@@ -1719,7 +1720,6 @@ impl App {
         let messages = &self.chats[index].messages;
         let compact = self.chats[index].compact.as_ref();
         let folder = self.chats[index].folder.as_deref();
-        let question = messages.iter().rposition(|m| m.role == Role::User);
         // When a box was just made larger, its start stays in sight, and not the end of the chat.
         let resized = view.tools_open.iter().any(|k| k.starts_with(RESIZED));
         let shown = ScrollArea::vertical().id_salt(("chat", &id)).auto_shrink(false).stick_to_bottom(!resized && !jump).show(ui, |ui| {
@@ -1761,8 +1761,9 @@ impl App {
                             }
                         }
                         Role::User => {
-                            let can_edit = can_edit && question == Some(i);
-                            edit |= user_message(ui, m, shape, can_edit, &mut view.thumbs, &mut view.wanted);
+                            if user_message(ui, m, shape, can_edit, &mut view.thumbs, &mut view.wanted) {
+                                edit = Some(i);
+                            }
                         }
                         Role::Assistant => {
                             let open = view.thinking_open.entry(i).or_insert(false);
@@ -1770,7 +1771,7 @@ impl App {
                             if blocks.0 != m.text.len() {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
-                            let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry, branch: folder.is_none() && !m.text.is_empty(), undo: undo == Some(i), redo: redo == Some(i) };
+                            let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry, answers: if last && !waiting { answers } else { (0, 1) }, branch: folder.is_none() && !m.text.is_empty(), undo: undo == Some(i), redo: redo == Some(i) };
                             let clicked = reply(ui, m, &blocks.1, (open, &mut view.tools_open, &mut notes), style);
                             asked = asked.take().or(clicked.map(|a| (i, a)));
                             let turn = m.changed.as_ref().map(|c| (c.turn, c.undone));
@@ -1831,15 +1832,19 @@ impl App {
         }
         match asked {
             Some((_, Asked::Retry)) => self.retry(),
-            Some((i, Asked::Branch)) => self.branch(i),
+            Some((_, Asked::Answer(to))) => self.show_answer(to),
+            Some((i, Asked::Branch)) => self.branch(i + 1, None),
             Some((_, Asked::Undo { redo, force })) => self.undo(redo, force),
             Some((_, Asked::Keep)) => self.view.replaces = None,
             Some((_, Asked::Show(path, turn))) => {
                 let since = self.current.as_ref().map(|id| self.paths.undo(id).join(turn.to_string()));
                 self.show_file(path, since);
             }
-            None if edit => self.edit(),
-            None => {}
+            None => {
+                if let Some(i) = edit {
+                    self.edit(i);
+                }
+            }
         }
     }
 
@@ -2068,6 +2073,7 @@ impl App {
                         ui.add_space(6.0);
                         let hint = match (online, self.active.is_some() && !busy) {
                             _ if self.adding > 0 => "reading the file…",
+                            _ if self.editing.is_some_and(|i| self.is_older(i)) => "editing: this goes on in a new chat, esc cancels",
                             _ if self.editing.is_some() => "editing: send replaces the last reply, esc cancels",
                             _ if terminal && self.project().is_none() => "choose a folder first",
                             _ if terminal && busy => "commands can run when this is done",
@@ -3744,6 +3750,8 @@ struct Style<'a> {
     /// When the tools of this reply began to run.
     since: Option<Instant>,
     retry: bool,
+    /// Which answer to the question this is, and how many there are.
+    answers: (usize, usize),
     /// Whether a new chat can go on from here.
     branch: bool,
     /// Whether its changes can be undone, or done again.
@@ -3754,6 +3762,7 @@ struct Style<'a> {
 /// What the user clicked at a reply.
 enum Asked {
     Retry,
+    Answer(usize),
     Branch,
     Undo { redo: bool, force: bool },
     /// Leave the files as they are.
@@ -3793,7 +3802,7 @@ fn reply(
     style: Style<'_>,
 ) -> Option<Asked> {
     let t = t();
-    let Style { folder, shape, last, live, since, retry: can_retry, branch, undo, redo } = style;
+    let Style { folder, shape, last, live, since, retry: can_retry, answers, branch, undo, redo } = style;
     let mut asked = None;
     let frame = match shape {
         Messages::Boxes => panel(t.raised, t.line, Margin::symmetric(14, 9)),
@@ -3832,7 +3841,7 @@ fn reply(
         // Dense lines leave no room for actions on older replies.
         let dense = shape == Messages::Compact && !last && !undo && !redo;
         let between = !m.tools.is_empty() && !last;
-        if live || dense || between || (m.text.is_empty() && m.tokens == 0 && !m.stopped && !can_retry && m.changed.is_none()) {
+        if live || dense || between || (m.text.is_empty() && m.tokens == 0 && !m.stopped && !can_retry && answers.1 == 1 && m.changed.is_none()) {
             return;
         }
         ui.allocate_ui_with_layout(vec2(ui.available_width(), 22.0), Layout::left_to_right(Align::Center), |ui| {
@@ -3850,6 +3859,16 @@ fn reply(
             let about = "go on from here in a new chat. this one stays as it is";
             if branch && button("branch").icon(Icon::Branch).kind(Kind::Quiet).show(ui).on_hover_text(about).clicked() {
                 asked = Some(Asked::Branch);
+            }
+            if let (at, count @ 2..) = answers {
+                ui.add_space(4.0);
+                if icon_button(Icon::Left, "earlier answer").enabled(at > 0).show(ui).clicked() {
+                    asked = Some(Asked::Answer(at - 1));
+                }
+                text(ui, format!("{}/{count}", at + 1), t.small, t.muted);
+                if icon_button(Icon::Right, "later answer").enabled(at + 1 < count).show(ui).clicked() {
+                    asked = Some(Asked::Answer(at + 1));
+                }
             }
             for (can, name, icon) in [(undo, "undo", Icon::Undo), (redo, "redo", Icon::Redo)] {
                 let files = m.changed.as_ref().map_or(String::new(), |c| c.files.join(", "));

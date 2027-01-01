@@ -59,6 +59,16 @@ pub struct Message {
     /// The files that the agent changed up to here since the question.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changed: Option<Changed>,
+    /// Earlier or later answers to this question, which "retry" has made. The one that is shown is not here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Vec<Message>>,
+    /// The place of the shown one among them.
+    #[serde(skip_serializing_if = "is_first")]
+    pub answer: usize,
+}
+
+fn is_first(at: &usize) -> bool {
+    *at == 0
 }
 
 /// What the agent changed in one turn, which the user can take back.
@@ -123,6 +133,8 @@ impl Message {
             cut: false,
             error: None,
             changed: None,
+            answers: Vec::new(),
+            answer: 0,
         }
     }
 }
@@ -216,11 +228,11 @@ impl Chat {
         }
     }
 
-    /// A new chat with everything up to this message. Both have the same copies of the files.
-    pub fn branch(&self, last: usize) -> Self {
+    /// A new chat with this many of the messages. Both have the same copies of the files.
+    pub fn branch(&self, count: usize) -> Self {
         let mut new = Self::new("");
         new.title = self.title.clone();
-        new.messages = self.messages.iter().take(last + 1).cloned().collect();
+        new.messages = self.messages.iter().take(count).cloned().collect();
         // A summary that was made later would tell of what is not there.
         new.compact = self.compact.clone().filter(|c| c.seen <= new.messages.len());
         new.preset = self.preset.clone();
@@ -240,6 +252,47 @@ impl Chat {
     /// The messages that are sent as they are.
     pub fn sent(&self) -> &[Message] {
         &self.messages[self.compact.as_ref().map_or(0, |c| c.from).min(self.messages.len())..]
+    }
+
+    fn last_question(&self) -> Option<usize> {
+        self.messages.iter().rposition(|m| m.role == Role::User)
+    }
+
+    /// Takes the answer to the last question away, so that the next one can take its place.
+    pub fn put_away(&mut self) {
+        let Some(at) = self.last_question() else { return };
+        let old = self.messages.split_off(at + 1);
+        let q = &mut self.messages[at];
+        if has_text(&old) {
+            q.answers.insert(q.answer.min(q.answers.len()), old);
+        }
+        q.answer = q.answers.len();
+        self.changed(at);
+    }
+
+    /// Which answer to the last question is shown, and how many there are.
+    pub fn answers(&self) -> (usize, usize) {
+        self.last_question().map_or((0, 1), |at| (self.messages[at].answer, self.messages[at].answers.len() + 1))
+    }
+
+    /// Shows another answer to the last question. One without text, such as a failed one, is not kept.
+    pub fn show_answer(&mut self, mut to: usize) {
+        let Some(at) = self.last_question() else { return };
+        let now = self.messages[at].answer;
+        if to == now || to > self.messages[at].answers.len() {
+            return;
+        }
+        let old = self.messages.split_off(at + 1);
+        let q = &mut self.messages[at];
+        if has_text(&old) {
+            q.answers.insert(now.min(q.answers.len()), old);
+        } else if to > now {
+            to -= 1;
+        }
+        q.answer = to;
+        let shown = q.answers.remove(to);
+        self.messages.extend(shown);
+        self.changed(at);
     }
 
     /// The newest turn that can be undone, or with `redo` the one that was undone last. Turns are
@@ -282,6 +335,10 @@ impl Chat {
             None => {}
         }
     }
+}
+
+fn has_text(answer: &[Message]) -> bool {
+    answer.iter().any(|m| !m.text.is_empty())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -959,6 +1016,32 @@ mod tests {
         assert_eq!(title("\n  hello fox \nmore"), "hello fox");
         assert_eq!(title(&"x".repeat(70)).chars().count(), 61);
         assert_eq!(title("  "), "new chat");
+    }
+
+    #[test]
+    fn a_question_keeps_its_other_answers() {
+        let say = |role, text: &str| Message::new(role, text.into());
+        let mut c = Chat::new("q");
+        c.messages = vec![say(Role::User, "q"), say(Role::Assistant, "one")];
+        let texts = |c: &Chat| c.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+        assert_eq!(c.answers(), (0, 1));
+        c.put_away();
+        c.messages.push(say(Role::Assistant, "two"));
+        c.put_away();
+        c.messages.push(say(Role::Assistant, "three"));
+        assert_eq!(c.answers(), (2, 3));
+        for (to, text) in [(0, "one"), (2, "three"), (1, "two")] {
+            c.show_answer(to);
+            assert_eq!((texts(&c), c.answers()), (vec!["q".into(), text.to_owned()], (to, 3)));
+        }
+        // A new answer is the last one, and one that failed goes when another is shown.
+        c.put_away();
+        assert_eq!(c.answers(), (3, 4));
+        c.messages.push(say(Role::Assistant, ""));
+        c.show_answer(1);
+        assert_eq!((texts(&c), c.answers()), (vec!["q".into(), "two".to_owned()], (1, 3)));
+        c.show_answer(9);
+        assert_eq!(c.answers(), (1, 3));
     }
 
     #[test]

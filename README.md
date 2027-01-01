@@ -81,7 +81,9 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 **Chat**
 
-- Replies appear as they are written, and you can stop, retry, copy, or edit your last question
+- Replies appear as they are written, and you can stop, retry, copy, or edit a question
+- "retry" keeps the earlier answers, and the arrows below a reply switch between them
+- A change of an older question goes on in a new chat, so nothing is lost
 - "branch" below a reply goes on from there in a new chat, and the old one stays as it is
 - Pinned chats stay at the top of the list
 - A line above the message box shows what the model does: how much of your message it has read and about how long that

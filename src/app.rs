@@ -1033,6 +1033,11 @@ impl App {
         self.attached.remove(&self.current);
         self.notes.remove(&self.current);
         let editing = self.editing.take();
+        if let Some(i) = editing.filter(|i| self.is_older(*i)) {
+            // The answers after it would go, so this goes on in a new chat.
+            let title = (i == 0 && !text.is_empty()).then(|| title(&text));
+            self.branch(i, title);
+        }
         let task_given = task.is_some();
         let id = match self.current_chat() {
             Some(c) => c.id.clone(),
@@ -1155,10 +1160,14 @@ impl App {
         }
     }
 
-    /// Puts the last question back into the message box. Nothing changes until it is sent.
-    fn edit(&mut self) {
-        let Some(chat) = self.current_chat() else { return };
-        let Some(i) = chat.messages.iter().rposition(|m| m.role == Role::User) else { return };
+    /// Whether another question came after this message.
+    fn is_older(&self, i: usize) -> bool {
+        self.current_chat().is_some_and(|c| c.messages.iter().skip(i + 1).any(|m| m.role == Role::User))
+    }
+
+    /// Puts a question back into the message box. Nothing changes until it is sent.
+    fn edit(&mut self, i: usize) {
+        let Some(chat) = self.current_chat().filter(|c| i < c.messages.len()) else { return };
         let (text, files) = (chat.messages[i].text.clone(), chat.messages[i].files.clone());
         self.drafts.insert(self.current.clone(), text);
         self.attached.insert(self.current.clone(), files);
@@ -1292,13 +1301,25 @@ impl App {
     fn retry(&mut self) {
         let Some(id) = self.current.clone().filter(|_| self.can_retry()) else { return };
         let Some(chat) = self.chat_mut(&id) else { return };
-        while chat.messages.last().is_some_and(|m| m.role == Role::Assistant) {
-            chat.messages.pop();
-        }
-        chat.changed(chat.messages.len().saturating_sub(1));
-        if chat.messages.last().is_some_and(|m| m.role == Role::User) {
+        // The old answer stays, and the arrows below the new one lead back to it.
+        chat.put_away();
+        let asked = chat.messages.last().is_some_and(|m| m.role == Role::User);
+        let from = chat.messages.len();
+        self.view.forget(from);
+        if asked {
             self.ask(id, Part::None);
         }
+    }
+
+    /// Shows another answer to the last question of the open chat.
+    fn show_answer(&mut self, to: usize) {
+        let Some(id) = self.current.clone().filter(|_| !self.is_busy()) else { return };
+        let Some(i) = self.chats.iter().position(|c| c.id == id) else { return };
+        self.chats[i].show_answer(to);
+        self.disk.save(&self.chats[i]);
+        self.view.forget(0);
+        self.view.follow = true;
+        self.view.focus_input = true;
     }
 
     fn ask(&mut self, id: String, part: Part) {
@@ -2223,6 +2244,12 @@ impl App {
                 return;
             }
             let Some(chat) = self.chat_mut(&id) else { return };
+            if let (at, 2..) = chat.answers() {
+                // It was asked again. The answer from before comes back.
+                chat.show_answer(at - 1);
+                self.touch(&id);
+                return self.next();
+            }
             let Some(m) = chat.messages.pop() else { return };
             if chat.messages.is_empty() {
                 self.delete(&id);
@@ -2264,9 +2291,10 @@ impl App {
         }
     }
 
-    /// Goes on from this reply in a new chat. The one that is open stays as it is.
-    fn branch(&mut self, reply: usize) {
-        let Some(new) = self.current_chat().map(|c| c.branch(reply)) else { return };
+    /// Opens a new chat with this many messages of the open one, which stays as it is.
+    fn branch(&mut self, count: usize, title: Option<String>) {
+        let Some(mut new) = self.current_chat().map(|c| c.branch(count)) else { return };
+        new.title = title.unwrap_or(new.title);
         let id = new.id.clone();
         self.disk.save(&new);
         self.chats.insert(0, new);

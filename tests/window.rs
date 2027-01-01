@@ -162,6 +162,10 @@ fn stream(c: &mut TcpStream, last: &str) -> std::io::Result<()> {
             delta("content", &format!("line {i}\n\n"))?;
         }
     }
+    if last.contains("dice") {
+        static ROLLS: AtomicUsize = AtomicUsize::new(1);
+        delta("content", &format!("roll {} ", ROLLS.fetch_add(1, SeqCst)))?;
+    }
     delta("content", &format!("echo: {last}"))?;
     write!(c, "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"delta": {}, "finish_reason": "stop"}],
         "usage": {"completion_tokens": 7, "total_tokens": if last.contains("huge") { 60000 } else { 1234 }}, "timings": {"predicted_per_second": 42.5}}))
@@ -689,6 +693,85 @@ fn a_refused_request_can_be_retried() {
     w.click("retry");
     w.see("echo: refuse me");
     assert!(!w.shows("no foxes today"));
+}
+
+#[test]
+fn retry_keeps_the_earlier_answers() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("answers", port, "none");
+    w.say("dice");
+    w.see("roll 1 ");
+    w.see("ready");
+    assert!(!w.shows("1/1"), "one answer needs no arrows");
+    w.click("retry");
+    w.see("roll 2 ");
+    w.see("2/2");
+    assert!(!w.shows("roll 1 "));
+    w.click("earlier answer");
+    w.see("roll 1 ");
+    w.see("1/2");
+    assert!(!w.shows("roll 2 "));
+
+    // A retry that is taken back while it waits for another chat brings the last answer back.
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    w.say("slow endless");
+    w.see("part1");
+    w.click("dice");
+    w.see("roll 1 ");
+    w.click("retry");
+    w.see("waiting for");
+    w.click("stop");
+    w.see("roll ");
+    w.see("/2");
+    while w.shows("roll 2 ") {
+        w.click("earlier answer");
+    }
+    w.click("slow endless");
+    w.click("stop");
+
+    // The chosen answer is the one that the model sees, also after a restart.
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::reopen(dir, port, "none");
+    w.click("dice");
+    w.see("1/2");
+    w.say("go on");
+    w.see("echo: go on");
+    let asked = seen.chats.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(asked.contains("roll 1 ") && !asked.contains("roll 2 "), "{asked}");
+}
+
+#[test]
+fn an_older_question_is_changed_in_a_new_chat() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("older", port, "none");
+    for q in ["first", "second", "third"] {
+        w.say(q);
+        w.see(&format!("echo: {q}"));
+        w.see("ready");
+    }
+    let change = |w: &mut Window, q: &str, more: &str| {
+        w.h.get_all_by_label(q).last().unwrap().hover();
+        w.h.run_steps(3);
+        w.click("edit message");
+        w.see(if q == "third" { "send replaces the last reply" } else { "this goes on in a new chat" });
+        w.write(more);
+    };
+    change(&mut w, "second", " thoughts");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(w.shows("echo: third") && !w.shows("editing"));
+    change(&mut w, "second", " thoughts");
+    w.h.key_press(Key::Enter);
+    w.see("echo: second thoughts");
+    w.see("ready");
+    assert!(w.shows("echo: first") && !w.shows("echo: third"));
+    let asked = seen.chats.lock().unwrap().last().unwrap()["messages"].to_string();
+    assert!(asked.contains("echo: first") && !asked.contains("third"), "{asked}");
+    let mut lengths: Vec<_> = w.saved().iter().map(|c| c["messages"].as_array().unwrap().len()).collect();
+    lengths.sort();
+    assert_eq!(lengths, [4, 6], "the first chat is as it was");
 }
 
 #[test]
