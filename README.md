@@ -56,7 +56,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 | Files | Terminal |
 |---|---|
 | ![The changes of a file since the last commit, in red and green](screenshots/files.png) | ![The output of two commands, run with an exclamation mark](screenshots/terminal.png) |
-| Read the files of the project and see what has changed | Run your own commands with `!`, and let the model use the result |
+| Read the files of the project and see what has changed | Run your own commands with `!`, and let the model use the result with `!!` |
 
 **Undo, search and context**: take back what the model changed, find a word in any chat, and see what fills the context
 
@@ -246,8 +246,8 @@ Type `@` to name one of its files.
 Type `!` and a command to run it yourself, such as `!cargo test`. It runs in the project folder with all of your
 rights and without asking, also when the model server is off. While you type it, Tab completes programs and files, and the up and
 down arrows go through the commands you ran in this project. A Python environment in `.venv` or `venv` is shown and used, without
-activating it. The output shows while it runs, and stop ends it. The model gets the result with
-your next message, so you can go on with "fix this". Switch "context on" below a result to off to keep it from the model, or start with
+activating it. The output shows while it runs, and stop ends it. The result is only for you. To give it to the model with
+your next message, so that you can go on with "fix this", click "context off" below it, or start the command with
 `!!`. A program that needs a terminal does not work there, such as `vim`, or `sudo` when it asks for the password. Each command starts in the project folder, so
 `cd` only counts within one command: `!cd web && npm test`.
 
@@ -399,8 +399,8 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/unload` | free the video memory |
 | `/tools`, `/skills` | see what the model can do, what it has to ask for, and your skills |
 | `/settings` | open the settings |
-| `!cargo test` | in Code mode: run a command in the project, and give the result to the model with your next message |
-| `!!cargo test` | the same, but keep the result from the model |
+| `!cargo test` | in Code mode: run a command in the project. The model does not get the result |
+| `!!cargo test` | the same, and give the result to the model with your next message |
 | `/<skill> question` | ask with the instructions of a skill |
 
 Tab completes what you type, the up and down arrows move through the list, Enter picks, Esc closes it.

@@ -2473,7 +2473,7 @@ impl App {
         let t = t();
         let Some(folder) = self.project().map(|p| short(p)) else { return };
         let venv = self.venv().cloned();
-        let share = self.terminal().is_some_and(|(mark, _)| mark == "!");
+        let share = self.terminal().is_some_and(|(mark, _)| mark == "!!");
         ui.add_space(9.0);
         let galley = elided(ui, &folder, regular(t.small), t.muted, ui.available_width() * 0.5);
         ui.add(Label::new(galley).selectable(false));

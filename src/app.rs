@@ -886,10 +886,10 @@ impl App {
     }
 
     /// The command that the draft is, when it starts with "!", and whether the model gets its
-    /// result. With "!!" it does not.
+    /// result. It only does with "!!", or when the user switches it on.
     fn own_command(&self) -> Option<(&str, bool)> {
         let (mark, command) = self.terminal()?;
-        Some((command.trim(), mark == "!")).filter(|(c, _)| !c.is_empty())
+        Some((command.trim(), mark == "!!")).filter(|(c, _)| !c.is_empty())
     }
 
     fn set_draft(&mut self, text: String) {

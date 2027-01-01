@@ -1891,7 +1891,7 @@ fn own_commands_run_and_the_model_gets_what_is_shared() {
     let mut w = Window::project("own-commands", port, None);
     let log = |w: &Window| std::fs::read_to_string(w.dir.join("pi.log")).unwrap_or_default();
     w.see("ready");
-    w.write("!cat src/den.rs; echo a red fox; exit 3");
+    w.write("!!cat src/den.rs; echo a red fox; exit 3");
     w.see("own-commands/den");
     w.h.key_press(Key::Enter);
     w.see("[exit code 3]");
@@ -1901,7 +1901,7 @@ fn own_commands_run_and_the_model_gets_what_is_shared() {
     w.click("copy output");
     w.see("copied");
     title_is(&mut w, "!cat src/den.rs; echo a red fox; exit 3");
-    w.write("!!echo a secret");
+    w.write("!echo a secret");
     w.see("context off");
     w.h.key_press(Key::Enter);
     w.see("a secret");
@@ -2047,7 +2047,7 @@ fn the_message_box_is_a_terminal_for_commands() {
     assert_eq!(press(&mut w, Key::ArrowDown), "!!");
     w.write("ca");
     assert_eq!(press(&mut w, Key::ArrowUp), "!!cat src/den.rs");
-    w.click("context off");
+    w.click("context on");
     assert_eq!(draft(&w), "!cat src/den.rs");
 }
 
@@ -2057,11 +2057,12 @@ fn own_commands_need_no_server_and_only_work_in_code_mode() {
     w.see("server off");
     w.write("!echo a fox");
     w.click("send");
-    w.see("context on");
-    w.click("context on");
+    // Only the user knows it until they switch that on.
     w.see("context off");
+    w.click("context off");
+    w.see("context on");
     let dir = w.dir.clone();
-    w.until("the choice on the disk", |_| Window::saved_in(&dir).first().is_some_and(|c| c["messages"][0]["tools"][0]["share"].is_null()));
+    w.until("the choice on the disk", |_| Window::saved_in(&dir).first().is_some_and(|c| c["messages"][0]["tools"][0]["share"] == true));
 
     let (port, seen) = fake_server();
     let mut w = Window::open("own-chat", port, "none");
