@@ -55,6 +55,8 @@ pub enum Event {
     Added(Draft, Result<File, String>),
     /// A small version of a kept picture.
     Thumbnail(String, Option<egui::ColorImage>),
+    /// A picture that an extension shows.
+    Picture(String, Option<egui::ColorImage>),
     Chat(u64, Update),
     Agent(u64, agent::Update),
     /// What a tool for the web brought: the number of the reply, of the question, and the text.
@@ -455,6 +457,7 @@ impl App {
                         Err(e) => self.problem = Some(e),
                     }
                 }
+                Event::Picture(key, image) => self.view.pictures.add(&self.events.ctx, key, image),
                 Event::Thumbnail(copy, image) => self.view.thumbnail(copy, image),
                 Event::ChatsLoaded(saved) => {
                     let known: Vec<_> = self.chats.iter().map(|c| c.id.clone()).collect();
@@ -1254,6 +1257,20 @@ impl App {
     }
 
     /// Asks for the small versions of pictures that are about to be shown.
+    fn load_pictures(&mut self) {
+        let wanted = self.view.pictures.next(120);
+        if wanted.is_empty() {
+            return;
+        }
+        let events = self.events.clone();
+        std::thread::spawn(move || {
+            for (key, file, side) in wanted {
+                events.send(Event::Picture(key, files::thumbnail(std::path::Path::new(&file), side)));
+            }
+        });
+    }
+
+    /// Reads the small versions of pictures that are in sight.
     fn load_thumbnails(&mut self) {
         for copy in std::mem::take(&mut self.view.wanted) {
             let (path, events) = (self.paths.files().join(&copy), self.events.clone());
@@ -1778,9 +1795,9 @@ impl App {
         self.view.focus_input = true;
     }
 
-    /// Remembers that this chat has a new reply, unless it is open.
+    /// Remembers that this chat has a new reply, unless the user sees it.
     fn mark(&mut self, id: &str) {
-        let open = self.current.as_deref() == Some(id);
+        let open = self.current.as_deref() == Some(id) && self.page_open().is_none();
         if let Some(c) = self.chat_mut(id) {
             c.unread = !open && c.messages.last().is_some_and(|m| m.role == Role::Assistant && !m.stopped);
         }

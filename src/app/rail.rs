@@ -36,7 +36,12 @@ struct News {
 
 impl App {
     pub fn side_width(&self) -> f32 {
-        RAIL + if self.config.side_closed { 0.0 } else { t().sidebar }
+        RAIL + if self.side_hidden() { 0.0 } else { t().sidebar }
+    }
+
+    /// A page of an extension takes the room of the lists too.
+    pub fn side_hidden(&self) -> bool {
+        self.config.side_closed || self.page_open().is_some()
     }
 
     pub fn side(&mut self, ui: &mut Ui) {
@@ -53,16 +58,19 @@ impl App {
         if layout.panels == Panels::Lines {
             ui.painter().vline(inner(edge), edge.y_range(), line);
         }
-        if layout.panels != Panels::Flat && !self.config.side_closed {
+        if layout.panels != Panels::Flat && !self.side_hidden() {
             ui.painter().vline(inner(rail), edge.y_range(), line);
         }
         ui.scope_builder(UiBuilder::new().id_salt("rail").max_rect(rail), |ui| self.rail(ui));
-        if !self.config.side_closed {
-            ui.scope_builder(UiBuilder::new().id_salt("side").max_rect(rest), |ui| match self.view.side.clone() {
-                Side::Chats => self.sidebar(ui),
-                Side::News => self.news_side(ui),
-                Side::Skills => self.skills_side(ui),
-                Side::Extension(id) => self.extension_side(ui, &id),
+        if !self.side_hidden() {
+            ui.scope_builder(UiBuilder::new().id_salt("side").max_rect(rest), |ui| {
+                self.docks(ui, None);
+                match self.view.side.clone() {
+                    Side::Chats => self.sidebar(ui),
+                    Side::News => self.news_side(ui),
+                    Side::Skills => self.skills_side(ui),
+                    Side::Extension(id) => self.extension_side(ui, &id),
+                }
             });
         }
     }
@@ -73,7 +81,7 @@ impl App {
         fox(ui.painter(), Rect::from_center_size(pos2(x, all.top() + 22.0), vec2(20.0, 20.0)));
         let news = !self.news().is_empty();
         for (i, (side, icon, name)) in SIDES.into_iter().enumerate() {
-            let on = !self.config.side_closed && self.view.side == side;
+            let on = !self.side_hidden() && self.view.side == side;
             let r = Rect::from_center_size(pos2(x, all.top() + 66.0 + i as f32 * 40.0), vec2(34.0, 34.0));
             let clicked = rail_button(ui, r, &|p, r, c| icon.paint(p, r, c), name, on).clicked();
             if side == Side::News && news {
@@ -93,6 +101,7 @@ impl App {
 
     /// A click on the open one closes it.
     pub fn toggle_side(&mut self, side: Side, open: bool) {
+        self.view.page_of = None;
         if self.config.side_closed || open {
             self.close_side(open);
         }
@@ -128,7 +137,8 @@ impl App {
             };
             News { id: c.id.clone(), title: c.title.clone(), what, color }
         };
-        let other = self.chats.iter().filter(|c| self.current.as_ref() != Some(&c.id));
+        // The open chat is out of sight behind the page of an extension.
+        let other = self.chats.iter().filter(|c| self.page_open().is_some() || self.current.as_ref() != Some(&c.id));
         let (asks, rest): (Vec<_>, Vec<_>) = other.filter(|c| c.unread || self.is_asking(&c.id)).partition(|c| self.is_asking(&c.id));
         asks.into_iter().chain(rest).map(about).collect()
     }

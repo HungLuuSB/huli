@@ -703,7 +703,7 @@ impl Disk {
                     events.send(Event::Skills(skills));
                     events.send(Event::Presets(presets));
                 }
-                let now = extensions::load(&paths.config.join("extensions"), &paths.data.join("extensions"));
+                let now = extensions::load(&paths.config.join("extensions"));
                 if extensions.as_ref() != Some(&now) {
                     extensions = Some(now.clone());
                     events.send(Event::Extensions(now));

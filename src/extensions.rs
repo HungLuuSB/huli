@@ -17,9 +17,6 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Folder name, description, and the program.
-const BUILT_IN: [(&str, &str, &str, &str); 1] =
-    [("huli-player", include_str!("../assets/extensions/huli-player/extension.json"), "player.py", include_str!("../assets/extensions/huli-player/player.py"))];
 /// The longest line that is read.
 const LONGEST: u64 = 1024 * 1024;
 /// How long a program may take to end by itself.
@@ -40,10 +37,10 @@ pub struct Extension {
     /// The program and its arguments. It starts in the folder of the extension.
     pub run: Vec<String>,
     pub commands: Vec<Own>,
+    /// Whether it opens in place of the conversation, and not at the side.
+    pub page: bool,
     #[serde(skip)]
     pub folder: PathBuf,
-    #[serde(skip)]
-    pub built_in: bool,
 }
 
 /// A command for the message box.
@@ -64,9 +61,8 @@ pub struct Extensions {
     pub broken: Vec<(String, String)>,
 }
 
-/// The extensions in this folder, and those that come with Huli. A folder with the same name takes
-/// the place of one of them. `data` is where the built-in ones run.
-pub fn load(folder: &Path, data: &Path) -> Extensions {
+/// The extensions in this folder.
+pub fn load(folder: &Path) -> Extensions {
     let mut list = Extensions::default();
     let mut folders: Vec<PathBuf> = fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     folders.sort();
@@ -82,12 +78,6 @@ pub fn load(folder: &Path, data: &Path) -> Extensions {
         match text.and_then(|t| parse(&t)) {
             Ok(e) => list.all.push(Extension { id, folder, ..e }),
             Err(why) => list.broken.push((id, why)),
-        }
-    }
-    for (id, text, ..) in BUILT_IN {
-        if list.all.iter().all(|e| e.id != id) {
-            let e = parse(text).expect("the built-in extensions are valid");
-            list.all.push(Extension { id: id.into(), folder: data.join(id), built_in: true, ..e });
         }
     }
     list.all.sort_by(|a, b| a.name.cmp(&b.name));
@@ -119,6 +109,8 @@ pub enum Style {
     #[default]
     Normal,
     Title,
+    /// Larger than a title.
+    Heading,
     Dim,
     Error,
 }
@@ -131,6 +123,17 @@ pub enum Item {
         text: String,
         #[serde(default)]
         style: Style,
+        /// With one, a click on it is told.
+        #[serde(default)]
+        id: String,
+    },
+    /// A picture file, as a square.
+    Image {
+        file: String,
+        #[serde(default = "normal")]
+        size: f32,
+        #[serde(default)]
+        id: String,
     },
     Button {
         id: String,
@@ -140,9 +143,23 @@ pub enum Item {
         icon: String,
         #[serde(default = "yes")]
         enabled: bool,
+        /// Turned on.
+        #[serde(default)]
+        on: bool,
     },
     /// Items next to each other.
-    Row { items: Vec<Item> },
+    Row {
+        items: Vec<Item>,
+        #[serde(default)]
+        align: Place,
+    },
+    /// Items below each other, in columns next to each other.
+    Columns {
+        columns: Vec<Vec<Item>>,
+        /// How wide each one is, compared to the others.
+        #[serde(default)]
+        widths: Vec<f32>,
+    },
     Slider {
         id: String,
         value: f32,
@@ -157,13 +174,40 @@ pub enum Item {
         id: String,
         #[serde(default)]
         hint: String,
+        /// Whether Enter empties it.
+        #[serde(default)]
+        clear: bool,
+        /// Whether it gets the cursor when it shows up.
+        #[serde(default)]
+        focus: bool,
     },
     List { id: String, items: Vec<Entry> },
+    /// Cards with pictures.
+    Grid {
+        id: String,
+        items: Vec<Entry>,
+        /// How many rows of them are shown. 0 is all.
+        #[serde(default)]
+        rows: usize,
+    },
     Line,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn normal() -> f32 {
+    48.0
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Place {
+    #[default]
+    Start,
+    Center,
+    End,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -173,14 +217,40 @@ pub struct Entry {
     pub text: String,
     pub note: String,
     pub on: bool,
+    /// A picture file.
+    pub image: String,
+    /// At the right, such as a time.
+    pub end: String,
+    /// Small buttons at the right, while the pointer is there.
+    pub actions: Vec<Act>,
+    /// Whether a long text slides by once when it is new, and not only under the pointer.
+    pub slide: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Act {
+    pub id: String,
+    pub icon: String,
+    /// What it does, for the tooltip.
+    pub text: String,
 }
 
 /// What an extension can say.
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Said {
-    /// The whole panel.
+    /// The whole panel, or the middle of the page.
     show: Option<Vec<Item>>,
+    /// The left and the lower part of a page.
+    side: Option<Vec<Item>>,
+    bar: Option<Vec<Item>>,
+    /// A small line below the conversation.
+    dock: Option<Vec<Item>>,
+    /// What `show` is about. Each one keeps its own place while scrolling.
+    view: Option<String>,
+    /// Shows the page.
+    open: bool,
     /// A mark on its icon.
     mark: Option<bool>,
     /// A text for the message box. Only the user sends it.
@@ -193,7 +263,12 @@ struct Said {
 #[derive(Debug, Default)]
 pub struct Shown {
     pub items: Arc<Vec<Item>>,
-    /// How often that was sent.
+    pub side: Arc<Vec<Item>>,
+    pub bar: Arc<Vec<Item>>,
+    pub dock: Arc<Vec<Item>>,
+    pub view: String,
+    pub open: bool,
+    /// How often any of that was sent.
     pub count: u64,
     pub mark: bool,
     pub insert: String,
@@ -294,11 +369,6 @@ impl Drop for Running {
 fn spawn(e: &Extension, data: &Path) -> Result<Child, String> {
     let what = |e: std::io::Error| format!("cannot write to {}: {e}", data.display());
     fs::create_dir_all(data).map_err(what)?;
-    if e.built_in {
-        for (_, _, file, text) in BUILT_IN.iter().filter(|b| b.0 == e.id) {
-            fs::write(data.join(file), text).map_err(what)?;
-        }
-    }
     let log = File::create(data.join("log")).map_err(what)?;
     // A path belongs to the folder, a name is searched as usual.
     let program = match e.run[0].as_str() {
@@ -332,10 +402,16 @@ fn read(out: impl Read, state: &Mutex<Shown>, ctx: &egui::Context) {
         match said {
             Ok(said) => {
                 s.problem = None;
-                if let Some(items) = said.show {
-                    s.items = Arc::new(items);
-                    s.count += 1;
+                let parts = [said.show, said.side, said.bar, said.dock];
+                let Shown { items, side, bar, dock, count, .. } = &mut *s;
+                for (new, old) in parts.into_iter().zip([items, side, bar, dock]) {
+                    if let Some(new) = new {
+                        *old = Arc::new(new);
+                        *count += 1;
+                    }
                 }
+                s.view = said.view.unwrap_or(std::mem::take(&mut s.view));
+                s.open |= said.open;
                 s.mark = said.mark.unwrap_or(s.mark);
                 s.say = said.say.map(|t| t.chars().take(200).collect()).or(s.say.take());
                 let room = (64 * 1024usize).saturating_sub(s.insert.len());
@@ -394,9 +470,8 @@ mod tests {
                 fs::write(dir.join(id).join("extension.json"), text).unwrap();
             }
         }
-        let list = load(&dir, Path::new("/data"));
-        assert_eq!(list.all.iter().map(|e| (e.id.as_str(), e.built_in)).collect::<Vec<_>>(), [("den", false), ("huli-player", true)]);
-        assert_eq!(list.all[1].folder, Path::new("/data/huli-player"));
+        let list = load(&dir);
+        assert_eq!(list.all.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["den"]);
         let why = [("none".to_owned(), "there is no extension.json in it".to_owned()), ("odd".to_owned(), "it does not say which program to run".to_owned())];
         assert_eq!(list.broken, why);
         for bad in [r#"{"name": "x", "run": ["x"], "icon": [[[4, 99]]]}"#, r#"{"name": "x", "run": ["x"], "commands": [{"name": "A b"}]}"#, r#"{"name": "", "run": ["x"]}"#] {
@@ -416,7 +491,7 @@ mod tests {
         r.tell(json!({"event": "open"}));
         wait("the panel", || r.shown.lock().unwrap().problem.is_some());
         let s = r.shown.lock().unwrap();
-        assert!(s.mark && *s.items == [Item::Text { text: "hi".into(), style: Style::Normal }] && s.ended.is_none());
+        assert!(s.mark && *s.items == [Item::Text { text: "hi".into(), style: Style::Normal, id: String::new() }] && s.ended.is_none());
         drop(s);
         wait("the event", || fs::read_to_string(dir.join("got")).is_ok_and(|g| g == "{\"event\":\"open\"}\n"));
         let pid: i32 = fs::read_to_string(dir.join("pid")).unwrap().trim().parse().unwrap();

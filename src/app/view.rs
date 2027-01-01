@@ -210,6 +210,9 @@ pub struct ViewState {
     /// The extension whose panel this frame shows, and the one that was told so.
     pub panel_shown: Option<String>,
     pub panel_told: Option<String>,
+    /// The extension whose page is open in place of the conversation.
+    pub page_of: Option<String>,
+    pub pictures: super::extension::Pictures,
     pub fonts_asked: bool,
     pub preset_name: String,
     /// When the folders of presets and skills were last read, while a list of them is shown.
@@ -280,6 +283,8 @@ impl Default for ViewState {
             fonts: None,
             panel_shown: None,
             panel_told: None,
+            page_of: None,
+            pictures: Default::default(),
             fonts_asked: false,
             preset_name: String::new(),
             watched: None,
@@ -330,6 +335,7 @@ impl ViewState {
         self.jump = false;
         self.thumbs.clear();
         self.settings = None;
+        self.page_of = None;
         self.skills_read = false;
         self.tabs.at = None;
         self.confirm = None;
@@ -453,7 +459,11 @@ impl App {
         if next && self.has_tabs() {
             self.next_tab();
         }
-        if escape && (self.view.jumping.take().is_some() || self.view.noting.take().is_some()) {
+        let page = self.page_open().map(str::to_owned);
+        if escape && self.view.jumping.is_none() && page.is_some() {
+            self.view.page_of = None;
+            self.view.focus_input = true;
+        } else if escape && (self.view.jumping.take().is_some() || self.view.noting.take().is_some()) {
             self.view.focus_input = true;
         } else if escape && !self.commands().is_empty() && self.view.settings.is_none() {
             self.view.dismissed = self.drafts.get(&self.current).cloned();
@@ -496,6 +506,13 @@ impl App {
             }
             Chats::Hidden => {}
         }
+        let page = self.page_open().map(str::to_owned);
+        if let Some(id) = page {
+            self.view.room = false;
+            let main = tile(Margin { left: gap, right: gap, top: gap, bottom: gap });
+            egui::CentralPanel::default().frame(main).show(ui, |ui| self.extension_page(ui, &id));
+            return self.end_frame(ui);
+        }
         // A small window has no room for the files.
         self.view.room = self.project().is_some() && ui.available_width() > FILES + 520.0;
         let around = |left, right| Margin { left, right, top: gap, bottom: gap };
@@ -528,6 +545,9 @@ impl App {
             if chat && self.has_tabs() {
                 fixed(Panel::top("file_tabs"), 32.0, Frame::new()).show(ui, |ui| self.file_tabs(ui));
             }
+            if chat && (layout.chats == Chats::Top || self.side_hidden()) {
+                self.docks(ui, Some(self.column()));
+            }
             if chat && !middle {
                 let (p, margin) = match layout.input {
                     Input::Top => (Panel::top("composer_top"), Margin { left: 0, right: 0, top: 2, bottom: 12 }),
@@ -559,8 +579,14 @@ impl App {
             });
         });
         self.write_note(ui);
+        self.end_frame(ui);
+    }
+
+    /// What every page has: the box of Ctrl+K, and pictures that come later.
+    fn end_frame(&mut self, ui: &mut Ui) {
         self.jump_box(ui);
         self.load_thumbnails();
+        self.load_pictures();
         self.tell_panels();
     }
 

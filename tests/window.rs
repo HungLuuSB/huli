@@ -3488,6 +3488,101 @@ fn a_new_user_is_shown_the_first_steps() {
 }
 
 #[test]
+fn an_extension_has_a_page_and_a_dock() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("extension-page", port, "none");
+    w.see("ready");
+    let folder = w.dir.join("config/extensions/lair");
+    std::fs::create_dir_all(&folder).unwrap();
+    image::RgbImage::from_pixel(64, 40, image::Rgb([200, 90, 20])).save(folder.join("fox.png")).unwrap();
+    let about = r#"{"name": "lair", "about": "Shows foxes", "page": true, "run": ["sh", "lair.sh"], "commands": [{"name": "foxes"}]}"#;
+    let script = r#"
+while read -r e; do
+    echo "$e" >> got
+    case "$e" in *foxes*) echo '{"open": true}' ;; esac
+    echo '{"view": "all", "side": [{"type": "list", "id": "nav", "items": [{"id": "home", "text": "burrow", "on": true}, {"id": "far", "text": "forest"}]}],
+        "show": [{"type": "input", "id": "find", "hint": "which fox", "focus": true},
+            {"type": "columns", "widths": [0, 1], "columns": [[{"type": "image", "id": "big", "file": "'$PWD'/fox.png", "size": 90}], [{"type": "text", "text": "All foxes", "style": "heading"}]]},
+            {"type": "grid", "id": "cards", "rows": 1, "items": [{"id": "c1", "text": "arctic fox", "note": "white", "image": "'$PWD'/fox.png"}, {"id": "c2", "text": "fennec"}]},
+            {"type": "list", "id": "all", "items": [{"id": "f1", "text": "red fox", "note": "forest", "end": "3:20", "image": "'$PWD'/fox.png", "actions": [{"id": "like", "icon": "heart"}]}]}],
+        "bar": [{"type": "text", "text": "a bar for foxes"}],
+        "dock": [{"type": "row", "items": [{"type": "text", "text": "fox of the day", "id": "day"}, {"type": "button", "id": "wake", "icon": "play"}]}]}' | tr -d '\n'
+    echo
+done"#;
+    std::fs::write(folder.join("lair.sh"), script).unwrap();
+    std::fs::write(folder.join("extension.json"), about).unwrap();
+    let got = |w: &mut Window, line: &str| {
+        w.until(line, |_| std::fs::read_to_string(folder.join("got")).is_ok_and(|g| g.lines().any(|l| l.contains(line))));
+    };
+    let count = |line: &str| std::fs::read_to_string(folder.join("got")).unwrap().lines().filter(|l| l.contains(line)).count();
+    let composer = |w: &Window| w.h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).count();
+
+    assert!(!w.shows("fox of the day"));
+    w.click("settings");
+    w.click("extensions settings");
+    w.click("turn on lair");
+    w.click("close");
+
+    // The dock is there without the page.
+    w.see("fox of the day");
+    assert!(!w.shows("All foxes") && !w.shows("a bar for foxes") && composer(&w) == 1);
+    w.click("wake");
+    got(&mut w, r#"{"event":"click","id":"wake"}"#);
+    w.click("fox of the day");
+    got(&mut w, r#"{"event":"click","id":"day"}"#);
+    // It is below the list of chats, and below the message box when that list is closed.
+    let place = |w: &Window| w.h.get_by_label("fox of the day").rect().left();
+    let left = place(&w);
+    w.click("conversations");
+    w.see("fox of the day");
+    assert!(left < 200.0 && place(&w) > left + 20.0, "{left} {}", place(&w));
+    w.click("conversations");
+
+    // The page takes the place of the conversation, and its first box has the cursor.
+    w.click("lair");
+    got(&mut w, r#"{"event":"open"}"#);
+    w.see("All foxes");
+    w.see("a bar for foxes");
+    assert!(!w.shows("fox of the day") && composer(&w) == 0);
+    w.write("vixen");
+    w.h.key_press(Key::Enter);
+    got(&mut w, r#"{"event":"submit","id":"find","value":"vixen"}"#);
+    for (label, event) in [
+        ("forest", r#"{"event":"click","id":"nav","value":"far"}"#),
+        ("big", r#"{"event":"click","id":"big"}"#),
+        ("arctic fox", r#"{"event":"click","id":"cards","value":"c1"}"#),
+        ("red fox", r#"{"event":"click","id":"all","value":"f1"}"#),
+    ] {
+        w.click(label);
+        got(&mut w, event);
+    }
+    // What can be done with an entry shows up under the pointer.
+    w.h.get_by_label("red fox").hover();
+    w.h.run_steps(3);
+    w.click("like");
+    got(&mut w, r#""action":"like""#);
+    assert_eq!(count(r#"{"event":"click","id":"all","value":"f1"}"#), 1, "the click on the button is not a click on the entry");
+
+    w.h.key_press(Key::Escape);
+    got(&mut w, r#"{"event":"close"}"#);
+    w.see("fox of the day");
+    assert!(!w.shows("All foxes") && composer(&w) == 1);
+
+    // The extension can open its page, and an icon at the side closes it.
+    w.write("/foxes");
+    w.h.key_press(Key::Enter);
+    w.see("All foxes");
+    w.click("conversations");
+    w.see("fox of the day");
+
+    w.click("settings");
+    w.click("turn off lair");
+    w.see("turn on lair");
+    w.click("close");
+    assert!(!w.shows("fox of the day"));
+}
+
+#[test]
 fn an_extension_adds_a_panel_and_commands() {
     let (port, _) = fake_server();
     let mut w = Window::open("extension", port, "none");
@@ -3523,7 +3618,6 @@ done"#;
     w.click("settings");
     w.click("extensions settings");
     w.see("Counts foxes");
-    w.see("comes with huli");
     assert!(!w.shows("turn off den") && !folder.join("pid").exists());
     w.click("turn on den");
     w.see("turn off den");

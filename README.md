@@ -74,8 +74,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 | Presets | Huli player |
 |---|---|
-| ![The preset "teacher huli", open in the settings](screenshots/presets.png) | ![A chat, and the player at its side](screenshots/player.png) |
-| Instructions and parameters under one name, to change and to share | The first [extension](EXTENSIONS.md): controls the music on your computer |
+| ![The preset "teacher huli", open in the settings](screenshots/presets.png) | ![A search in Huli player, with the song that plays below it](screenshots/player.png) |
+| Instructions and parameters under one name, to change and to share | An [extension](EXTENSIONS.md): a small client for YouTube Music |
 
 ## Features
 
@@ -128,8 +128,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 **Extensions**
 
-- Add your own icon with a panel, and your own commands, with a small program in any language. [EXTENSIONS.md](EXTENSIONS.md) shows how
-- Huli player comes with it: it controls the music in your browser, Spotify or another player, and plays your own files
+- Add your own icon with a panel or a whole page, and your own commands, with a small program in any language. [EXTENSIONS.md](EXTENSIONS.md) shows how
+- [Huli player](https://github.com/HungLuuSB/huli-player) is one of them: music from YouTube Music, with a small dock below the list of chats
 
 ## Benchmarks
 
@@ -399,16 +399,17 @@ or start a program. Still, read the instructions in one from someone else before
 
 ### Extensions
 
-Turn them on in the settings, on the "extensions" page. Each one adds an icon at the side. An extension is a program that can
-do everything you can do, so turn on only what you trust. Huli tells it nothing about your chats.
+Put the folder of an extension into `~/.config/huli/extensions`, and turn it on in the settings, on the "extensions" page. It
+adds an icon at the side. An extension is a program that can do everything you can do, so turn on only what you trust. Huli tells
+it nothing about your chats.
 
-Huli player shows what plays on your computer, with pause, next, the place in the song and the volume. It works with every player
-that the desktop knows, such as a browser with YouTube Music, or Spotify. Huli has no login for them: you stay signed in there, and
-control it from here. With [mpv](https://mpv.io) installed, it also plays the files in your music folder. Write another
-folder into the search and press Enter to change it. `/play rain`, `/pause` and `/next` work from the message box. It needs
-Python 3 and systemd.
+For example, [Huli player](https://github.com/HungLuuSB/huli-player) plays music from YouTube Music:
 
-Your own extensions belong in `~/.config/huli/extensions`. See [EXTENSIONS.md](EXTENSIONS.md).
+```sh
+git clone https://github.com/HungLuuSB/huli-player ~/.config/huli/extensions/huli-player
+```
+
+[EXTENSIONS.md](EXTENSIONS.md) shows how to write your own.
 
 ### Files and colors
 

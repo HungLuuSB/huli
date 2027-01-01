@@ -1,6 +1,6 @@
 # Extensions
 
-An extension adds an icon with a panel to Huli, and commands for the message box. It is a program in any language: Huli
+An extension adds an icon with a panel or a whole page to Huli, and commands for the message box. It is a program in any language: Huli
 tells it what you do, and it tells Huli what to show. Huli draws everything itself, so an extension looks like the rest of
 the window in every theme.
 
@@ -47,10 +47,9 @@ for line in sys.stdin:
 It shows up on the "extensions" page right away. When you change `extension.json`, Huli starts the program again. After a
 change in the program itself, turn the extension off and on.
 
-[Huli player](assets/extensions/huli-player), which comes with Huli, is a longer example.
+[Huli player](https://github.com/HungLuuSB/huli-player) is a longer example with a page: a small client for YouTube Music.
 
-To share an extension, publish its folder. Others put it into `~/.config/huli/extensions`, for example with `git clone`. A
-folder with the name of a built-in extension takes its place.
+To share an extension, publish its folder. Others put it into `~/.config/huli/extensions`, for example with `git clone`.
 
 ## extension.json
 
@@ -59,6 +58,7 @@ folder with the name of a built-in extension takes its place.
 | `name` | shown in the window, up to 30 letters |
 | `about` | one line for the settings |
 | `run` | the program and its arguments. It starts in the folder of the extension. `./tool` is a file in that folder, `tool` is a program of the system |
+| `page` | `true` opens it in place of the conversation, and not in the panel at the side. Optional |
 | `icon` | lines on a grid of 24 by 24, each a list of `[x, y]` points. Optional |
 | `commands` | `name` with small letters, digits and `-`, and `about`. With `"text": true`, the user can write something after it. Optional |
 
@@ -71,8 +71,8 @@ One JSON object in each line of its standard input.
 | Line | When |
 |---|---|
 | `{"event": "start", "version": 1}` | first |
-| `{"event": "open"}`, `{"event": "close"}` | the panel was opened or closed |
-| `{"event": "click", "id": "…"}` | a button. For a list, `value` is the `id` of the entry |
+| `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
+| `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
 | `{"event": "change", "id": "…", "value": …}` | a slider was moved, or the text of an input has changed |
 | `{"event": "submit", "id": "…", "value": "…"}` | Enter in an input |
 | `{"event": "command", "id": "…", "value": "…"}` | a command, with the text after it |
@@ -91,22 +91,31 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 
 | Key | Content |
 |---|---|
-| `show` | everything in the panel, as a list of the parts below |
+| `show` | everything in the panel or the page, as a list of the parts below |
+| `side`, `bar` | for a page: the parts at its left, and the parts below it |
+| `dock` | a few parts below the list of chats, or below the message box when that list is closed. They stay there while the page is closed. `[]` removes them |
+| `view` | a name for what the page shows. Each view keeps its own place when the user scrolls |
+| `open` | `true` opens the page, for example after a command |
 | `mark` | `true` puts a dot on the icon, `false` removes it |
 | `say` | a short message in the bar at the top, for a moment |
 | `insert` | a text for the message box. Only the user sends it |
 
 | Part | Keys |
 |---|---|
-| `text` | `text`, and `style`: `title`, `dim` or `error` |
-| `button` | `id`, `text`, `icon`, and `enabled` |
-| `row` | `items`: parts next to each other |
+| `text` | `text`, and `style`: `heading` for the top of a page, `title` for a section, `dim` or `error`. With an `id`, it can be clicked |
+| `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked |
+| `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one |
+| `row` | `items`: parts next to each other, and `align`: `start`, `center` or `end` |
+| `columns` | `columns`: lists of parts next to each other, and `widths`: the share of each, such as `[3, 1]`. 0 is as wide as the picture at the top of it. In a narrow place, columns without such a picture go below each other |
 | `slider` | `id`, `value`, `max`, and the texts `from` and `to` below its ends |
-| `input` | `id` and `hint` |
-| `list` | `id` and `items`, each with `id`, `text`, `note`, and `on` for the chosen one |
+| `input` | `id` and `hint`. With `"clear": true`, Enter empties it. With `"focus": true`, it has the cursor when it shows up |
+| `list` | `id` and `items`, each with `id`, `text`, `note`, and `on` for the chosen one. Also `image`, `end` for a text at the right, and `actions`: buttons under the pointer, each with `id`, `icon` and `text`. A long text slides by under the pointer, and with `"slide": true` also once when it is new |
+| `grid` | `id` and `items` like in a list, as cards with a picture. `rows` is the most rows to show |
 | `line` | none, it divides the parts |
 
-Icons for buttons: `add`, `back`, `bell`, `bolt`, `check`, `close`, `copy`, `down`, `edit`, `file`, `folder`, `link`, `next`,
-`pause`, `play`, `power`, `retry`, `right`, `send`, `settings`, `stop`, `trash`.
+Icons for buttons: `add`, `back`, `bell`, `bolt`, `check`, `close`, `copy`, `down`, `edit`, `file`, `folder`, `heart`,
+`home`, `left`, `link`, `list`, `next`, `note`, `pause`, `play`, `power`, `radio`, `repeat`, `retry`, `right`, `search`,
+`send`, `settings`, `shuffle`, `stop`, `trash`.
 
-Send `show` only while the panel is open, and when something has changed, so that Huli has nothing to do the rest of the time.
+Send something only when it has changed, and `show` only while the panel or the page is open, so that Huli has nothing to do the
+rest of the time.
