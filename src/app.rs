@@ -1,6 +1,7 @@
 //! The window's state and what happens on each event. Drawing is in `view`.
 
 mod commands;
+mod commit;
 mod view;
 
 use crate::agent::{self, Agent, Answer, Question, Task};
@@ -51,6 +52,11 @@ pub enum Event {
     Listed(PathBuf, Vec<String>),
     /// What git knows about a project.
     Git(PathBuf, Git, Vec<Change>),
+    /// Every file of a project that is not committed.
+    Uncommitted(PathBuf, Vec<Change>),
+    /// The changes for a commit, as text for the model.
+    Described(PathBuf, String),
+    Committed(PathBuf, Result<(), String>),
     /// A file of a project, to read it.
     Page(PathBuf, String, Result<view::Shown, String>),
     /// The virtual environment of a project.
@@ -244,6 +250,7 @@ pub struct App {
     git: Option<(PathBuf, Option<Git>)>,
     /// What is not committed in it.
     changes: Vec<Change>,
+    commit: Option<commit::Commit>,
     /// The virtual environment that commands in this project use.
     venv: Option<(PathBuf, PathBuf)>,
     focused: bool,
@@ -310,6 +317,7 @@ impl App {
             listed: None,
             git: None,
             changes: Vec::new(),
+            commit: None,
             venv: None,
             focused: true,
             drafts: HashMap::new(),
@@ -407,6 +415,7 @@ impl App {
                 Event::Undone(id, turn, result) => self.undone(&id, turn, result),
                 Event::Problem(p) => self.problem = Some(p),
                 Event::Chat(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => self.reply(u),
+                Event::Chat(id, u) if self.is_commit(id) => self.commit_reply(u),
                 Event::Agent(id, u) if self.active.as_ref().is_some_and(|a| a.id == id) => {
                     let look = matches!(&u, agent::Update::Tool(t) if t.done && ["bash", "write", "edit"].contains(&t.name.as_str()));
                     self.work(u);
@@ -441,6 +450,9 @@ impl App {
                         self.changes = changes;
                     }
                 }
+                Event::Uncommitted(folder, files) => self.uncommitted(&folder, files),
+                Event::Described(folder, about) => self.described(&folder, &about),
+                Event::Committed(folder, result) => self.committed(&folder, result),
                 Event::Page(folder, path, page) => {
                     let here = self.project() == Some(&folder);
                     if let Some((_, shown)) = self.view.page_of.as_mut().filter(|(p, _)| here && *p == path) {
@@ -610,11 +622,16 @@ impl App {
         }
         self.git = Some((folder.clone(), known));
         let events = self.events.clone();
+        let commits = self.close_commit(false);
         std::thread::spawn(move || {
             events.send(Event::Venv(folder.clone(), shell::venv(&folder)));
             events.send(Event::Listed(folder.clone(), list(&folder)));
             let (git, changes) = git::look(&folder);
-            events.send(Event::Git(folder, git, changes));
+            events.send(Event::Git(folder.clone(), git, changes));
+            if commits {
+                let files = git::uncommitted(&folder);
+                events.send(Event::Uncommitted(folder, files));
+            }
         });
         if let Some((path, _)) = &self.view.page_of {
             self.read_page(path.clone());

@@ -25,6 +25,7 @@ enum Action {
     Undo(bool),
     Remember,
     Context,
+    Commit,
     Copy,
     Unload,
     Settings,
@@ -35,7 +36,7 @@ enum Action {
     File(String),
 }
 
-const ALL: [(&str, &str, Action); 20] = [
+const ALL: [(&str, &str, Action); 21] = [
     ("/new", "start a new chat", Action::New),
     ("/clear", "start over with an empty context, this chat stays in the list", Action::New),
     ("/thinking", "choose how long the model thinks", Action::Think),
@@ -50,6 +51,7 @@ const ALL: [(&str, &str, Action); 20] = [
     ("/retry", "ask for the last reply again", Action::Retry),
     ("/undo", "in code mode: take back what the model changed in the files", Action::Undo(false)),
     ("/redo", "bring back what you undid", Action::Undo(true)),
+    ("/commit", "in code mode: save the changes in git, with a message that the model can write", Action::Commit),
     ("/remember", "add a note about you that the model gets in every chat", Action::Remember),
     ("/copy", "copy the last reply", Action::Copy),
     ("/unload", "free the video memory", Action::Unload),
@@ -262,6 +264,7 @@ impl App {
             Action::Retry => self.can_retry() && self.current_chat().is_some_and(|c| !c.messages.is_empty()),
             Action::Undo(redo) => self.can_undo(*redo),
             Action::Copy => self.last_reply().is_some(),
+            Action::Commit => self.can_commit(),
             Action::Plan => self.view.mode == super::Mode::Code,
             Action::Compact => self.can_send() && self.can_compact(),
             Action::Unload => self.can_unload(),
@@ -309,6 +312,7 @@ impl App {
             Action::Web => self.set_web(!self.config.web),
             Action::Compact => self.compact(String::new()),
             Action::Context => self.view.usage = true,
+            Action::Commit => self.toggle_commit(),
             Action::AutoCompact(p) => {
                 let mut config = self.config.clone();
                 config.auto_compact = p;

@@ -1123,6 +1123,71 @@ fn changed_lines_take_notes_for_the_model() {
 }
 
 #[test]
+fn changes_can_be_committed() {
+    let (port, seen) = fake_server();
+    let mut w = Window::project("commit", port, None);
+    let den = w.dir.join("den");
+    let git = commit_all(&den);
+    for (key, value) in [("user.name", "fox"), ("user.email", "fox@den"), ("commit.gpgsign", "false")] {
+        git(&["config", key, value]);
+    }
+    std::fs::write(den.join("src/den.rs"), "fn den() {}\nfn tail() {}\n").unwrap();
+    std::fs::write(den.join(".env"), "KEY=secret fox").unwrap();
+    std::fs::create_dir(den.join("new")).unwrap();
+    std::fs::write(den.join("new/nose.txt"), "a nose").unwrap();
+    std::fs::write(den.join("new/ear.txt"), "an ear").unwrap();
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.see("3 changes are not committed");
+    w.click("commit them");
+    w.see("commit: 3 of 4 files");
+    // What is likely a secret is not chosen, and another one is left out.
+    w.click("commit new/ear.txt");
+    w.see("commit: 2 of 4 files");
+    // A look at a file, and a note on it. Esc closes the file first.
+    w.click("see src/den.rs");
+    w.see("+ fn tail() {}");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(!w.shows("+ fn tail() {}") && w.shows("commit: 2 of 4 files"));
+    w.click("let the model write it");
+    w.until("the message", |h| h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).any(|n| n.value().is_some_and(|v| v.starts_with("echo: "))));
+    let asked = seen.chats.lock().unwrap().last().unwrap().clone();
+    let text = asked["messages"][0]["content"].as_str().unwrap();
+    assert_eq!(asked["chat_template_kwargs"]["enable_thinking"], false);
+    assert!(text.contains("- den\n") && text.contains("+fn tail() {}") && text.contains("a nose"), "{text}");
+    assert!(!text.contains("secret fox") && !text.contains("an ear"), "{text}");
+    // The cursor is in the message.
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.write("Grow a tail");
+    w.h.run_steps(2);
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::Enter);
+    w.see("committed");
+    w.until("the box to close", |h| h.query_by_label("close the commit").is_none());
+    assert_eq!(git(&["log", "-1", "--format=%B"]).trim(), "Grow a tail");
+    assert_eq!(git(&["show", "--format=", "--name-only", "HEAD"]), "new/nose.txt\nsrc/den.rs\n");
+    // With the command, and what git has to say. Closing keeps the message.
+    std::fs::write(den.join(".git/hooks/pre-commit"), "#!/bin/sh\necho the den is wet\nexit 1\n").unwrap();
+    std::fs::set_permissions(den.join(".git/hooks/pre-commit"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    w.write("/commit");
+    w.h.key_press(Key::Enter);
+    w.see("commit: 1 of 2 files");
+    w.write("An ear");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(!w.shows("commit: 1 of 2 files"));
+    w.write("/commit");
+    w.h.key_press(Key::Enter);
+    w.see("commit: 1 of 2 files");
+    w.click("commit");
+    w.see("the den is wet");
+    std::fs::remove_file(den.join(".git/hooks/pre-commit")).unwrap();
+    w.click("commit");
+    w.until("the commit", |h| h.query_by_label("close the commit").is_none());
+    assert_eq!(git(&["log", "-1", "--format=%s"]).trim(), "An ear");
+    assert_eq!(git(&["status", "--porcelain"]), "?? .env\n");
+}
+
+#[test]
 fn problems_of_the_agent_are_shown() {
     let (port, _) = fake_server();
     let mut w = Window::project("session-crash", port, None);

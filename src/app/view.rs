@@ -390,7 +390,7 @@ impl App {
         } else if escape && !self.commands().is_empty() && self.view.settings.is_none() {
             self.view.dismissed = self.drafts.get(&self.current).cloned();
             self.view.focus_input = true;
-        } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some() || self.closes_usage()) {
+        } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some() || self.closes_usage() || self.closes_commit()) {
             self.view.focus_input = true;
         } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && self.view.page_of.take().is_none() && !self.cancel_edit() {
             self.stop();
@@ -1254,7 +1254,12 @@ impl App {
                 if let Some((note, about)) = git.and_then(|g| Some((g.short()?, g.warning()?))) {
                     let color = if git == Some(Git::Missing) { t().warning } else { t().muted };
                     let note = RichText::new(format!("· {note}")).size(t().small).color(color);
-                    ui.add(Label::new(note).selectable(false)).on_hover_text(about);
+                    let commits = self.can_commit();
+                    let r = ui.add(Label::new(note).selectable(false).sense(if commits { Sense::click() } else { Sense::hover() }));
+                    if commits && r.clone().on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                        self.toggle_commit();
+                    }
+                    r.on_hover_text(if commits { format!("{about} A click lets you do that here.") } else { about });
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1465,6 +1470,14 @@ impl App {
         if let Some(warning) = self.git().and_then(Git::warning) {
             ui.add_space(6.0);
             ui.vertical_centered(|ui| text(ui, warning, t().small, t().warning));
+            if self.can_commit() && !self.close_commit(false) {
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| {
+                    if button("commit them").kind(Kind::Small).show(ui).clicked() {
+                        self.toggle_commit();
+                    }
+                });
+            }
         }
         ui.add_space(14.0);
         let projects = self.projects();
@@ -1646,6 +1659,10 @@ impl App {
         self.view.page_of.is_none() && self.view.rename.is_none() && std::mem::take(&mut self.view.usage)
     }
 
+    fn closes_commit(&mut self) -> bool {
+        self.view.page_of.is_none() && self.view.rename.is_none() && self.close_commit(true)
+    }
+
     /// What fills the context of the open chat, and how much of it the server still knew.
     fn usage(&mut self, ui: &mut Ui) {
         let asks = self.active.as_ref().is_some_and(|a| Some(&a.chat) == self.current.as_ref() && !a.questions.is_empty());
@@ -1760,6 +1777,7 @@ impl App {
             self.approval(ui);
             self.plan(ui);
             self.usage(ui);
+            self.commit_box(ui);
             if let Some(p) = &progress {
                 progress_line(ui, p);
             }
