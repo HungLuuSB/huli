@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { Type } from "typebox";
+import { type TSchema, Type } from "typebox";
 import { Watch } from "./check.ts";
 
 const reading = new Set(["read", "grep", "find", "ls"]);
@@ -123,8 +123,12 @@ const nobody = "This is not allowed for a task, and nobody is there to allow it.
 
 const denied = alone ? nobody : "The user denied this, and nothing was done. Do not try it again or reach the same in another way. Say what you wanted to do, and wait.";
 
+/** Tools of extensions, which Huli asks for. */
+const given: { name: string, about: string, input: object }[] = JSON.parse(process.env.HULI_TOOLS ?? "[]");
+delete process.env.HULI_TOOLS;
+
 /** A tool that Huli does: it asks the user if it has to, and hands back the text. */
-function huli(pi: ExtensionAPI, name: string, description: string, parameters: ReturnType<typeof Type.Object>) {
+function huli(pi: ExtensionAPI, name: string, description: string, parameters: TSchema) {
   pi.registerTool({
     name, label: name, description, parameters,
     async execute(call, input, signal, _onUpdate, ctx) {
@@ -190,6 +194,7 @@ export default function (pi: ExtensionAPI) {
     url: Type.String({ description: "the full address, usually from a search" }),
     offset: Type.Optional(Type.Integer({ description: "the character to go on from, for a long page" })),
   }));
+  for (const t of given) huli(pi, t.name, t.about, Type.Unsafe(t.input));
   pi.on("message_start", async (event) => {
     if (event.message.role === "assistant") watch?.reset();
     // The user may want something done again.
@@ -243,7 +248,7 @@ export default function (pi: ExtensionAPI) {
           return place < 0 ? 0 : now!.slice(0, place).split("\n").length;
         });
       }
-    } else if (["web_search", "web_read", "helper", "ask_user"].includes(tool)) {
+    } else if (["web_search", "web_read", "helper", "ask_user"].includes(tool) || given.some((t) => t.name === tool)) {
       return undefined;
     } else if (tool !== "bash") {
       return block("Huli does not know this tool.");

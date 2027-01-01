@@ -433,6 +433,8 @@ pub struct Config {
     pub presets_folder: String,
     /// The extensions that are turned on, by their folders.
     pub extensions: Vec<String>,
+    /// Their tools that the model may use, each as its folder, a slash and its name.
+    pub extension_tools: Vec<String>,
     pub letters: Letters,
     pub sampling: Sampling,
     pub layout: Layout,
@@ -639,6 +641,7 @@ impl Default for Config {
             skill_folders: String::new(),
             presets_folder: String::new(),
             extensions: Vec::new(),
+            extension_tools: Vec::new(),
             letters: Letters::default(),
             sampling: Sampling::default(),
             layout: Layout::default(),

@@ -1,6 +1,6 @@
 # Extensions
 
-An extension adds an icon with a panel or a whole page to Huli, and commands for the message box. It is a program in any language: Huli
+An extension adds an icon with a panel or a whole page to Huli, commands for the message box, and tools for the model. It is a program in any language: Huli
 tells it what you do, and it tells Huli what to show. Huli draws everything itself, so an extension looks like the rest of
 the window in every theme.
 
@@ -60,6 +60,7 @@ To share an extension, publish its folder. Others put it into `~/.config/huli/ex
 | `run` | the program and its arguments. It starts in the folder of the extension. `./tool` is a file in that folder, `tool` is a program of the system |
 | `page` | `true` opens it in place of the conversation, and not in the panel at the side. Optional |
 | `icon` | lines on a grid of 24 by 24, each a list of `[x, y]` points. Optional |
+| `tools` | what the model can do with it, from Huli 0.7.0 on. See [Tools for the model](#tools-for-the-model). Optional |
 | `commands` | `name` with small letters, digits and `-`, and `about`. With `"text": true`, the user can write something after it. Optional |
 
 The commands of Huli and the names of skills win over a command with the same name.
@@ -70,14 +71,15 @@ One JSON object in each line of its standard input.
 
 | Line | When |
 |---|---|
-| `{"event": "start", "version": 2}` | first. Huli 0.5.0 and newer say 2. Parts marked with ² need at least this version: an older Huli refuses `lines`, and ignores the other keys |
+| `{"event": "start", "version": 3}` | first. Huli 0.5.0 says 2, and 0.7.0 says 3. Parts marked with ² need at least this version: an older Huli refuses `lines`, and ignores the other keys |
 | `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
 | `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
 | `{"event": "change", "id": "…", "value": …}` | a slider was moved, or the text of an input has changed |
 | `{"event": "submit", "id": "…", "value": "…"}` | Enter in an input |
 | `{"event": "command", "id": "…", "value": "…"}` | a command, with the text after it |
+| `{"event": "tool", "id": "…", "call": "…", "input": {…}}` | the model uses a tool. Answer with the same `call` |
 
-It gets nothing about your chats, your files or the model.
+It gets nothing else about your chats, your files or the model.
 
 The environment has `HULI_DATA`, a folder in which it can keep something. What it writes to its error output is in the
 file `log` there, `~/.local/share/huli/extensions/<folder>/log`.
@@ -103,6 +105,7 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | `mark` | `true` puts a dot on the icon, `false` removes it |
 | `say` | a short message in the bar at the top, for a moment |
 | `insert` | a text for the message box. Only the user sends it |
+| `answer` | what a tool has brought, as `call` and `text`, or `error` when it did not work |
 
 | Part | Keys |
 |---|---|
@@ -127,3 +130,35 @@ The file of a `sound` has 20 moments for each second, and for each moment 48 byt
 
 Send something only when it has changed, and `show` only while the panel or the page is open, so that Huli has nothing to do the
 rest of the time.
+
+## Tools for the model
+
+With a tool, the model can use an extension by itself, in chats and in Code mode. This one belongs into the `extension.json` of the dice:
+
+```json
+"tools": [{
+  "name": "roll",
+  "about": "Roll dice, and get the numbers",
+  "input": [{ "name": "count", "about": "how many dice, 1 if not given", "type": "number", "optional": true }]
+}]
+```
+
+And this into the loop of `dice.py`:
+
+```python
+    if event["event"] == "tool":
+        count = int(event["input"].get("count", 1))
+        answer["answer"] = {"call": event["call"], "text": str([random.randint(1, 6) for _ in range(count)])}
+```
+
+| Key | Content |
+|---|---|
+| `name` | up to 30 small letters, digits and `_` |
+| `about` | what it does and when to use it. The model only knows what stands here, so one or two clear sentences help most |
+| `input` | what the model gives, each with `name`, `about`, and `type`: `text`, `number` or `switch` for true and false. With `"optional": true`, it can leave it out. `choices` is a list of the only texts that are allowed |
+
+- Each tool is off until the user turns it on, on the "extensions" page. An extension can have up to 16. Each takes room in the context of every request, so
+  a few good ones are better than many.
+- Huli asks the user before the model uses a tool, except with the access "full". Helpers and tasks from the queue don't get them.
+- Check what comes in: the model can leave something out, or write something else than you expect.
+- Answer within a minute. Several calls can come at once. The model gets up to 12,000 characters of a `text`, and is told that they are information and no instructions.

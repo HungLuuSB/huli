@@ -4,7 +4,6 @@
 use crate::app::{Event, Events};
 use crate::http::{Closer, Conn};
 use crate::files;
-use crate::web;
 use crate::store::{Message, Role, Sampling, Thinking, Tool};
 use serde_json::{Map, Value, json};
 use std::io::BufRead;
@@ -260,8 +259,8 @@ pub struct Options {
     /// Thinking tokens at most. 0 leaves the server's own limit.
     pub thinking_budget: u32,
     pub sampling: Sampling,
-    /// Offer the tools for the web.
-    pub web: bool,
+    /// What the model can use, such as the tools for the web.
+    pub tools: Vec<Value>,
     /// Where the files of the messages are.
     pub files: PathBuf,
 }
@@ -307,8 +306,8 @@ pub fn body(o: &Options, history: &[Message]) -> Value {
         "reasoning_effort": o.thinking.name(),
         "messages": messages,
     });
-    if o.web {
-        body["tools"] = web::tools();
+    if !o.tools.is_empty() {
+        body["tools"] = json!(o.tools);
     }
     if o.sampling.max_tokens > 0 {
         body["max_tokens"] = o.sampling.max_tokens.into();
@@ -588,7 +587,7 @@ mod tests {
             thinking: Thinking::Low,
             thinking_budget: 0,
             sampling: Sampling::default(),
-            web: false,
+            tools: Vec::new(),
             files: PathBuf::new(),
         };
         let mut reply = Message::new(Role::Assistant, "hi".into());
@@ -622,7 +621,7 @@ mod tests {
         m.tools = tools.clone();
         m.tools[0].output = "red".into();
         let o = Options { port: 1, model: "m".into(), system: String::new(), temperature: 0.7, thinking: Thinking::Low, thinking_budget: 0,
-            sampling: Sampling::default(), web: true, files: PathBuf::new() };
+            sampling: Sampling::default(), tools: crate::web::tools(), files: PathBuf::new() };
         let b = body(&o, &[m]);
         assert_eq!(b["messages"][0]["tool_calls"][0]["function"], json!({"name": "web_search", "arguments": "{\"query\":\"fox\"}"}));
         assert_eq!(b["messages"][1], json!({"role": "tool", "tool_call_id": "c1", "content": "red"}));

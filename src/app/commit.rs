@@ -117,7 +117,7 @@ impl App {
             thinking: Thinking::Off,
             thinking_budget: 0,
             sampling: Sampling { max_tokens: LONGEST, ..Default::default() },
-            web: false,
+            tools: Vec::new(),
             files: self.paths.files(),
         };
         let question = Message::new(Role::User, format!("{ASK}\n\n{about}"));

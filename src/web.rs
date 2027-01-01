@@ -31,18 +31,18 @@ pub fn is_web(tool: &str) -> bool {
 }
 
 /// The tools for a chat request.
-pub fn tools() -> Value {
+pub fn tools() -> Vec<Value> {
     let tool = |name: &str, about: &str, properties: Value, required: &str| {
         json!({"type": "function", "function": {"name": name, "description": about,
             "parameters": {"type": "object", "properties": properties, "required": [required]}}})
     };
-    json!([
+    vec![
         tool(SEARCH, "Search the web. Gives the best pages with their address and the parts that fit.",
             json!({"query": {"type": "string", "description": "what to look for, in a few words or a sentence"}}), "query"),
         tool(READ, "Read a page of the web as text.",
             json!({"url": {"type": "string", "description": "the full address, usually from a search"},
                 "offset": {"type": "integer", "description": "the character to go on from, for a long page"}}), "url"),
-    ])
+    ]
 }
 
 /// What the model has to know to use them well. It does not know the date.

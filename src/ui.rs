@@ -434,7 +434,9 @@ impl<'a> Button<'a> {
             if self.kind == Kind::Dot {
                 p.circle_filled(pos2(rect.center().x, rect.bottom() - 2.0), 1.5, fade(ink));
             }
-            let mut x = rect.left() + pad.x;
+            // A switch has its word in the middle, and a line of a menu at its start.
+            let free = if matches!(self.kind, Kind::On | Kind::Small) { (rect.width() - natural.x).max(0.0) / 2.0 } else { 0.0 };
+            let mut x = rect.left() + pad.x + free;
             let icon_at = |x: f32| Rect::from_center_size(pos2(x + icon / 2.0, rect.center().y), vec2(icon, icon));
             if let Some(i) = self.icon {
                 i.paint(p, icon_at(x), fade(ink));

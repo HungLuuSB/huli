@@ -3,7 +3,9 @@
 use super::rail::{Side, dot, head, note, rail_button};
 use super::view::{divider, heading};
 use super::App;
-use crate::extensions::{Drawing, Entry, Extension, Item, Own, Place, Running, Sound, Style, Timed};
+use crate::agent::Question;
+use crate::extensions::{Drawing, Entry, Extension, Item, Offer, Own, Place, Running, Sound, Style, Timed};
+use crate::store::Access;
 use crate::theme::{bold, regular, t};
 use crate::ui::{Icon, Kind, button, draw, elided, icon_button, input, panel, text};
 use eframe::egui::{
@@ -19,6 +21,19 @@ pub fn paint(icon: &Drawing, painter: &Painter, rect: Rect, color: egui::Color32
         return Icon::Piece.paint(painter, rect, color);
     }
     draw(icon.iter().map(Vec::as_slice), painter, rect, color);
+}
+
+/// How long an extension may take for what the model wants.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// One use of a tool that an extension works on.
+pub struct Call {
+    key: String,
+    /// The reply that waits for it, and its question.
+    active: u64,
+    question: String,
+    extension: String,
+    until: Instant,
 }
 
 impl App {
@@ -47,8 +62,61 @@ impl App {
         self.extensions.all.iter().filter(|e| self.config.extensions.contains(&e.id))
     }
 
+    /// The tools of the extensions that the model may use.
+    pub fn offered(&self) -> Vec<Offer> {
+        let mut all: Vec<Offer> = Vec::new();
+        for e in self.turned_on().filter(|e| self.running.get(&e.id).is_some_and(|r| r.shown.lock().unwrap().ended.is_none())) {
+            let new = e.offers().filter(|o| self.config.extension_tools.contains(&o.key()));
+            all.extend(new.filter(|o| all.iter().all(|other| other.name != o.name)).collect::<Vec<_>>());
+        }
+        all
+    }
+
+    /// Lets an extension do what the model wants.
+    pub fn call_tool(&mut self, q: &Question) {
+        let Some(offer) = self.offered().into_iter().find(|o| o.name == q.tool) else {
+            return self.brought(&q.id, Err("this tool is switched off".into()));
+        };
+        let (Some(a), Some(r)) = (&self.active, self.running.get(&offer.of)) else { return };
+        let (active, input) = (a.id, if q.input.is_object() { q.input.clone() } else { json!({}) });
+        self.next_id += 1;
+        let key = self.next_id.to_string();
+        r.tell(json!({"event": "tool", "id": offer.tool.name, "call": key, "input": input}));
+        self.calls.push(Call { key, active, question: q.id.clone(), extension: offer.of, until: Instant::now() + PATIENCE });
+        // So that somebody looks when it does not answer.
+        self.events.ctx.request_repaint_after(PATIENCE + Duration::from_millis(100));
+    }
+
+    /// Gives the model what the extensions have brought.
+    fn hear_tools(&mut self) {
+        let now = self.active.as_ref().map(|a| a.id);
+        let mut done = Vec::new();
+        for r in self.running.values() {
+            done.append(&mut r.shown.lock().unwrap().answers);
+        }
+        let mut all = Vec::new();
+        self.calls.retain(|c| {
+            if now != Some(c.active) {
+                return false;
+            }
+            let here = self.running.get(&c.extension).is_some_and(|r| r.shown.lock().unwrap().ended.is_none());
+            let result = match done.iter().position(|(key, _)| *key == c.key) {
+                Some(i) => done.swap_remove(i).1,
+                None if !here => Err("the extension does not run any more".into()),
+                None if Instant::now() >= c.until => Err("the extension did not answer within a minute".into()),
+                None => return true,
+            };
+            all.push((c.question.clone(), result));
+            false
+        });
+        for (question, result) in all {
+            self.brought(&question, result);
+        }
+    }
+
     /// Takes what the extensions have said to the user.
     pub fn hear_extensions(&mut self) {
+        self.hear_tools();
         let (mut insert, mut said) = (String::new(), None);
         let mut open = None;
         for (id, r) in &self.running {
@@ -358,16 +426,16 @@ impl App {
         self.watch_own(ui);
         let t = t();
         heading(ui, "extensions");
-        text(ui, "an extension adds an icon with a panel or a page of its own, and commands for the message box", t.small, t.muted);
+        text(ui, "an extension adds an icon with a panel or a page of its own, commands for the message box, and tools for the model", t.small, t.muted);
         text(
             ui,
             "it is a program that can do everything you can do, such as read your files and use the internet. huli tells it \
-             nothing about your chats. turn on only what you trust",
+             nothing about your chats. only a tool that you turn on gets what the model writes to it. turn on only what you trust",
             t.small,
             t.warning,
         );
         ui.add_space(8.0);
-        let mut change = None;
+        let (mut change, mut switch) = (None, None);
         ui.spacing_mut().item_spacing.y = 0.0;
         for e in &self.extensions.all {
             let on = self.config.extensions.contains(&e.id);
@@ -397,6 +465,34 @@ impl App {
                     }
                 });
             });
+            if on && !e.tools.is_empty() {
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(28.0);
+                    let asks = self.config.access != Access::Full;
+                    text(ui, if asks { "tools for the model, which asks you before it uses one" } else { "tools for the model, without asking, because the access is full" }, t.small, if asks { t.muted } else { t.warning });
+                });
+            }
+            for o in e.offers().filter(|_| on) {
+                let used = self.config.extension_tools.contains(&o.key());
+                ui.horizontal(|ui| {
+                    ui.add_space(28.0);
+                    let room = ui.available_width() - 58.0;
+                    let (r, hover) = ui.allocate_exact_size(vec2(room, 26.0), Sense::hover());
+                    for (x, width, what, color) in [(0.0, 82.0, &o.tool.name, if used { t.ink } else { t.muted }), (90.0, room - 90.0, &o.tool.about, t.muted)] {
+                        let g = elided(ui, what, regular(t.small), color, width);
+                        ui.painter().galley(pos2(r.left() + x, r.center().y - g.size().y / 2.0).round(), g, color);
+                    }
+                    hover.on_hover_text(format!("{}\n\nabout {} tokens in every request", o.tool.about, o.tokens()));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (what, kind) = if used { ("on", Kind::On) } else { ("off", Kind::Small) };
+                        let name = format!("tool {} of {}: {what}", o.tool.name, e.name);
+                        if button(what).named(&name).width(46.0).kind(kind).show(ui).on_hover_text("whether the model may ask to use it").clicked() {
+                            switch = Some(o.key());
+                        }
+                    });
+                });
+            }
             ui.add_space(12.0);
         }
         ui.spacing_mut().item_spacing.y = 6.0;
@@ -422,6 +518,14 @@ impl App {
         });
         if let Some(id) = change {
             self.turn_extension(&id);
+        }
+        if let Some(key) = switch {
+            let mut config = self.config.clone();
+            match config.extension_tools.iter().position(|k| *k == key) {
+                Some(i) => drop(config.extension_tools.remove(i)),
+                None => config.extension_tools.push(key),
+            }
+            self.set_config(config);
         }
     }
 

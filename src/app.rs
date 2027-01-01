@@ -14,7 +14,7 @@ mod view;
 use crate::agent::{self, Agent, Answer, Question, Task};
 use crate::complete::{self, Found};
 use crate::editor;
-use crate::extensions::{Extensions, Running};
+use crate::extensions::{Extensions, Offer, Running};
 use crate::files::{self, File, Source};
 use crate::git::{self, Change, Git};
 use crate::notes::{self, Note};
@@ -348,6 +348,8 @@ pub struct App {
     deleted: HashMap<u64, String>,
     skills: Skills,
     presets: Presets,
+    /// What the extensions do for the model right now.
+    calls: Vec<extension::Call>,
     extensions: Extensions,
     /// Those that are turned on, by their folders.
     running: BTreeMap<String, Running>,
@@ -411,6 +413,7 @@ impl App {
             deleted: HashMap::new(),
             skills: Skills::default(),
             presets: Presets::default(),
+            calls: Vec::new(),
             extensions: Extensions::default(),
             running: BTreeMap::new(),
             problem,
@@ -1385,11 +1388,12 @@ impl App {
         }
         while let Some(w) = self.waiting.pop_front() {
             let config = self.config_for(Some(&w.chat));
+            let offered = self.offered();
             let Some(chat) = self.chats.iter_mut().find(|c| c.id == w.chat) else { continue };
             if let Some(folder) = chat.folder.clone() {
                 return self.start_agent(w, folder);
             }
-            let mut options = options(&config, &self.snapshot, &self.paths, chat);
+            let mut options = options(&config, &offered, &self.snapshot, &self.paths, chat);
             // A full context is made smaller first, and the question keeps its place in the queue.
             let full = w.compact.is_none() && full(chat, self.config.auto_compact, self.snapshot.ctx);
             let wish = w.compact.clone().or(full.then(String::new));
@@ -1464,8 +1468,10 @@ impl App {
         let undo = turn.map(|t| self.paths.undo(&w.chat).join(t.to_string()));
         let job = self.job(folder, self.paths.session(&w.chat), task, Some(&w.chat));
         let job = match w.part {
-            Part::Judge => agent::Job { helper: true, changes: true, web: false, memory: self.config.remembered(), ..job },
-            part => agent::Job { undo, alone: part.is_task(), ..job },
+            Part::Judge => agent::Job { helper: true, changes: true, web: false, memory: self.config.remembered(), tools: Vec::new(), ..job },
+            // Nobody is there to allow the tools of extensions.
+            part if part.is_task() => agent::Job { undo, alone: true, tools: Vec::new(), ..job },
+            _ => agent::Job { undo, ..job },
         };
         self.next_id += 1;
         self.active = Some(Active {
@@ -1514,6 +1520,8 @@ impl App {
             temperature: c.temperature,
             sampling: c.sampling.clone(),
             web: c.web,
+            // A helper only reads.
+            tools: if chat.is_some() { self.offered() } else { Vec::new() },
             memory: chat.map(|id| self.told(id)).unwrap_or_default() + &c.remembered(),
             alone: false,
             check: c.check_changes,
@@ -1976,6 +1984,10 @@ impl App {
             a.web.push(web::start(helper.map_or(a.id, |h| h.id), q.id, &q.tool, &q.input, &self.config.search_address, self.events.clone()));
             return;
         }
+        if !agent::is_own(&q.tool) && answer != Answer::Deny {
+            a.sent = Instant::now();
+            return self.call_tool(&q);
+        }
         if answer == Answer::Sandbox {
             a.sandboxed.insert(q.call.clone());
         }
@@ -1988,6 +2000,7 @@ impl App {
     /// The model of a chat wants to use tools. The reply goes on when all of them are done.
     fn use_tools(&mut self) {
         self.tally();
+        let offered = self.offered();
         let Some(a) = &mut self.active else { return };
         let Some(chat) = self.chats.iter().find(|c| c.id == a.chat) else { return };
         a.first = None;
@@ -2001,7 +2014,7 @@ impl App {
             let mut q = Question::online(t);
             q.known = named(chat, &q);
             match () {
-                _ if !web::is_web(&t.name) => refused.push((q.id, "there is no such tool")),
+                _ if !web::is_web(&t.name) && offered.iter().all(|o| o.name != t.name) => refused.push((q.id, "there is no such tool")),
                 _ if much => refused.push((q.id, "This was enough. Answer now with what you have.")),
                 _ => a.questions.push_back(q),
             }
@@ -2012,9 +2025,10 @@ impl App {
         self.decide();
     }
 
-    /// A tool for the web is done.
+    /// A tool of Huli or an extension is done.
     fn brought(&mut self, id: &str, result: Result<String, String>) {
         let config = self.config_for(self.active.as_ref().map(|a| a.chat.as_str()));
+        let offered = self.offered();
         let Some(a) = &mut self.active else { return };
         if let Work::Agent(agent) = &a.work {
             return agent.result(id.to_owned(), result);
@@ -2030,7 +2044,7 @@ impl App {
         }
         // Back to the model with what they brought.
         self.disk.save(chat);
-        let options = options(&config, &self.snapshot, &self.paths, chat);
+        let options = options(&config, &offered, &self.snapshot, &self.paths, chat);
         let history = chat.sent().to_vec();
         chat.messages.push(Message::new(Role::Assistant, String::new()));
         a.work = Work::Chat { _request: Request::start(a.id, options, history, self.events.clone()) };
@@ -2660,7 +2674,7 @@ fn named(chat: &Chat, q: &Question) -> bool {
 }
 
 /// What a request for this chat needs besides its messages.
-fn options(config: &Config, server: &Snapshot, paths: &Paths, chat: &Chat) -> Options {
+fn options(config: &Config, offered: &[Offer], server: &Snapshot, paths: &Paths, chat: &Chat) -> Options {
     let mut system = config.system_prompt.trim().to_owned() + &config.remembered();
     if config.web {
         system += &format!("\n\n{}", web::instructions());
@@ -2668,6 +2682,8 @@ fn options(config: &Config, server: &Snapshot, paths: &Paths, chat: &Chat) -> Op
     if let Some(c) = &chat.compact {
         system += &format!("\n\nSummary of the conversation so far:\n{}", c.summary);
     }
+    let mut tools = if config.web { web::tools() } else { Vec::new() };
+    tools.extend(offered.iter().map(Offer::function));
     Options {
         port: config.port,
         model: server.model.clone(),
@@ -2676,7 +2692,7 @@ fn options(config: &Config, server: &Snapshot, paths: &Paths, chat: &Chat) -> Op
         thinking: config.thinking.closest(&server.levels),
         thinking_budget: config.thinking_budget,
         sampling: config.sampling.clone(),
-        web: config.web,
+        tools,
         files: paths.files(),
     }
 }

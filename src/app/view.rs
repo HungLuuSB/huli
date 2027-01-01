@@ -584,7 +584,7 @@ impl App {
                     if self.view.mode == Mode::Code {
                         self.start_session(ui, if middle { 0.12 } else { 0.22 });
                     } else {
-                        welcome(ui, if middle { 0.24 } else { 0.36 }, &self.greeting(), self.privacy());
+                        welcome(ui, if middle { 0.24 } else { 0.36 }, &self.greeting(), &self.privacy());
                     }
                     if middle {
                         ui.add_space(22.0);
@@ -699,12 +699,15 @@ impl App {
         greeting::line(&Local::now(), &self.config.user_name, self.view.greeting)
     }
 
-    fn privacy(&self) -> &'static str {
-        match (self.config.web, self.config.search_address.trim().is_empty()) {
-            (false, _) => "Nothing you type leaves this computer.",
+    fn privacy(&self) -> String {
+        let tools = if self.offered().is_empty() { "" } else { " Your extensions get what the model writes to their tools." };
+        let web = match (self.config.web, self.config.search_address.trim().is_empty()) {
+            (false, _) if tools.is_empty() => "Nothing you type leaves this computer.",
+            (false, _) => "The web is off.",
             (_, true) => "The web is on: searches and page addresses go to exa.ai.",
             _ => "The web is on: searches go to your SearXNG server.",
-        }
+        };
+        format!("{web}{tools}")
     }
 
     fn web_switch(&mut self, ui: &mut Ui) {
@@ -2141,6 +2144,7 @@ impl App {
             true => short(Path::new(&q.path)),
             false => q.name.clone(),
         };
+        let offer = self.offered().into_iter().find(|o| o.name == q.tool);
         let (what, session) = match q.tool.as_str() {
             "bash" => ("run this command".to_owned(), "only this exact command"),
             web::SEARCH => ("search the web for".to_owned(), "every search"),
@@ -2148,9 +2152,13 @@ impl App {
             "write" if q.exists => (format!("replace {place}"), "every change inside this project"),
             "write" => (format!("create {place}"), "every change inside this project"),
             "edit" => (format!("change {place}"), "every change inside this project"),
+            tool if !agent::is_own(tool) => match &offer {
+                Some(o) => (format!("use “{}” of {}", o.tool.name, o.extension), "every use of this tool"),
+                None => (format!("use {tool}"), "every use of this tool"),
+            },
             tool => (format!("{tool} {place}"), "only this tool in this place"),
         };
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = offer.iter().map(|o| o.tool.about.clone()).collect();
         if q.helper {
             notes.push("for the helper".into());
         }
@@ -2576,7 +2584,7 @@ impl App {
         let t = t();
         heading(ui, "tools");
         let access = self.config.access;
-        let mut about = format!("what the model can do in code mode, with access {}. a chat only has the two for the web", access.name());
+        let mut about = format!("what the model can do in code mode, with access {}. a chat only has the two for the web, and those of extensions", access.name());
         if access != Access::Full {
             about += ". the tools for files also ask when a file is outside of the project";
         }
@@ -2591,6 +2599,10 @@ impl App {
                 _ => t.ink,
             };
             tool_row(ui, name, about, standing, color);
+        }
+        for o in self.offered() {
+            let standing = rules::standing(&o.name, &self.config, self.view.sandbox);
+            tool_row(ui, &o.tool.name, &format!("{}: {}", o.extension, o.tool.about), standing, t.ink);
         }
         ui.spacing_mut().item_spacing.y = 6.0;
         divider(ui);
@@ -2778,6 +2790,7 @@ impl App {
                     Page::Extensions => {
                         self.extension_settings(ui);
                         c.extensions = self.config.extensions.clone();
+                        c.extension_tools = self.config.extension_tools.clone();
                     }
                     Page::Extension(id) => self.settings_of(ui, &id),
                     Page::Server => {
@@ -3967,7 +3980,9 @@ fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
         ASK => (get("question").to_owned(), String::new()),
         web::SEARCH => (get("query").to_owned(), String::new()),
         web::READ => (get("url").to_owned(), String::new()),
-        _ => (tool.args.to_string(), String::new()),
+        "" => (tool.args.to_string(), String::new()),
+        // One of an extension.
+        _ => (agent::input_of(&tool.args).replace('\n', ", "), String::new()),
     }
 }
 
@@ -4047,7 +4062,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     let end = note.chars().count() as f32 * t.small * 0.62;
     put(&note, regular(t.small), color, r.right() - end - 10.0, end + 4.0);
     let x = r.left() + 26.0;
-    let x = x + put(name, regular(t.small), t.accent, x, 120.0) + 9.0;
+    let x = x + put(name, regular(t.small), t.accent, x, 260.0) + 9.0;
     put(what.lines().next().unwrap_or_default(), regular(t.small), t.ink, x, r.right() - end - 24.0 - x);
     if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !shown.remove(&tool.id) {
         shown.insert(tool.id.clone());
@@ -4070,7 +4085,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     // The box, and what its button copies.
     let ((place, more), copied) = match () {
         _ if open && !changes.is_empty() => (notes.diff(ui, &what, &changes, height), ""),
-        _ if open && tool.done && (tool.name == HELPER || tool.name == ASK || web::is_web(&tool.name)) => {
+        _ if open && tool.done && (tool.name == HELPER || tool.name == ASK || web::is_web(&tool.name) || !agent::is_own(&tool.name) && tool.name != RUN) => {
             // Text, not code: its lines are broken.
             let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();
             (markdown::diff_box(ui, &lines, height), tool.output.as_str())

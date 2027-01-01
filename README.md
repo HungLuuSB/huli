@@ -141,6 +141,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 **Extensions**
 
 - Add your own icon with a panel or a whole page, and your own commands, with a small program in any language. [EXTENSIONS.md](EXTENSIONS.md) shows how
+- An extension can give tools to the model, if you allow it: "play something calm" in a chat is enough
 - [Huli player](https://github.com/HungLuuSB/huli-player) is one of them: music from YouTube Music that starts at once, with lyrics that follow the song, and a small dock below the list of chats
 
 ## Benchmarks
@@ -452,6 +453,10 @@ or start a program. Still, read the instructions in one from someone else before
 Put the folder of an extension into `~/.config/huli/extensions`, and turn it on in the settings, on the "extensions" page. It
 adds an icon at the side. An extension is a program that can do everything you can do, so turn on only what you trust. Huli tells
 it nothing about your chats.
+
+An extension can also have tools for the model, such as "play" or "what plays now". Each one is off until you turn it on, on the same page,
+because the model then writes to the extension, and because every tool takes some of the context. Huli asks you before the model uses
+one, except with the access "full". Tasks and helpers don't get them.
 
 For example, [Huli player](https://github.com/HungLuuSB/huli-player) plays music from YouTube Music:
 

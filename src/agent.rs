@@ -6,6 +6,7 @@
 
 use crate::app::{Event, Events};
 use crate::diff;
+use crate::extensions::Offer;
 use crate::files::{self, File};
 use crate::git;
 use crate::server;
@@ -43,6 +44,18 @@ pub const ABOUT: [(&str, &str); 11] = [
     (web::SEARCH, "searches the web"),
     (web::READ, "reads a page of the web"),
 ];
+/// Whether this is a tool of Huli, and not one of an extension.
+pub fn is_own(tool: &str) -> bool {
+    ABOUT.iter().any(|(name, _)| *name == tool)
+}
+
+/// What a tool of an extension was given, one thing in each line.
+pub fn input_of(input: &Value) -> String {
+    let plain = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+    let all = input.as_object().into_iter().flatten().map(|(key, v)| format!("{key}: {}", plain(v)));
+    all.collect::<Vec<_>>().join("\n")
+}
+
 /// Instead of the agent's own instructions, which are long and point to its manual.
 const PROMPT: &str = "You are Huli, a coding assistant in the user's project folder. Search with grep or find \
     first, then read only the parts you need. Do not guess what a file contains. A read file shows \
@@ -119,6 +132,8 @@ pub struct Job {
     pub sampling: Sampling,
     /// Offer the tools for the web, which ask Huli to do the work.
     pub web: bool,
+    /// Tools of extensions, which ask Huli too.
+    pub tools: Vec<Offer>,
     /// What the user wants the model to know, to follow the instructions.
     pub memory: String,
     /// Nobody is there to answer: this is a task from the queue.
@@ -241,6 +256,11 @@ impl Question {
                     diff::place(&mut part, q.at.get(i).copied().unwrap_or(0));
                     q.lines.extend(part);
                 }
+            }
+            // A tool of an extension, which may have no input at all.
+            tool if !is_own(tool) => {
+                q.lines = input_of(&q.input).lines().map(|l| (' ', l.to_owned())).collect();
+                return q;
             }
             _ => return q,
         }
@@ -472,6 +492,11 @@ fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
     if job.web {
         tools += &format!(",{},{}", web::SEARCH, web::READ);
         prompt += &format!("\n\n{}", web::instructions());
+    }
+    if !job.tools.is_empty() {
+        job.tools.iter().for_each(|t| tools += &format!(",{}", t.name));
+        let all: Vec<Value> = job.tools.iter().map(|t| json!({"name": t.name, "about": t.about(), "input": t.schema()})).collect();
+        c.env("HULI_TOOLS", json!(all).to_string());
     }
     if job.alone {
         prompt += &format!("\n\n{ALONE}");
