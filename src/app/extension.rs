@@ -877,6 +877,14 @@ impl Pen<'_> {
                     self.click(id);
                 }
             }
+            Item::Markdown { blocks } => {
+                // Long lines are hard to read.
+                let width = ui.available_width().min(t.column);
+                ui.allocate_ui(vec2(width, 0.0), |ui| {
+                    ui.set_width(width);
+                    crate::markdown::show(ui, blocks);
+                });
+            }
             Item::Image { file, size, id, title, note, round } => {
                 // The sound needs a circle. Without it, the picture stays as large, so that nothing jumps when the ring comes.
                 let round = *size <= 1.0 && (*round || self.heard.is_some());

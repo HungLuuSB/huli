@@ -48,6 +48,7 @@ It shows up on the "extensions" page right away. When you change `extension.json
 change in the program itself, turn the extension off and on.
 
 [Huli player](https://github.com/HungLuuSB/huli-player) is a longer example with a page: a small client for YouTube Music.
+[Huli notes](https://github.com/HungLuuSB/huli-notes) is a shorter one, which searches a folder and shows Markdown.
 
 To share an extension, publish its folder. Others put it into `~/.config/huli/extensions`, for example with `git clone`.
 
@@ -71,7 +72,7 @@ One JSON object in each line of its standard input.
 
 | Line | When |
 |---|---|
-| `{"event": "start", "version": 3}` | first. Huli 0.5.0 says 2, and 0.7.0 says 3. Parts marked with ² need at least this version: an older Huli refuses `lines`, and ignores the other keys |
+| `{"event": "start", "version": 3}` | first. Huli 0.5.0 says 2, and 0.7.0 says 3. Parts marked with ² need at least this version: an older Huli refuses `lines` and `markdown`, and ignores the other keys |
 | `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
 | `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
 | `{"event": "change", "id": "…", "value": …}` | a slider was moved, or the text of an input has changed |
@@ -110,6 +111,7 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | Part | Keys |
 |---|---|
 | `text` | `text`, and `style`: `heading` for the top of a page, `title` for a section, `dim` or `error`. With an `id`, it can be clicked |
+| `markdown` | `text` with headings, lists, tables, code and links, drawn as in a chat, from Huli 0.7.0 on |
 | `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked. A `size` up to 1 is a share of the room that is left ², with `title` and `note` below it. Nothing scrolls around such a picture, and with `"round": true` it is a circle, from Huli 0.6.0 on |
 | `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one. With `"dot": true` ², a dot shows that, and not a border. With `"main": true` ², it is a full circle |
 | `row` | `items`: parts next to each other, and `align`: `start`, `center` or `end` |

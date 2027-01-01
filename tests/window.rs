@@ -1327,10 +1327,10 @@ fn a_running_command_shows_its_output() {
     let mut w = Window::project("session-live", port, None);
     w.say("start digging");
     w.see("9 m");
-    assert!(w.shows("2 m") && !w.shows("1 m"), "only the last lines");
+    assert!(w.shows("2 m\n3 m") && !w.shows("1 m\n2 m"), "only the last lines");
     assert!(w.shows("running bash"));
     w.click("bash dig");
-    w.see("1 m");
+    w.see("1 m\n2 m");
     w.click("stop");
     w.see("stopped");
     w.until("the agent to end", |h| h.query_by_label("stop").is_none());
@@ -3948,7 +3948,7 @@ while read -r e; do
     esac
     echo '{"show": [{"type": "text", "text": "foxes: '$n'"}, {"type": "slider", "id": "warm", "value": 2, "max": 10},
         {"type": "row", "items": [{"type": "button", "id": "more", "text": "one more"}, {"type": "button", "id": "bad", "icon": "close"}]},
-        {"type": "input", "id": "name", "hint": "name"}, {"type": "list", "id": "all", "items": [{"id": "f1", "text": "red fox"}]}]}' | tr -d '\n'
+        {"type": "markdown", "text": "a **grey** fox"}, {"type": "input", "id": "name", "hint": "name"}, {"type": "list", "id": "all", "items": [{"id": "f1", "text": "red fox"}]}]}' | tr -d '\n'
     echo
 done"#;
     std::fs::write(folder.join("den.sh"), script).unwrap();
@@ -3970,6 +3970,7 @@ done"#;
     w.click("den");
     got(&mut w, r#"{"event":"open"}"#);
     w.see("foxes: 0");
+    w.see("a grey fox");
     w.click("one more");
     w.see("foxes: 1");
     w.see("something new");

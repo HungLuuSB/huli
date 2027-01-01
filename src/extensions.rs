@@ -4,8 +4,9 @@
 //! what the user does to its input, and reads what to show from its output, one JSON object in
 //! each line. Huli draws everything itself, and tells an extension nothing about the chats.
 
+use crate::markdown::{self, Block};
 use eframe::egui;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -17,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// What Huli can do. 2 has lines with times, and pictures that fill the page. 3 has tools for the model.
+/// What Huli can do. 2 has lines with times, and pictures that fill the page. 3 has tools for the model, and Markdown.
 const VERSION: u32 = 3;
 /// So many tools are enough for one extension. Each takes room in the context.
 const MOST_TOOLS: usize = 16;
@@ -245,6 +246,11 @@ pub enum Item {
         #[serde(default)]
         id: String,
     },
+    /// A longer text with headings, lists, tables and code, as in a chat.
+    Markdown {
+        #[serde(rename = "text", deserialize_with = "blocks")]
+        blocks: Vec<Block>,
+    },
     /// A picture file, as a square. A size up to 1 is a share of the room that is left, in the middle of it,
     /// with a title and a note below.
     Image {
@@ -346,6 +352,11 @@ pub enum Item {
         below: Vec<Item>,
     },
     Line,
+}
+
+/// Read once, when it comes, and not for every picture of the window.
+fn blocks<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Block>, D::Error> {
+    String::deserialize(d).map(|text| markdown::parse(&text))
 }
 
 impl Item {

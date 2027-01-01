@@ -458,10 +458,12 @@ An extension can also have tools for the model, such as "play" or "what plays no
 because the model then writes to the extension, and because every tool takes some of the context. Huli asks you before the model uses
 one, except with the access "full". Tasks and helpers don't get them.
 
-For example, [Huli player](https://github.com/HungLuuSB/huli-player) plays music from YouTube Music:
+Two that are ready to use: [Huli player](https://github.com/HungLuuSB/huli-player) plays music from YouTube Music, and
+[Huli notes](https://github.com/HungLuuSB/huli-notes) searches and shows your own notes, and lets the model find an answer in them:
 
 ```sh
 git clone https://github.com/HungLuuSB/huli-player ~/.config/huli/extensions/huli-player
+git clone https://github.com/HungLuuSB/huli-notes ~/.config/huli/extensions/huli-notes
 ```
 
 [EXTENSIONS.md](EXTENSIONS.md) shows how to write your own.
