@@ -1,0 +1,42 @@
+# Builds the program for a release, on an older Linux, so that it runs on newer ones too.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release that gets the program, such as v0.3.0
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release --locked
+      - name: Pack it, so that it can be unpacked into ~/.local
+        run: |
+          install -Dm755 target/release/huli pack/bin/huli
+          install -Dm644 assets/huli.desktop pack/share/applications/huli.desktop
+          install -Dm644 assets/huli.svg pack/share/icons/hicolor/scalable/apps/huli.svg
+          install -Dm644 LICENSE pack/share/licenses/huli/LICENSE
+          tar -C pack --owner=0 --group=0 -czf huli-x86_64-linux.tar.gz bin share
+          sha256sum huli-x86_64-linux.tar.gz > huli-x86_64-linux.tar.gz.sha256
+          cat huli-x86_64-linux.tar.gz.sha256
+      - name: Add it to the release
+        run: |
+          # The release may be written a moment after its tag.
+          for i in $(seq 30); do gh release view "$TAG" > /dev/null 2>&1 && break; sleep 10; done
+          gh release upload "$TAG" huli-x86_64-linux.tar.gz huli-x86_64-linux.tar.gz.sha256 --clobber

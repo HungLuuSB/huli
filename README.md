@@ -176,7 +176,14 @@ sudo pacman -S --needed git rust curl fontconfig ttf-jetbrains-mono-nerd ripgrep
 | `curl` | web search |
 | `poppler`, `grim` and `slurp`, `ffmpeg` | optional: PDFs, screenshots, videos |
 
-**2. Build and install Huli** for your user, without root:
+**2. Install Huli** for your user, without root. This gets the ready-made program, for 64-bit Intel and AMD computers:
+
+```sh
+mkdir -p ~/.local
+curl -L https://github.com/HungLuuSB/huli/releases/latest/download/huli-x86_64-linux.tar.gz | tar -xz -C ~/.local
+```
+
+It needs glibc 2.35 or newer, as in Ubuntu 22.04, Debian 12 and everything after them. Or build it yourself, which takes a minute or two:
 
 ```sh
 git clone https://github.com/HungLuuSB/huli
@@ -192,10 +199,10 @@ You can also start the server yourself, and Huli finds it:
 rustingstrata serve --gpu --addr 127.0.0.1:8080 --ctx 32768 --model /path/to/model.gguf
 ```
 
-To update, run `git pull` and `./install.sh` again. To uninstall:
+To update, do step 2 again, or run `git pull` and `./install.sh` if you have built it yourself. To uninstall:
 
 ```sh
-rm ~/.local/bin/huli ~/.local/share/applications/huli.desktop \
+rm -rf ~/.local/bin/huli ~/.local/share/licenses/huli ~/.local/share/applications/huli.desktop \
    ~/.local/share/icons/hicolor/scalable/apps/huli.svg
 ```
 
@@ -205,7 +212,6 @@ Your settings and chats stay in `~/.config/huli` and `~/.local/share/huli` until
 
 - Huli is made for RustingStrata and uses its own pages for the state and the models. Other servers are not supported.
 - The server answers one request at a time, so a second chat waits for the first.
-- There is no ready-made program to download yet. Building it takes a minute or two.
 - A command that you allow can do what you can do, also use the internet. In "auto" the sandbox prevents that, but a
   command can still read your files, and change or delete those of the project.
 - A local model makes mistakes. Commit your work before you let it change files.
