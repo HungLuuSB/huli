@@ -279,7 +279,7 @@ pauses when you stop or deny something, or when the model is stuck.
 The list icon at the side, or `/tasks`, opens the page for tasks. Write one and press Enter, or paste a list with `-` before each.
 "start tasks" lets the model do them one after the other. Small ones with a clear end work best.
 
-- **Each task has its own copy of the project**, made by git from your last commit. What you have not committed is not in it. Files that git
+- **Each task has its own copy of the project**, made from your files as they are now, so you don't have to commit first. Files that git
   ignores come along when the disk can share them (btrfs, XFS), otherwise only `.venv`, `venv` and `node_modules`.
 - **Nobody is asked.** The model may change everything in its copy. Commands run in the sandbox, without internet. What it may not do is
   refused, and it says so in its report. It can only search the web when that is switched on.
@@ -287,7 +287,8 @@ The list icon at the side, or `/tasks`, opens the page for tasks. Write one and 
   it is done. If the task broke it, the model gets the output and up to two more tries.
 - **Then it is yours.** A click on a task shows the conversation and every change. You can also write what should be different. "keep" brings the
   changes into your project, without a commit, and "undo" takes them back. When you have changed other lines of the same files since, both stay. When it is
-  the same place, Huli names the file and changes nothing.
+  the same place, your files stay as they are, and the model first brings both versions together in the copy. The check runs again, and you
+  look at it once more before you keep it.
 
 Your own chats go first. A task ends after an hour at the latest, and the tasks pause when two in a row fail. After a start of Huli they
 wait until you start them again. Tasks need a git repository with a commit, and the check needs `bubblewrap`.

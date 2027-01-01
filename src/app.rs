@@ -105,8 +105,10 @@ pub enum Event {
     Copied(String, PathBuf, Result<(PathBuf, String), String>),
     /// What the check of a task puts out.
     Checked(u64, String, shell::Output),
-    /// The files that a task has changed.
-    Touched(String, Vec<tasks::Touched>),
+    /// The files that a task has changed, and those that still have two versions in them.
+    Touched(String, Vec<tasks::Touched>, Vec<String>),
+    /// A copy has the newest files of its project, with the changes of the task in them.
+    Renewed(String, PathBuf, Result<(String, tasks::Clashes), String>),
     /// The result of a task was taken over into the project.
     Kept(String, Result<tasks::Kept, String>),
 }
@@ -492,7 +494,8 @@ impl App {
                 Event::About(project, can, guess) => self.about_project(project, can, guess),
                 Event::Copied(id, project, copy) => self.copied(&id, project, copy),
                 Event::Checked(number, id, output) => self.checked(number, &id, output),
-                Event::Touched(id, files) => self.touched(&id, files),
+                Event::Touched(id, files, marked) => self.touched(&id, files, &marked),
+                Event::Renewed(id, project, result) => self.renewed(&id, project, result),
                 Event::Kept(id, result) => self.kept(&id, result),
                 Event::Skills(s) => self.skills = s,
                 Event::Presets(p) => {

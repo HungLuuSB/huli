@@ -121,6 +121,9 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             }
             // What a check puts out can say how it is repaired.
             let repair = last.lines().find_map(|l| l.strip_prefix("repair: ")).filter(|_| message["role"] == "user");
+            // Takes both versions of a place.
+            let unite = (message["role"] == "user" && last.contains("<<<<<<<")).then_some("bash {\"command\": \"sed -i '/^[<=>]\\\\{7\\\\}/d' long.txt\"}");
+            let repair = repair.or(unite);
             let r = match calls.or(turn.as_deref()).or(repair) {
                 Some(calls) => use_tools(&mut c, calls.split("\nuse ").filter_map(|l| l.split_once(' '))),
                 None => stream(&mut c, &last),
@@ -4147,6 +4150,22 @@ fn the_real_agent_does_tasks_and_repairs_what_the_check_finds() {
     w.see("kept: 4 files changed in your project");
     assert_eq!(std::fs::read_to_string(den.join("long.txt")).unwrap(), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
     assert!(den.join("paws.txt").exists() && !den.join("made.txt").exists());
+
+    // None of this is committed, and the next task has it. Then both change the same line.
+    w.h.get_by_role(egui::accesskit::Role::MultilineTextInput).focus();
+    w.write(&format!("use edit {}", json!({"path": "long.txt", "edits": [{"oldText": "one\n", "newText": "uno\n"}]})));
+    w.h.key_press(Key::Enter);
+    w.click("start tasks");
+    w.see("1 file +1 -1");
+    w.see("check passed");
+    let text = std::fs::read_to_string(den.join("long.txt")).unwrap();
+    std::fs::write(den.join("long.txt"), text.replace("one", "eins")).unwrap();
+    w.click("keep");
+    w.see("with your newest changes");
+    assert!(std::fs::read_to_string(den.join("long.txt")).unwrap().starts_with("eins\n2\n"), "the project is as before");
+    w.click("keep");
+    w.see("kept: 1 file changed in your project");
+    assert!(std::fs::read_to_string(den.join("long.txt")).unwrap().starts_with("eins\nuno\n2\n"));
 
     // The real agent goes on with the session in the project.
     w.click("conversations");

@@ -3,7 +3,6 @@
 
 use super::view::{centered, heading, short, time};
 use super::{Active, App, Event, Mode, Part, Waiting, Work, announce, title};
-use crate::git::Git;
 use crate::shell::{Output, Shell};
 use crate::store::{Changed, Chat, Message, Role};
 use crate::tasks::{self, Errand, Kept, Planned, Queue, TRIES, Touched};
@@ -24,6 +23,8 @@ const NAMED: usize = 8;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Step {
     Copying,
+    /// The copy gets the newest files of the user.
+    Renewing,
     /// The check runs before the model starts, so that it is not blamed for what was broken.
     Before,
     Working,
@@ -56,6 +57,8 @@ pub struct Tasks {
     asked: HashSet<PathBuf>,
     /// Files of a result that do not fit to what the user has changed since then.
     differs: HashMap<String, Vec<String>>,
+    /// Those results, which the model brings together with the changes of the user before the next task.
+    unite: Vec<String>,
     /// Results that are being kept.
     keeping: Vec<String>,
     /// Projects of copies that go once their agent has ended.
@@ -87,6 +90,11 @@ fn minutes(seconds: u64) -> String {
     }
 }
 
+/// What happens when a result and the files of the user do not fit together.
+fn both_changed(files: &[String]) -> String {
+    format!("you changed the same place: {}. the model brings both together next, and then you can keep it", files.join(", "))
+}
+
 fn many(n: usize, what: &str) -> String {
     format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
@@ -106,6 +114,7 @@ impl App {
         let check = || format!("running the check: {}", self.check_of(id));
         match self.tasks.step(id) {
             Some(Step::Copying) => Some("making a copy of the project…".into()),
+            Some(Step::Renewing) => Some("bringing your newest files into the copy…".into()),
             Some(Step::Before) => Some(format!("{}, before anything changes…", check())),
             Some(Step::After) if !self.tasks.checks.contains_key(id) => Some("looking at the result…".into()),
             _ if self.tasks.checks.contains_key(id) => Some(format!("{}…", check())),
@@ -225,7 +234,14 @@ impl App {
 
     /// Starts the next task, when nothing else wants the model.
     pub fn next_task(&mut self) {
-        if !self.tasks.on || self.tasks.now.is_some() || self.tasks.closing {
+        if self.tasks.now.is_some() || self.tasks.closing {
+            return;
+        }
+        if !self.tasks.unite.is_empty() && self.snapshot.online() && !self.reloading {
+            let id = self.tasks.unite.remove(0);
+            return self.renew(&id);
+        }
+        if !self.tasks.on {
             return;
         }
         let Some(project) = self.tasks.saved.waiting.first().map(|p| p.project.clone()) else {
@@ -262,6 +278,45 @@ impl App {
             let copy = tasks::copy(&project, &to);
             events.send(Event::Copied(id, project, copy));
         });
+    }
+
+    /// Starts to bring a result together with what the user has changed since then.
+    fn renew(&mut self, id: &str) {
+        self.tasks.differs.remove(id);
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
+        let (Some(e), Some(folder)) = (&mut chat.errand, chat.folder.clone()) else { return };
+        (e.open, e.tries, e.check, e.problem) = (true, 0, None, None);
+        let (e, id, events) = (e.clone(), id.to_owned(), self.events.clone());
+        self.tasks.now = Some(Now { chat: id.clone(), step: Step::Renewing, started: Instant::now() });
+        std::thread::spawn(move || {
+            let result = tasks::renew(&folder, &e.project, &e.base, &e.made);
+            events.send(Event::Renewed(id, e.project, result));
+        });
+    }
+
+    pub fn renewed(&mut self, id: &str, project: PathBuf, result: Result<(String, tasks::Clashes), String>) {
+        let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return self.drop_copy(id, project) };
+        let Some(errand) = &mut chat.errand else { return };
+        let clashes = match result {
+            Ok((base, clashes)) => {
+                (errand.base, errand.merged) = (base, true);
+                clashes
+            }
+            Err(e) => return self.end_task(id, Some(e)),
+        };
+        // The files are others now, so the turns before cannot be undone one by one.
+        chat.messages.iter_mut().for_each(|m| m.changed = None);
+        if clashes == tasks::Clashes::default() {
+            self.touch(id);
+            self.set_step(Step::After);
+            return self.look_at(id);
+        }
+        let mut message = Message::new(Role::User, "bring my newest changes and yours together".into());
+        message.prompt = tasks::unite(&clashes);
+        chat.messages.push(message);
+        self.touch(id);
+        self.check_git();
+        self.work_on_task(id);
     }
 
     pub fn copied(&mut self, id: &str, project: PathBuf, copy: Result<(PathBuf, String), String>) {
@@ -413,11 +468,15 @@ impl App {
         let Some(chat) = self.chats.iter().find(|c| c.id == id) else { return };
         let (Some(e), Some(folder)) = (chat.errand.as_ref().filter(|e| !e.base.is_empty()), chat.folder.clone()) else { return };
         let (base, made, id, events) = (e.base.clone(), e.made.clone(), id.to_owned(), self.events.clone());
-        std::thread::spawn(move || events.send(Event::Touched(id, tasks::touched(&folder, &base, &made))));
+        std::thread::spawn(move || {
+            let files = tasks::touched(&folder, &base, &made);
+            let marked = tasks::marked(&folder, &files);
+            events.send(Event::Touched(id, files, marked));
+        });
     }
 
     /// The files of a result are known.
-    pub fn touched(&mut self, id: &str, files: Vec<Touched>) {
+    pub fn touched(&mut self, id: &str, files: Vec<Touched>, marked: &[String]) {
         let command = self.check_of(id);
         let sandbox = self.view.sandbox;
         let step = self.tasks.step(id);
@@ -429,6 +488,9 @@ impl App {
             return self.work_on_task(id);
         }
         errand.files = files;
+        if !marked.is_empty() && errand.problem.is_none() {
+            errand.problem = Some(format!("two versions are still in {}", marked.join(", ")));
+        }
         let check = !errand.files.is_empty() && errand.problem.is_none() && errand.check.is_none() && !command.is_empty() && sandbox;
         let task = step == Some(Step::After);
         if check && !self.tasks.checks.contains_key(id) && !self.is_active(id) {
@@ -447,7 +509,8 @@ impl App {
         if let Some(chat) = self.chat_mut(id) {
             chat.unread = !seen;
             if let Some(e) = &mut chat.errand {
-                (e.open, e.seconds) = (false, took);
+                e.open = false;
+                e.seconds += took;
                 e.problem = e.problem.take().or(problem);
             }
         }
@@ -465,6 +528,10 @@ impl App {
         let task = self.tasks.step(id).is_some() && !self.is_active(id);
         if !task && !self.is_prepared(id) {
             return false;
+        }
+        if self.tasks.step(id) == Some(Step::Renewing) {
+            // It takes only a moment, and half of it would be worse.
+            return true;
         }
         // Dropping the check ends it.
         self.tasks.checks.remove(id);
@@ -512,6 +579,7 @@ impl App {
         let (undo, session, events, id) = (self.paths.undo(id).with_extension("new"), self.paths.session(id), self.events.clone(), id.to_owned());
         self.tasks.keeping.push(id.clone());
         self.tasks.differs.remove(&id);
+        self.tasks.unite.retain(|u| *u != id);
         std::thread::spawn(move || {
             let kept = tasks::keep(&folder, &e.project, &e.base, &e.made, &undo);
             if matches!(kept, Ok(Kept::Done(_))) {
@@ -528,7 +596,12 @@ impl App {
         self.tasks.keeping.retain(|k| k != id);
         let files = match result {
             Ok(Kept::Done(files)) => files,
-            Ok(Kept::Differs(files)) => return drop(self.tasks.differs.insert(id.to_owned(), files)),
+            Ok(Kept::Differs(files)) => {
+                // The model brings both together, and the user looks at it again.
+                self.tasks.differs.insert(id.to_owned(), files);
+                self.tasks.unite.push(id.to_owned());
+                return self.next();
+            }
             Err(e) => return self.problem = Some(e),
         };
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) else { return };
@@ -559,7 +632,8 @@ impl App {
     pub fn delete_copy(&mut self, id: &str) {
         self.tasks.checks.remove(id);
         self.tasks.differs.remove(id);
-        let copying = self.tasks.step(id) == Some(Step::Copying);
+        self.tasks.unite.retain(|u| u != id);
+        let copying = matches!(self.tasks.step(id), Some(Step::Copying | Step::Renewing));
         self.tasks.now.take_if(|n| n.chat == id);
         let Some(project) = self.chats.iter().find(|c| c.id == id).and_then(|c| c.errand.as_ref()).map(|e| e.project.clone()) else { return };
         if self.is_active(id) {
@@ -576,7 +650,7 @@ impl App {
         }
     }
 
-    /// Does the task of a session again, from the newest commit.
+    /// Does the task of a session again, from the newest files.
     fn redo_task(&mut self, id: &str) {
         if !self.can_finish(id) {
             return;
@@ -611,7 +685,8 @@ impl App {
             _ => (None, t.muted),
         };
         let took = (e.seconds > 0).then(|| minutes(e.seconds));
-        let parts = [check, Some(files), took];
+        let merged = e.merged.then(|| "with your newest changes".to_owned());
+        let parts = [check, Some(files), merged, took];
         (parts.into_iter().flatten().collect::<Vec<_>>().join(" · "), color)
     }
 
@@ -649,8 +724,7 @@ impl App {
                 text(ui, format!("and {} more, in the list of files", e.files.len() - NAMED), t.small, t.muted);
             }
             if let Some(files) = self.tasks.differs.get(&id) {
-                let about = format!("you changed the same place since the task began: {}. your files are as before. run it again, or tell the model what is different", files.join(", "));
-                text(ui, about, t.small, t.warning);
+                text(ui, both_changed(files), t.small, t.warning);
             }
             if let Some(c) = e.check.as_ref().filter(|_| shown) {
                 let end: Vec<&str> = c.output.trim_end().lines().collect();
@@ -681,7 +755,7 @@ impl App {
         let shown = self.tasks.open.iter().position(|o| o == id);
         let mut all = match sure {
             true => vec![("throw it away", "the result goes, and its conversation", Do::Sure), ("not now", "", Do::Not)],
-            false => vec![("keep", "brings the changes into your project, without a commit", Do::Keep), ("throw away", "", Do::Away), ("run again", "starts over from your newest commit", Do::Again)],
+            false => vec![("keep", "brings the changes into your project, without a commit", Do::Keep), ("throw away", "", Do::Away), ("run again", "starts over from your files as they are now", Do::Again)],
         };
         if e.base.is_empty() {
             all.retain(|b| !matches!(b.2, Do::Keep));
@@ -767,7 +841,7 @@ impl App {
         });
         let about = "The model does them alone, one after the other, while you do something else. Each one works in its own copy of ";
         let name = project.map_or_else(|| "the project".to_owned(), |p| short(p));
-        text(ui, format!("{about}{name}, from the last commit. Your files only change when you keep a result."), t().small, t().muted);
+        text(ui, format!("{about}{name}. Your files only change when you keep a result."), t().small, t().muted);
     }
 
     fn new_task(&mut self, ui: &mut Ui, project: &PathBuf) {
@@ -820,8 +894,6 @@ impl App {
         let mut note = |what: String| drop(text(ui, what, t.small, t.warning));
         if self.tasks.about.get(project).is_some_and(|(can, _)| !can) {
             note("this folder has no git repository with a commit, so tasks can't work here yet".into());
-        } else if let Some(Git::Changed(n)) = self.git().filter(|g| *g != Git::Changed(0) && self.project() == Some(project)) {
-            note(format!("{} not committed. the copies don't have them", if n == 1 { "1 change is".to_owned() } else { format!("{n} changes are") }));
         }
         if !self.view.sandbox {
             note("bubblewrap is not installed, so tasks can't run commands, and nothing is checked".into());
@@ -871,7 +943,7 @@ impl App {
                     self.result_buttons(&mut side, id, e, false);
                 }
                 if let Some(files) = self.tasks.differs.get(id) {
-                    text(ui, format!("you changed the same place since then: {}", files.join(", ")), t.small, t.warning);
+                    text(ui, both_changed(files), t.small, t.warning);
                 }
             }
         }

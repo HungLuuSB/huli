@@ -41,7 +41,7 @@ pub struct Planned {
 #[serde(default)]
 pub struct Errand {
     pub project: PathBuf,
-    /// The commit that the copy was made from. Empty while there is no copy.
+    /// The commit that the copy was made from, which also has what was not committed. Empty while there is no copy.
     pub base: String,
     pub files: Vec<Touched>,
     /// Files that the check makes by itself. They are no result.
@@ -53,6 +53,9 @@ pub struct Errand {
     pub tries: usize,
     /// It is not done. When Huli starts, this means that it was closed meanwhile.
     pub open: bool,
+    /// The model has put it together with what the user changed meanwhile.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub merged: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
     pub seconds: u64,
@@ -154,9 +157,29 @@ pub fn repair(command: &str, output: &str) -> String {
     )
 }
 
+/// What the model gets when it has to bring its changes and those of the user together.
+pub fn unite(c: &Clashes) -> String {
+    let mut text = "While you worked, the user has changed the project. This folder now has the newest files of the user, with your changes in them.".to_owned();
+    if !c.marked.is_empty() {
+        text += &format!(
+            " In these files both of you have changed the same place: {}. There, the version of the user stands between {OURS} and =======, and \
+            yours between ======= and {THEIRS}. Edit each place so that what the user wants and what your task needs both stay. Where both do the \
+            same, take the version of the user. Remove the lines with the marks.",
+            c.marked.join(", ")
+        );
+    }
+    c.notes.iter().for_each(|n| text += &format!("\n- {n}"));
+    text + "\n\nThen run the tests that fit, and say briefly what you did."
+}
+
 /// Runs git, and gives what it says when that fails.
 fn tell(folder: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
+    tell_with(folder, args, None)
+}
+
+fn tell_with(folder: &Path, args: &[&str], index: Option<&Path>) -> Result<Vec<u8>, String> {
     let out = Command::new("git")
+        .envs(index.map(|i| ("GIT_INDEX_FILE", i)))
         // A hook of the project would not expect this.
         .args(["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"])
         .args(args)
@@ -180,15 +203,41 @@ pub fn can(project: &Path) -> bool {
     git(project, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_some() && !git::is_ignored(project)
 }
 
-/// Copies the project as it is in its last commit into `to`, with what git ignores, such as
-/// installed packages. Gives the folder of the project in there, and the commit.
+/// A commit with the files as they are now, also those that are not committed. It is on no branch, and
+/// neither the files nor what the user has staged change. The same files give the same commit.
+fn snapshot(top: &Path) -> Result<String, String> {
+    let head = line(tell(top, &["rev-parse", "HEAD"])?);
+    let place = |name: &str| tell(top, &["rev-parse", "--git-path", name]).map(|p| top.join(line(p)));
+    let (index, own) = (place("index")?, place(&format!("huli-index-{}-{:?}", std::process::id(), std::thread::current().id()))?);
+    // With the known state of the files it does not have to read all of them.
+    let _ = fs::copy(index, &own);
+    let tree = tell_with(top, &["add", "-A"], Some(&own)).and_then(|_| tell_with(top, &["write-tree"], Some(&own)));
+    let _ = fs::remove_file(&own);
+    let tree = line(tree?);
+    if tree == line(tell(top, &["rev-parse", "HEAD^{tree}"])?) {
+        return Ok(head);
+    }
+    let out = Command::new("git")
+        .args(["commit-tree", "--no-gpg-sign", "-p", &head, "-m", "the files as they were at the start of a task", &tree])
+        .envs(["AUTHOR", "COMMITTER"].into_iter().flat_map(|who| {
+            [("NAME", "huli"), ("EMAIL", "huli@localhost"), ("DATE", "2000-01-01T00:00:00Z")].map(|(what, is)| (format!("GIT_{who}_{what}"), is))
+        }))
+        .current_dir(top)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("git cannot be started: {e}"))?;
+    if out.status.success() { Ok(line(out.stdout)) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
+}
+
+/// Copies the project as it is now into `to`, with what git ignores, such as installed packages.
+/// Gives the folder of the project in there, and a commit with the files at the start.
 pub fn copy(project: &Path, to: &Path) -> Result<(PathBuf, String), String> {
     if !can(project) {
         return Err("tasks need a git repository with a commit, to start from it".into());
     }
     let top = PathBuf::from(line(tell(project, &["rev-parse", "--show-toplevel"])?));
     let inside = line(tell(project, &["rev-parse", "--show-prefix"])?);
-    let base = line(tell(project, &["rev-parse", "HEAD"])?);
+    let base = snapshot(&top)?;
     fs::create_dir_all(to).map_err(|e| format!("cannot make the folder for the copy: {e}"))?;
     // The model sees the name of the folder.
     let copy = to.join(top.file_name().unwrap_or("project".as_ref()));
@@ -324,6 +373,87 @@ pub enum Kept {
     Differs(Vec<String>),
 }
 
+/// Places that both the user and the model have changed.
+#[derive(Debug, Default, PartialEq)]
+pub struct Clashes {
+    /// Files that have both versions in them now.
+    pub marked: Vec<String>,
+    /// What is different in files that cannot have both.
+    pub notes: Vec<String>,
+}
+
+const OURS: &str = "<<<<<<< the user";
+const THEIRS: &str = ">>>>>>> your task";
+
+/// Files that still have the marks of two versions.
+pub fn marked(folder: &Path, files: &[Touched]) -> Vec<String> {
+    let has = |f: &&Touched| fs::read_to_string(folder.join(&f.path)).is_ok_and(|t| t.lines().any(|l| l == OURS || l == THEIRS));
+    files.iter().filter(has).map(|f| f.path.clone()).collect()
+}
+
+/// Brings the newest files of the project into a copy, and the changes of the copy back into them. Gives the
+/// new start of the copy, and what does not fit together.
+pub fn renew(folder: &Path, project: &Path, base: &str, made: &[String]) -> Result<(String, Clashes), String> {
+    let failed = |e: io::Error| format!("cannot bring the newest files into the copy: {e}");
+    let mut files = Vec::new();
+    for f in touched(folder, base, made) {
+        let at = folder.join(&f.path);
+        files.push((f.path, regular(&at)?, at.metadata().ok().map(|m| m.permissions())));
+    }
+    let top = PathBuf::from(line(tell(project, &["rev-parse", "--show-toplevel"])?));
+    let new = snapshot(&top)?;
+    let put = |path: &str, bytes: &Option<Vec<u8>>| {
+        let at = folder.join(path);
+        match bytes {
+            Some(b) => at.parent().map_or(Ok(()), fs::create_dir_all).and_then(|()| fs::write(&at, b)),
+            None if at.symlink_metadata().is_ok() => fs::remove_file(&at),
+            None => Ok(()),
+        }
+    };
+    for (path, ..) in &files {
+        put(path, &None).map_err(failed)?;
+    }
+    if let Err(e) = tell(folder, &["checkout", "--quiet", "--force", "--detach", &new]) {
+        for (path, theirs, _) in &files {
+            let _ = put(path, theirs);
+        }
+        return Err(e);
+    }
+    let mut all = Clashes::default();
+    for (path, theirs, mode) in files {
+        let (then, ours) = (before(folder, base, &path), before(folder, &new, &path));
+        if theirs == ours {
+            continue;
+        }
+        let result = match (&then, &theirs, &ours) {
+            _ if then == ours => theirs,
+            (_, Some(b), Some(c)) => match both(folder, c, then.as_deref().unwrap_or_default(), b)? {
+                Some((text, clean)) => {
+                    all.marked.extend((!clean).then(|| path.clone()));
+                    Some(text)
+                }
+                None => {
+                    all.notes.push(format!("{path} is no text. It is the version of the user now, without your change"));
+                    ours
+                }
+            },
+            (_, None, _) => {
+                all.notes.push(format!("you had removed {path}, but the user has changed it, so it is there again"));
+                ours
+            }
+            _ => {
+                all.notes.push(format!("the user has removed {path}, so your change in it is gone"));
+                ours
+            }
+        };
+        put(&path, &result).map_err(failed)?;
+        if let Some(mode) = mode.filter(|_| result.is_some()) {
+            fs::set_permissions(folder.join(&path), mode).map_err(failed)?;
+        }
+    }
+    Ok((new, all))
+}
+
 /// Brings the changes of a copy into the project: all of them, or none. What the user has changed there
 /// since then stays. `undo` gets the copies that can take it back.
 pub fn keep(folder: &Path, project: &Path, base: &str, made: &[String], undo: &Path) -> Result<Kept, String> {
@@ -332,6 +462,9 @@ pub fn keep(folder: &Path, project: &Path, base: &str, made: &[String], undo: &P
     let _ = fs::remove_dir_all(undo);
     fs::create_dir_all(undo).map_err(failed)?;
     let files = touched(folder, base, made);
+    if let Some(f) = marked(folder, &files).first() {
+        return Err(format!("{f} still has two versions in it. open the task and tell the model to bring them together"));
+    }
     let (mut differs, mut count) = (Vec::new(), 0);
     for f in &files {
         let (from, to) = (folder.join(&f.path), project.join(&f.path));
@@ -344,9 +477,9 @@ pub fn keep(folder: &Path, project: &Path, base: &str, made: &[String], undo: &P
         }
         let (after, like) = match (&then, &theirs, &ours) {
             _ if then == ours || theirs == ours => (theirs, &from),
-            (Some(a), Some(b), Some(c)) => match merged(undo, c, a, b)? {
-                Some(all) => (Some(all), &to),
-                None => {
+            (Some(a), Some(b), Some(c)) => match both(undo, c, a, b)? {
+                Some((all, true)) => (Some(all), &to),
+                _ => {
                     differs.push(f.path.clone());
                     continue;
                 }
@@ -398,16 +531,19 @@ fn way(project: &Path, path: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Both changes of a file in one, if they do not touch the same place.
-fn merged(room: &Path, ours: &[u8], base: &[u8], theirs: &[u8]) -> Result<Option<Vec<u8>>, String> {
-    let names = ["ours", "base", "theirs"].map(|n| room.join(n));
+/// Both changes of a file in one, and whether they fit together. Where they do not, both are in it
+/// between marks. Nothing if it is no text.
+fn both(room: &Path, ours: &[u8], base: &[u8], theirs: &[u8]) -> Result<Option<(Vec<u8>, bool)>, String> {
+    let names = ["ours", "base", "theirs"].map(|n| room.join(format!(".huli-{n}")));
     for (name, bytes) in names.iter().zip([ours, base, theirs]) {
         fs::write(name, bytes).map_err(|e| format!("cannot merge: {e}"))?;
     }
-    let out = Command::new("git").args(["merge-file", "-p", "-q"]).args(&names).current_dir(room).stdin(Stdio::null()).stderr(Stdio::null()).output();
+    let marks = ["-L", &OURS[8..], "-L", "before", "-L", &THEIRS[8..]];
+    let out = Command::new("git").args(["-c", "merge.conflictStyle=merge", "merge-file", "-p", "-q"]).args(marks).args(&names).current_dir(room).stdin(Stdio::null()).stderr(Stdio::null()).output();
     names.iter().for_each(|n| drop(fs::remove_file(n)));
     let out = out.map_err(|e| format!("git cannot be started: {e}"))?;
-    Ok(out.status.success().then_some(out.stdout))
+    // It ends with the number of places, or with 255 when it cannot.
+    Ok(out.status.code().filter(|c| *c < 128).map(|c| (out.stdout, c == 0)))
 }
 
 /// The agent only goes on with its record of a session while the folder in it is there.
@@ -458,7 +594,10 @@ mod tests {
         fs::write(den.join("new.txt"), "not committed").unwrap();
         let (copy, base) = copy(&den, &dir.join("tasks/1")).unwrap();
         assert_eq!(copy, dir.join("tasks/1/wood/den"));
-        assert!(!copy.join("new.txt").exists());
+        assert_eq!(fs::read_to_string(copy.join("new.txt")).unwrap(), "not committed");
+        let state = || line(tell(&den, &["status", "--porcelain"]).unwrap());
+        assert_eq!(state(), "?? den/new.txt");
+        assert_eq!(snapshot(&dir.join("wood")), Ok(base.clone()));
         let pth = fs::read_to_string(copy.join(".venv/lib/python3/site-packages/den.pth")).unwrap();
         assert_eq!(pth, format!("{}\n{}2/x\n", copy.display().to_string().trim_end_matches('/'), dir.join("wood").display()));
         assert!(touched(&copy, &base, &[]).is_empty());
@@ -507,15 +646,33 @@ mod tests {
         assert_eq!(keep(&copy, &den, &base, &[], &undo), Ok(Kept::Differs(vec!["a.txt".into(), "c.txt".into()])));
         assert_eq!(fs::read_to_string(den.join("b.txt")).unwrap(), "bee\n");
 
+        // The copy gets the newest files, with both versions where they clash.
+        fs::write(copy.join("e.txt"), "e\n").unwrap();
+        fs::write(copy.join("g.bin"), "\0theirs").unwrap();
+        fs::remove_file(copy.join("run.sh")).unwrap();
+        fs::write(den.join("g.bin"), "\0mine").unwrap();
+        fs::write(den.join("run.sh"), "echo 2\n").unwrap();
+        fs::write(den.join("f.txt"), "f\n").unwrap();
+        let (new, clashes) = renew(&copy, &den, &base, &[]).unwrap();
+        assert_eq!((clashes.marked, clashes.notes.len()), (vec!["a.txt".to_owned(), "c.txt".to_owned()], 2));
+        let read = |name: &str| fs::read_to_string(copy.join(name)).unwrap();
+        assert_eq!(read("a.txt"), format!("{OURS}\nuno\n=======\n1\n{THEIRS}\ntwo\nthree\nfour\nfive\n"));
+        assert_eq!([read("b.txt"), read("e.txt"), read("f.txt"), read("g.bin"), read("run.sh")], ["changed\n", "e\n", "f\n", "\0mine", "echo 2\n"]);
+        assert!(keep(&copy, &den, &new, &[], &undo).is_err_and(|e| e.contains("a.txt still has two versions")));
+        fs::write(copy.join("a.txt"), "uno 1\ntwo\nthree\nfour\nfive\n").unwrap();
+        fs::write(copy.join("c.txt"), "both\n").unwrap();
+        assert!(matches!(keep(&copy, &den, &new, &[], &undo), Ok(Kept::Done(all)) if all.len() == 4));
+        assert_eq!(fs::read_to_string(den.join("c.txt")).unwrap(), "both\n");
+        assert_eq!(undo::swap(&undo, false, false), Ok(Outcome::Done));
+        let base = new;
+
         // A link may not lead the files somewhere else.
         fs::create_dir_all(dir.join("out")).unwrap();
-        fs::write(den.join("a.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
-        fs::remove_file(den.join("c.txt")).unwrap();
         fs::create_dir_all(copy.join("way")).unwrap();
         fs::write(copy.join("way/f"), "f").unwrap();
         std::os::unix::fs::symlink(dir.join("out"), den.join("way")).unwrap();
         assert!(keep(&copy, &den, &base, &[], &undo).is_err_and(|e| e.contains("is a link")));
-        assert!(!dir.join("out/f").exists() && !den.join("c.txt").exists());
+        assert!(!dir.join("out/f").exists() && fs::read_to_string(den.join("c.txt")).unwrap() == "mine\n");
         fs::remove_dir_all(dir).unwrap();
     }
 
