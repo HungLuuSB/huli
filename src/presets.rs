@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 
 /// The settings themselves, without a preset.
 pub const OWN: &str = "huli";
-const BUILT_IN: [&str; 2] = [include_str!("../assets/presets/coder.json"), include_str!("../assets/presets/teacher.json")];
+const BUILT_IN: [&str; 3] =
+    [include_str!("../assets/presets/coder.json"), include_str!("../assets/presets/senior.json"), include_str!("../assets/presets/teacher.json")];
 /// Larger files would fill the context by themselves.
 const LARGEST: u64 = 64 * 1024;
 const LONGEST_NAME: usize = 40;
@@ -288,7 +289,7 @@ mod tests {
     fn presets_are_saved_and_read_again() {
         let dir = std::env::temp_dir().join(format!("huli-presets-{}", std::process::id()));
         let names = |p: &Presets| p.all.iter().map(|p| p.name.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&load(&dir)), ["coder huli", "teacher huli"]);
+        assert_eq!(names(&load(&dir)), ["coder huli", "senior huli", "teacher huli"]);
         let c = Config { system_prompt: "line\nline".into(), temperature: 0.3, ..Config::default() };
         let p = Preset::of("../Wise Fox", &c, Some("Fox-1B".into()));
         p.save(&dir).unwrap();
@@ -300,11 +301,11 @@ mod tests {
         let files = fs::read_dir(&dir).unwrap().count();
         let text = fs::read_to_string(dir.join("---wise-fox.json"));
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!((names(&all), files), (vec!["coder huli".into(), "teacher huli".into(), "../Wise Fox".into()], 4));
+        assert_eq!((names(&all), files), (vec!["coder huli".into(), "senior huli".into(), "teacher huli".into(), "../Wise Fox".into()], 4));
         let mut again = Config { system_prompt: String::new(), ..Config::default() };
-        all.all[2].apply(&mut again);
+        all.all[3].apply(&mut again);
         assert_eq!(again, c);
-        assert!(text.unwrap().contains("\"temperature\": 0.3") && !all.all[1].is_built_in() && all.all[0].is_built_in());
+        assert!(text.unwrap().contains("\"temperature\": 0.3") && !all.all[2].is_built_in() && all.all[0].is_built_in());
         assert!(all.broken.len() == 1 && all.broken[0].0 == "zz.json");
     }
 }

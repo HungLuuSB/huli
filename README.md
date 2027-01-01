@@ -95,7 +95,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - The notifications list the replies that were ready while you were in another chat, and the questions that wait for you
 - The search looks through every message, and opens the chat at that place
 - Ctrl+K finds chats, sessions, projects, files and commands by their name
-- Presets give the model a role: "coder huli", "teacher huli", or your own, with instructions and parameters in a JSON file that you can share
+- Presets give the model a role: "coder huli", "senior huli", "teacher huli", or your own, with instructions and parameters in a JSON file that you can share
 - A memory for what you want the model to know in every chat, which only you write and can switch off
 - What you typed and did not send is still there after you close Huli
 - The first start shows one page with the model, the look, the folders and your name. You can skip all of it, and find it again on the "about" page of the settings
@@ -415,7 +415,8 @@ The "tools" page of the settings lists your skills with their instructions, and 
 ### Presets
 
 A preset gives the model a role. Choose one below the message box or with `/preset`. Every chat remembers its own.
-"huli" is the settings as they are, "coder huli" and "teacher huli" come with the app, and "save as preset" on the
+"huli" is the settings as they are. Three others come with the app: "coder huli" gives short answers with code first, "senior huli"
+reads, plans, tests and reports in detail, and "teacher huli" explains step by step. "senior huli" thinks longer, and its instructions take about 950 tokens of the context. "save as preset" on the
 "replies" page of the settings makes a new one. Click one there to see and change all of it, or to delete it. Each is one JSON file in `~/.config/huli/presets`, which you can share:
 
 ```json
