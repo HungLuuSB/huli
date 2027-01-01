@@ -48,7 +48,7 @@ It shows up on the "extensions" page right away. When you change `extension.json
 change in the program itself, turn the extension off and on.
 
 [Huli player](https://github.com/HungLuuSB/huli-player) is a longer example with a page: a small client for YouTube Music.
-[Huli notes](https://github.com/HungLuuSB/huli-notes) is a shorter one, which searches a folder and shows Markdown.
+[Huli notes](https://github.com/HungLuuSB/huli-notes) is a shorter one, which searches a folder, shows Markdown, and saves what you write.
 
 To share an extension, publish its folder. Others put it into `~/.config/huli/extensions`, for example with `git clone`.
 

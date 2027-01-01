@@ -119,7 +119,10 @@ impl Writing<'_> {
             let row = |y: f32| ((y - origin.y) / height).max(0.0) as usize;
             for i in row(clip.top())..(row(clip.bottom()) + 1).min(lines) {
                 let at = pos2(clip.left() + 12.0, origin.y + i as f32 * height);
-                ui.painter().text(at, egui::Align2::LEFT_TOP, format!("{:>digits$}", i + 1), regular(t.text), t.muted);
+                let format = TextFormat { font_id: regular(t.text), color: t.muted, line_height: Some(height), ..Default::default() };
+                let number = LayoutJob::single_section(format!("{:>digits$}", i + 1), format);
+                let number = ui.fonts_mut(|f| f.layout_job(number));
+                ui.painter().galley(at, number, t.muted);
             }
         }
         if self.begin {

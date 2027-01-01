@@ -26,7 +26,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 - **Private.** Your chats stay on your computer. Huli has no account and no telemetry, and itself only connects
   to `127.0.0.1` until you switch web search on.
-- **Light.** It opens in 0.09 seconds and needs 60 MB of memory and 24 MB of video memory, so the rest is left
+- **Light.** It opens in 0.09 seconds and needs 56 MB of memory and 24 MB of video memory, so the rest is left
   for the model. When nothing happens, it draws nothing.
 - **You stay in control.** In Code mode you see the exact change or command before it happens. Allow it once,
   allow it for the session, or deny it.
@@ -55,12 +55,12 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 **Tasks**: the model works through your list alone, each task in its own copy of the project. You keep the results you like:
 
-![The page with the tasks: one that is being done, three to review, and two that wait](screenshots/tasks.png)
+![The place for tasks: three results to review at the side, and three tasks that wait](screenshots/tasks.png)
 
 | Files | Terminal |
 |---|---|
-| ![The changes of a file since the last commit, in red and green](screenshots/files.png) | ![The output of two commands, run with an exclamation mark](screenshots/terminal.png) |
-| Read the files of the project and see what has changed | Run your own commands with `!`, and let the model use the result with `!!` |
+| ![A file of the project in the editor, with a changed line that is not saved yet](screenshots/files.png) | ![The output of two commands, run with an exclamation mark](screenshots/terminal.png) |
+| Read the files of the project, and change one with a click on the pencil | Run your own commands with `!`, and let the model use the result with `!!` |
 
 **Undo, search and context**: take back what the model changed, find a word in any chat, and see what fills the context
 
@@ -78,10 +78,14 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 ![The themes tokyo-night, gruvbox, nord and catppuccin-latte](screenshots/themes.png)
 
-| Presets | Huli player |
+**Presets**: instructions and parameters under one name, to change and to share
+
+![The preset "teacher huli", open in the settings](screenshots/presets.png)
+
+| Huli notes | Huli player |
 |---|---|
-| ![The preset "teacher huli", open in the settings](screenshots/presets.png) | ![A search in Huli player, with the song that plays below it](screenshots/player.png) |
-| Instructions and parameters under one name, to change and to share | An [extension](EXTENSIONS.md): a small client for YouTube Music |
+| ![A note with a table and code, next to the list of all notes](screenshots/notes.png) | ![A search in Huli player, with the song that plays below it](screenshots/player.png) |
+| An [extension](EXTENSIONS.md) for your own notes, which the model can search too | Another one: a small client for YouTube Music |
 
 ## Features
 
@@ -94,8 +98,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Pinned chats stay at the top of the list
 - A line above the message box shows what the model does: how much of your message it has read and about how long that
   still takes, how much of its thinking limit is used, the speed, and the time
-- Icons at the side for your conversations, the notifications, your skills and the settings. A click on the open one
-  leaves only the icons
+- Icons at the side for your conversations, the notifications, your skills, the tasks and the settings. Each has its own list next to it,
+  and a click on the open one leaves only the icons
 - The notifications list the replies that were ready while you were in another chat, and the questions that wait for you
 - The search looks through every message, and opens the chat at that place
 - Ctrl+K finds chats, sessions, projects, files and commands by their name
@@ -106,6 +110,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - A new chat greets you with a line that fits the time of day, with your name when you set it on the "look" page of the settings
 - Markdown, tables, and code blocks with highlighting and a copy button
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
+- Exact numbers: with "python on", the model calculates with small Python programs instead of in its head. They run in a sandbox, without internet and without your files
 - Web search, off until you switch it on, with [Exa](https://exa.ai) or your own [SearXNG](https://docs.searxng.org)
 
 **Code**
@@ -114,7 +119,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - The files of the project at the side: read one or look at a picture with a click, mention it to the model, and see what has changed since
   the last commit in red and green
 - A list below a reply of the files it changed, with the number of new and removed lines. A click shows the changes
-- Open files are tabs next to the conversation: a click shows a file, a double click keeps its tab. "edit" opens it in your own editor
+- Open files are tabs next to the conversation: a click shows a file, a double click keeps its tab
+- A simple editor for them: the lock only shows a file, and the pencil lets you change it, with colors, undo and Ctrl+S. When the file has changed on the disk meanwhile, Huli asks which one stays
 - New errors are found right after a change of the model, for example with `cargo check`, and it gets them before it goes on
 - Undo takes back what the model changed in the files, turn by turn, and asks first when you have changed them since. Redo brings it back
 - Click a changed line, or drag over the line numbers of a file, and write a note such as "round this" or "explain this". All notes go to the model with your next message, with their file and line
@@ -123,7 +129,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - One page shows every tool and skill of the model, and which of them work without asking
 - Three levels of access: ask before everything, work alone in a sandbox, or full access
 - `/plan` for larger work: check the steps first, then let the model do them one by one
-- Tasks that the model does alone while you do something else. Each works in its own copy, your tests run before and after it, and the model repairs what it broke. Then you keep the result or throw it away
+- Tasks have their own place. The model does them alone while you do something else. Each has its own copy of the project, your tests run before and after it, and the model repairs what it broke. Then you keep the result or throw it away
 - Helpers that search the project or review your changes without filling the conversation
 - Shows the output of a command while it runs, opens a long one to its full height, and Stop also ends everything the model started
 - Warns when your work is not saved in git
@@ -143,31 +149,32 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Add your own icon with a panel or a whole page, and your own commands, with a small program in any language. [EXTENSIONS.md](EXTENSIONS.md) shows how
 - An extension can give tools to the model, if you allow it: "play something calm" in a chat is enough
 - [Huli player](https://github.com/HungLuuSB/huli-player) is one of them: music from YouTube Music that starts at once, with lyrics that follow the song, and a small dock below the list of chats
+- [Huli notes](https://github.com/HungLuuSB/huli-notes) is another: read, write and search your own notes, and let the model answer from them
 
 ## Benchmarks
 
-Measured with Huli 0.3.0 at 1920×1080, on a 16-thread computer with a GTX 1660 SUPER (6 GB) and 32 GB of memory.
+Measured with Huli 1.0.0 at 1920×1080, on a 16-thread computer with a GTX 1660 SUPER (6 GB) and 32 GB of memory.
 
 | | Result |
 |---|---|
 | Start until the window shows | **0.09 s**, also with 1,000 saved chats |
-| Memory | **60 MB**, or 100 MB with a chat of 2,000 messages open |
+| Memory | **56 MB**, or 100 MB with a chat of 2,000 messages open |
 | Video memory | **24 MB** |
 | CPU when idle | **0%**: too little to measure |
-| CPU while a reply is written at 40 tokens/s | **1.6%** of one core |
+| CPU while a reply is written at 40 tokens/s | **1.4%** of one core |
 | CPU while a reply is written at 200 tokens/s | **2.6%** of one core |
-| CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **16%** of one core |
+| CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **15%** of one core |
 
 Code mode uses the [pi](https://pi.dev) coding agent. Compared with running pi 1.12.0 directly:
 
 | | Huli | pi |
 |---|---|---|
 | First prompt, with a short question | **about 2,250 tokens** | 3,240 tokens |
-| From Enter to the request | 0.34 s | **0.30 s** |
+| From Enter to the request | 0.31 s | **0.29 s** |
 
 <sub>Memory is the proportional share (PSS), which counts shared libraries only in part. Start time is the median of 10
 starts with the files already in memory. The CPU values come from a stand-in server that writes at a fixed speed. The
-prompt is an estimate: 2,048 tokens, counted with Huli 0.1.0, and about a tenth for what was added since then.</sub>
+tokens of pi were counted by the server. Those of Huli follow from the size of both requests, 8.8 and 12.7 kB.</sub>
 
 ## Install
 
@@ -183,8 +190,9 @@ sudo pacman -S --needed git rust curl fontconfig ttf-jetbrains-mono-nerd ripgrep
 |---|---|
 | [RustingStrata](https://github.com/RustingStudio/RustingStrata) and a GGUF model | the model server |
 | [pi](https://pi.dev), `ripgrep`, `fd` | Code mode |
-| `bubblewrap` | the sandbox of the "auto" access, of tasks, and of the check after a change |
+| `bubblewrap` | the sandbox of the "auto" access, of tasks, of the check after a change, and of Python in a chat |
 | `curl` | web search |
+| `python` | optional: exact numbers in a chat, and the extensions below |
 | `poppler`, `grim` and `slurp`, `ffmpeg` | optional: PDFs, screenshots, videos |
 
 **2. Install Huli** for your user, without root. This gets the ready-made program, for 64-bit Intel and AMD computers:
@@ -282,7 +290,8 @@ pauses when you stop or deny something, or when the model is stuck.
 
 #### Tasks
 
-The list icon at the side, or `/tasks`, opens the page for tasks. Write one and press Enter, or paste a list with `-` before each.
+The list icon at the side, or `/tasks`, opens the place for tasks: the results at the side, and the ones that wait in the middle. Choose the project
+there, which changes nothing in your chats and sessions. Write a task and press Enter, or paste a list with `-` before each.
 "start tasks" lets the model do them one after the other. Small ones with a clear end work best.
 
 - **Each task has its own copy of the project**, made from your files as they are now, so you don't have to commit first. Files that git
@@ -327,8 +336,10 @@ edited or wrote: what its commands did stays. The last 30 questions of a session
 
 Below a reply you see the files it changed. A click on one shows what has changed since your question, also without git. A click on a
 file opens it in a tab next to the conversation, and the next file takes its place. A double click on the file or its tab keeps it open.
-"edit" opens it in your editor: the one of `$VISUAL` or `$EDITOR`, or the one you name on the "code" page
-of the settings.
+
+A file opens with the lock: nothing can change by mistake, and what you type is a message. The pencil lets you write in it. Ctrl+S saves, and a dot on
+the tab shows what is not saved yet. It is still there after you close Huli. Files up to 256 KB can be changed. For more than that, name your own editor on
+the "code" page of the settings, and a button opens files there.
 
 Click a line of a change to write a note on it. In an open file, click the number of a line, or drag over the numbers of several. The notes wait above the message box, also when you
 close Huli, and go to the model with your next message.
@@ -357,6 +368,12 @@ The levels of thinking depend on the model: one has `medium`, another `xhigh` or
 levels that the server reports for the loaded model. When a model does not have the level you chose, Huli
 uses the closest one, and goes back to your choice with a model that has it.
 
+### Python in a chat
+
+Language models guess numbers. Click "python off" at the message box, or type `/python`, and the model of a chat writes a small program for a calculation,
+a date or a list, and answers with what it printed. A click on the line shows the program. It runs without asking, because it can't reach anything: no internet,
+none of your files, at most 20 seconds and 2 GB of memory, and nothing of it stays. It needs `python` and `bubblewrap`.
+
 ### Web search
 
 It is off until you click "web off" at the message box, or type `/web`. The model can then search and
@@ -380,6 +397,8 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | Tab | complete a command, a file after `@`, or a program or file after `!` |
 | ↑, ↓ | move in the list or the choices, or after `!` go through earlier commands |
 | Esc | close a box or a file, cancel an edit, or stop the reply |
+| Ctrl+S | save the file that you change |
+| Ctrl+Z, Ctrl+Shift+Z | undo and redo there |
 | Ctrl+Enter | commit, in the box for the message of a commit |
 | Ctrl+V | paste text or a picture |
 | Ctrl+K | find a chat, a file or a command by its name |
@@ -397,6 +416,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/plan add a login` | in Code mode: make a plan first, and start it when you agree |
 | `/tasks add a test for the empty list` | in Code mode: add a task for the model to do alone. Without a text it opens the page |
 | `/web` | let the model search the web, or not any more |
+| `/python` | let the model of a chat calculate with Python, or not any more |
 | `/preset teacher` | choose who the model is in this chat, with a list of all presets |
 | `/thinking low` | set the thinking to one of the levels of your model |
 | `/theme nord` | change the colors, with a list of all themes |
@@ -423,7 +443,7 @@ Tab completes what you type, the up and down arrows move through the list, Enter
 A skill is a folder with a `SKILL.md`, in the
 [Agent Skills](https://agentskills.io) format. Put yours into
 `~/.config/huli/skills`, or add more folders on the "tools" page of the settings, for example one that you already use with
-another program. A chat has no tools, so the model explains the steps of
+another program. A chat can't read files or run commands, so the model explains the steps of
 a skill instead of doing them. In Code mode it can also choose a skill by itself.
 The "tools" page of the settings lists your skills with their instructions, and says why one can't be used.
 
@@ -459,7 +479,7 @@ because the model then writes to the extension, and because every tool takes som
 one, except with the access "full". Tasks and helpers don't get them.
 
 Two that are ready to use: [Huli player](https://github.com/HungLuuSB/huli-player) plays music from YouTube Music, and
-[Huli notes](https://github.com/HungLuuSB/huli-notes) searches and shows your own notes, and lets the model find an answer in them:
+[Huli notes](https://github.com/HungLuuSB/huli-notes) is for your own notes: you read, write and search them, and the model finds an answer in them:
 
 ```sh
 git clone https://github.com/HungLuuSB/huli-player ~/.config/huli/extensions/huli-player
@@ -481,6 +501,7 @@ git clone https://github.com/HungLuuSB/huli-notes ~/.config/huli/extensions/huli
 | `~/.local/share/huli/agent/` | settings for `pi`, and its record of each session |
 | `~/.local/share/huli/undo/` | the files that the model changed as they were, for undo, deleted with their session |
 | `~/.local/share/huli/files/` | copies of files added to messages, deleted with their chat |
+| `~/.local/share/huli/edits.json` | changes in files that are not saved yet |
 | `~/.local/share/huli/server.log` | output of the server Huli started |
 
 Pick a theme on the "look" page of the settings, and use "customize colors" there to change the colors of that

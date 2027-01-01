@@ -1165,6 +1165,8 @@ impl App {
             let none = Vec::new();
             let found = find.as_ref().and_then(|f| f.found.as_ref()).unwrap_or(&none);
             let chosen = find.as_ref().map_or(0, |f| f.at);
+            // It lies where the locked file was: one gap of 6 below the line with the name, and not two margins.
+            ui.add_space(-ui.spacing().item_spacing.y - 2.0);
             around.show(ui, |ui| self.edit_page(ui, &path, found, chosen, step.is_some()));
             self.searched(&path, newest.map(|(now, _)| now).filter(|_| find.is_some()));
         }
