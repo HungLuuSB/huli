@@ -110,6 +110,24 @@ figure img { aspect-ratio: 1494 / 570; border-top: 1px solid var(--line); }
 .command button { align-self: stretch; color: var(--muted); }
 .command button:hover { color: var(--ink); background: var(--surface); }
 
+/* A hand of cards: the one in the middle is in front, and its text is below. */
+.fan { --out: 33%; border-top: 1px solid var(--line); display: grid; justify-items: center; overflow: hidden; padding: clamp(2.5rem, 6vw, 4.5rem) 0 clamp(3rem, 7vw, 5.5rem); }
+.card { grid-area: 1 / 1; display: block; width: 56%; aspect-ratio: 16 / 10; overflow: hidden; border: 1px solid var(--line); background: var(--raised); text-decoration: none; container-type: inline-size;
+  transform-origin: 50% 130%; transform: translate(calc(var(--at) * var(--out)), -9%) rotate(calc(var(--at) * 9deg)) scale(.86); filter: brightness(.7); transition: transform .45s cubic-bezier(.2, .8, .2, 1), filter .3s, border-color .3s; }
+.card:hover { color: inherit; filter: brightness(.9); border-color: var(--muted); }
+.card[aria-current] { z-index: 1; transform: none; filter: none; border-color: color-mix(in srgb, var(--accent) 70%, var(--bg)); }
+.card:focus-visible { border-color: var(--ink); }
+.card img { height: 100%; object-fit: cover; }
+.card code { display: grid; align-content: center; height: 100%; padding: 0 9cqw; font: 2.75cqw/1.75 Mono, monospace; white-space: pre; }
+.card code b { color: var(--accent); }
+.names button { color: var(--muted); padding: 1rem .5rem; white-space: nowrap; }
+.names button:hover { color: var(--ink); }
+.names button[aria-pressed=true] { color: var(--ink); background: var(--surface); box-shadow: inset 0 2px var(--accent); }
+/* All texts lie on each other, so that the page below does not move. */
+.about { display: grid; border-top: 1px solid var(--line); }
+.one { grid-area: 1 / 1; display: grid; grid-template-rows: auto 1fr auto; visibility: hidden; opacity: 0; }
+.one[data-on] { visibility: visible; opacity: 1; transition: opacity .3s; }
+
 footer nav { text-align: center; color: var(--muted); }
 footer nav a { padding: 1.35rem .5rem; text-decoration: none; }
 footer nav a:hover { color: var(--ink); }
@@ -127,6 +145,10 @@ footer nav a:hover { color: var(--ink); }
   .r2, .r3 { grid-template-columns: minmax(0, 1fr); }
   .r3 .cell span { display: block; }
   .r2 > * + *, .r3 > * + * { border-left: 0; border-top: 1px solid var(--line); }
+  .names { grid-template-columns: repeat(3, 1fr); }
+  .names button + button { border-left: 1px solid var(--line); border-top: 0; }
+  .fan { --out: 27%; }
+  .card { width: 68%; }
   .themes { grid-template-columns: 1fr 1fr; }
   .themes button { border-top: 1px solid var(--line); padding-block: .8rem; }
   .themes button:nth-child(3) { order: -1; grid-column: 1 / -1; border: 0; }
@@ -141,7 +163,7 @@ footer nav a:hover { color: var(--ink); }
   .command button { border-top: 1px solid var(--line); padding-block: .8rem; }
 }
 @media (max-width: 360px) { body { font-size: 13px; } :root { --pad: .75rem; } nav.top .home { padding-inline: .25rem; } }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .card, .one[data-on] { transition: none; } }
 </style>
 </head>
 <body>
@@ -247,13 +269,58 @@ footer nav a:hover { color: var(--ink); }
   </div>
 </section>
 
-<section id="player">
+<section id="extensions">
   <div class="head">
-    <h2><span>An extension can be </span><span>a full music player</span></h2>
-    <p><span><a href="https://github.com/HungLuuSB/huli-player">Huli player</a> is a small client for YouTube Music. </span><span>It needs no account, and plays below your chats.</span></p>
+    <h2><span>Extensions add pages, </span><span>commands and AI tools</span></h2>
+    <p><span>Each one is a small program in any language. </span><span>Click on a card to see what that one can do.</span></p>
   </div>
-  <div class="shot"><a href="ethereal/player.webp"><img data-pic="player" src="ethereal/player.webp" width="2560" height="1600" loading="lazy" alt="A search in Huli player, with the song that plays below it"></a></div>
-  <p class="note">You can <a href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md">write your own</a> in any language</p>
+  <div class="fan" id="fan">
+    <a class="card" style="--at:-1" href="ethereal/dice.webp" aria-label="dice"><img data-pic="dice" src="ethereal/dice.webp" width="1920" height="1200" loading="lazy" alt="A small panel with a button that rolls a die, next to a chat in which the model rolled two dice"></a>
+    <a class="card" style="--at:0" href="ethereal/player.webp" aria-label="huli player" aria-current=true><img data-pic="player" src="ethereal/player.webp" width="1920" height="1200" loading="lazy" alt="A search in Huli player, with the song that plays below it"></a>
+    <a class="card" style="--at:1" href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md" aria-label="your own"><code aria-label="A short Python program that shows a text and a button"><span><b>import</b> json, sys
+
+<b>for</b> line <b>in</b> sys.stdin:
+    event = json.loads(line)
+    <b>if</b> event["event"] == "open":
+        show = [
+            {"type": "text", "text": "hello"},
+            {"type": "button", "id": "hi",
+             "text": "say hi"},
+        ]
+        print(json.dumps({"show": show}),
+              flush=<b>True</b>)</span></code></a>
+  </div>
+  <div class="row r3 names" role="group" aria-label="extension">
+    <button type="button" aria-pressed="false">dice</button>
+    <button type="button" aria-pressed="true">huli player</button>
+    <button type="button" aria-pressed="false">your own</button>
+  </div>
+  <div class="about" aria-live="polite">
+    <div class="one">
+      <p class="cell"><span>The example from the guide: a panel, a command </span><span>and one tool for the model, in just two files.</span></p>
+      <div class="row r2">
+        <div class="cell"><h3>for you</h3><ul><li>A panel with the last number of it</li><li>A button that rolls the dice again</li><li>/roll writes one into your message</li></ul></div>
+        <div class="cell"><h3>for the model</h3><ul><li>Rolls one die or several at once</li><li>Gets the numbers, and uses those</li><li>Asks you before it rolls for you</li></ul></div>
+      </div>
+      <p class="note"><a href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md#a-first-one">Copy it from the guide</a>, and change what you like</p>
+    </div>
+    <div class="one" data-on>
+      <p class="cell"><span>A small client for YouTube Music. It needs no </span><span>account, and plays on while you do your work.</span></p>
+      <div class="row r2">
+        <div class="cell"><h3>for you</h3><ul><li>Search for songs and for playlists</li><li>Lyrics that light up word for word</li><li>A small player below all the chats</li></ul></div>
+        <div class="cell"><h3>for the model</h3><ul><li>Plays a song, an album or a mood</li><li>Pauses, or goes to the next song</li><li>Knows what plays, and comes next</li></ul></div>
+      </div>
+      <p class="note"><a href="https://github.com/HungLuuSB/huli-player">Get huli player</a>, and turn it on in the settings</p>
+    </div>
+    <div class="one">
+      <p class="cell"><span>A folder with a program. Huli tells it what you </span><span>do, and it tells Huli what to show. That's all.</span></p>
+      <div class="row r2">
+        <div class="cell"><h3>for you</h3><ul><li>Write one in the language you like</li><li>Huli draws it in the theme you use</li><li>Lists, cards, pictures and buttons</li></ul></div>
+        <div class="cell"><h3>for the model</h3><ul><li>One sentence explains a new tool</li><li>You can turn each tool on or off</li><li>Only what it writes is passed on</li></ul></div>
+      </div>
+      <p class="note"><a href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md">Read the guide</a>, it fits on a single page</p>
+    </div>
+  </div>
 </section>
 
 <section id="install">
@@ -273,7 +340,7 @@ footer nav a:hover { color: var(--ink); }
 
 <footer>
   <nav class="row r4" aria-label="more"><a href="https://github.com/HungLuuSB/huli#guide">guide</a><a href="https://github.com/HungLuuSB/huli/releases/latest">what is new</a><a href="https://github.com/HungLuuSB/huli/issues">report a problem</a><a href="https://github.com/sponsors/HungLuuSB">support</a></nav>
-  <p class="note">Made by Luu Thai Hung, MIT license</p>
+  <p class="note">© 2027 Luu Thai Hung, MIT license</p>
 </footer>
 </div>
 
@@ -300,6 +367,20 @@ function wear(name) {
   try { localStorage.theme = name; } catch {}
 }
 $("#themes").onclick = e => { const b = e.target.closest("button"); if (b) wear(b.dataset.name); };
+// The chosen card comes to the front, and the others lie at its sides. A click on the front one opens it.
+const cards = [...document.querySelectorAll(".card")], names = [...document.querySelectorAll(".names button")], texts = [...document.querySelectorAll(".one")];
+function front(n) {
+  const all = cards.length, half = Math.floor(all / 2);
+  cards.forEach((c, i) => {
+    const at = (i - n + half + all) % all - half;
+    c.style.setProperty("--at", at);
+    at ? c.removeAttribute("aria-current") : c.setAttribute("aria-current", "true");
+    names[i].setAttribute("aria-pressed", !at);
+    texts[i].toggleAttribute("data-on", !at);
+  });
+}
+cards.forEach((c, i) => c.onclick = e => { if (!c.hasAttribute("aria-current")) { e.preventDefault(); front(i); } });
+names.forEach((b, i) => b.onclick = () => front(i));
 $("#copy").onclick = async () => {
   const b = $("#copy"), code = $(".command code");
   try { await navigator.clipboard.writeText(code.textContent); b.textContent = "copied"; }
