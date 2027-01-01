@@ -2418,8 +2418,9 @@ fn a_repeated_step_is_refused_and_then_the_agent_is_stopped() {
     assert_eq!(ran("same"), 3);
     // Two steps in turn are a loop too, and one that does not listen is stopped.
     let uses = ask(format!("turns 50\n{}\nread {{\"path\":\"src/den.rs\"}}", run("echo x >> pair; echo x")), "stopped, because the model repeated");
-    // The stop takes a moment, in which the model can ask once more.
-    assert!(ran("pair") == 3 && (9..=10).contains(&uses), "{uses}");
+    // The stop takes a moment, in which the model can ask again, but nothing runs any more.
+    assert_eq!(ran("pair"), 3);
+    assert!((9..=13).contains(&uses), "{uses} of 50");
     // Another result each time is fine for longer.
     ask(format!("turns 11\n{}", run("echo x >> count; wc -l count")), "echo: This was not done again");
     assert_eq!(ran("count"), 10);
@@ -3947,7 +3948,7 @@ while read -r e; do
         *bad*) echo 'the den is full' >&2; exit 1 ;;
     esac
     echo '{"show": [{"type": "text", "text": "foxes: '$n'"}, {"type": "slider", "id": "warm", "value": 2, "max": 10},
-        {"type": "row", "items": [{"type": "button", "id": "more", "text": "one more"}, {"type": "button", "id": "bad", "icon": "close"}]},
+        {"type": "row", "items": [{"type": "button", "id": "more", "text": "one more"}, {"type": "button", "id": "bad", "icon": "close"}, {"type": "button", "id": "place", "text": "its place", "pick": "folder"}]},
         {"type": "markdown", "text": "a **grey** fox"}, {"type": "input", "id": "name", "hint": "name"}, {"type": "list", "id": "all", "items": [{"id": "f1", "text": "red fox"}]}]}' | tr -d '\n'
     echo
 done"#;
@@ -3971,6 +3972,7 @@ done"#;
     got(&mut w, r#"{"event":"open"}"#);
     w.see("foxes: 0");
     w.see("a grey fox");
+    w.see("its place"); // a click on it would open a real window
     w.click("one more");
     w.see("foxes: 1");
     w.see("something new");

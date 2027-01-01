@@ -76,7 +76,7 @@ One JSON object in each line of its standard input.
 | `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
 | `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
 | `{"event": "change", "id": "…", "value": …}` | a slider was moved, or the text of an input has changed |
-| `{"event": "submit", "id": "…", "value": "…"}` | Enter in an input |
+| `{"event": "submit", "id": "…", "value": "…"}` | Enter in an input, or a folder was chosen with a button |
 | `{"event": "command", "id": "…", "value": "…"}` | a command, with the text after it |
 | `{"event": "tool", "id": "…", "call": "…", "input": {…}}` | the model uses a tool. Answer with the same `call` |
 
@@ -113,7 +113,7 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | `text` | `text`, and `style`: `heading` for the top of a page, `title` for a section, `dim` or `error`. With an `id`, it can be clicked |
 | `markdown` | `text` with headings, lists, tables, code and links, drawn as in a chat, from Huli 0.7.0 on |
 | `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked. A `size` up to 1 is a share of the room that is left ², with `title` and `note` below it. Nothing scrolls around such a picture, and with `"round": true` it is a circle, from Huli 0.6.0 on |
-| `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one. With `"dot": true` ², a dot shows that, and not a border. With `"main": true` ², it is a full circle |
+| `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one. With `"dot": true` ², a dot shows that, and not a border. With `"main": true` ², it is a full circle. With `"pick": "folder"`, from Huli 0.7.0 on, it lets the user choose a folder, and tells that as a `submit` with the path as its `value` |
 | `row` | `items`: parts next to each other, and `align`: `start`, `center` or `end` |
 | `columns` | `columns`: lists of parts next to each other, and `widths`: the share of each, such as `[3, 1]`. 0 is as wide as the picture at the top of it. In a narrow place, columns without such a picture go below each other |
 | `slider` | `id`, `value`, `max`, and the texts `from` and `to` at its ends. With `start`, the Unix time at which it was at 0, it moves on by itself, a second for each, from Huli 0.6.0 on. With an `icon` ² in front of it, a click on that is told. With a `width` ², a row that is too narrow leaves it out. One without texts at the start of `bar` is the upper edge of the bar ² |

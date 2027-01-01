@@ -2,9 +2,9 @@
 
 use super::rail::{Side, dot, head, note, rail_button};
 use super::view::{divider, heading};
-use super::App;
+use super::{App, Event};
 use crate::agent::Question;
-use crate::extensions::{Drawing, Entry, Extension, Item, Offer, Own, Place, Running, Sound, Style, Timed};
+use crate::extensions::{Drawing, Entry, Extension, Item, Offer, Own, Pick, Place, Running, Sound, Style, Timed};
 use crate::store::Access;
 use crate::theme::{bold, regular, t};
 use crate::ui::{Icon, Kind, button, draw, elided, icon_button, input, panel, text};
@@ -25,6 +25,8 @@ pub fn paint(icon: &Drawing, painter: &Painter, rect: Rect, color: egui::Color32
 
 /// How long an extension may take for what the model wants.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// What a button for choosing tells Huli. The extension gets a `submit` with what was chosen.
+const PICK: &str = "pick";
 
 /// One use of a tool that an extension works on.
 pub struct Call {
@@ -270,9 +272,32 @@ impl App {
         ScrollArea::vertical().id_salt(("extension", id)).auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 19, right: 14, top: 0, bottom: 12 }).show(ui, |ui| pen.items(ui, &items));
         });
-        for e in pen.events {
-            r.tell(e);
+        let events = pen.events;
+        self.pass(id, events);
+    }
+
+    /// Tells an extension what the user did with its parts.
+    fn pass(&mut self, id: &str, events: Vec<Value>) {
+        for e in events {
+            if e["event"] == PICK {
+                self.pick_for(id, e["id"].as_str().unwrap_or_default().to_owned());
+            } else if let Some(r) = self.running.get(id) {
+                r.tell(e);
+            }
         }
+    }
+
+    /// Lets the user choose a folder for an extension, which only gets to know that one.
+    fn pick_for(&mut self, id: &str, button: String) {
+        let Some(r) = self.running.get(id) else { return };
+        let title = format!("choose a folder for {}", r.extension.name);
+        if std::mem::replace(&mut self.choosing, true) {
+            return;
+        }
+        let (events, id) = (self.events.clone(), id.to_owned());
+        std::thread::spawn(move || {
+            events.send(Event::Picked(id, button, rfd::FileDialog::new().set_title(title).pick_folder()));
+        });
     }
 
     /// Says why there is nothing to show, or what is wrong.
@@ -390,14 +415,14 @@ impl App {
                 frame.show(ui, |ui| pen.items(ui, &items));
             });
         });
-        for e in pen.events {
-            r.tell(e);
-        }
+        let events = pen.events;
+        self.pass(id, events);
     }
 
     /// Small controls of the extensions, below the conversation.
     /// The docks below the list at the side, or with a width, below the message box.
     pub fn docks(&mut self, ui: &mut Ui, width: Option<f32>) {
+        let mut all = Vec::new();
         for (id, r) in &self.running {
             let (dock, count) = {
                 let s = r.shown.lock().unwrap();
@@ -416,9 +441,10 @@ impl App {
                     pen.items(ui, &dock);
                 }
             });
-            for e in pen.events {
-                r.tell(e);
-            }
+            all.push((id.clone(), pen.events));
+        }
+        for (id, events) in all {
+            self.pass(&id, events);
         }
     }
 
@@ -546,9 +572,8 @@ impl App {
         };
         let mut pen = Pen { key: Id::unique(("extension settings", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false, heard: None };
         pen.items(ui, &items);
-        for e in pen.events {
-            r.tell(e);
-        }
+        let events = pen.events;
+        self.pass(id, events);
     }
 
     /// Turns it on or off.
@@ -934,7 +959,7 @@ impl Pen<'_> {
                     }
                 }
             }
-            Item::Button { id, text, icon, enabled, on, dot, main } => {
+            Item::Button { id, text, icon, enabled, on, dot, main, pick } => {
                 let icon = Icon::named(icon);
                 let b = match icon {
                     Some(icon) if text.is_empty() => icon_button(icon, id),
@@ -944,7 +969,10 @@ impl Pen<'_> {
                 let b = if *on { b.kind(if *dot { Kind::Dot } else { Kind::On }) } else { b };
                 let b = if *main { b.kind(Kind::Main) } else { b };
                 if b.enabled(*enabled).show(ui).clicked() {
-                    self.click(id);
+                    match pick {
+                        Some(Pick::Folder) => self.events.push(json!({"event": PICK, "id": id})),
+                        None => self.click(id),
+                    }
                 }
             }
             Item::Row { items, align } => {

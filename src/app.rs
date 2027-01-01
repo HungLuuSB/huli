@@ -84,6 +84,8 @@ pub enum Event {
     Folder(Option<PathBuf>),
     /// A folder for skills, or for presets.
     OwnFolder(Own, Option<PathBuf>),
+    /// A folder for an extension, and the button that asked for it.
+    Picked(String, String, Option<PathBuf>),
     /// The fonts to choose from.
     Fonts(Vec<String>),
     ChatsLoaded(Vec<Chat>),
@@ -592,6 +594,12 @@ impl App {
                     self.choosing = false;
                     if let Some(folder) = folder {
                         self.add_folder(own, view::short(&folder));
+                    }
+                }
+                Event::Picked(extension, button, folder) => {
+                    self.choosing = false;
+                    if let (Some(r), Some(folder)) = (self.running.get(&extension), folder) {
+                        r.tell(serde_json::json!({"event": "submit", "id": button, "value": folder}));
                     }
                 }
                 Event::Fonts(all) => self.view.fonts = Some(all),

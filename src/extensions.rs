@@ -284,6 +284,9 @@ pub enum Item {
         /// The one that matters most, as a full circle.
         #[serde(default)]
         main: bool,
+        /// It lets the user choose something, and only tells what that was.
+        #[serde(default)]
+        pick: Option<Pick>,
     },
     /// Items next to each other.
     Row {
@@ -400,6 +403,13 @@ fn yes() -> bool {
 
 fn normal() -> f32 {
     48.0
+}
+
+/// What a button lets the user choose.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pick {
+    Folder,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
