@@ -3504,8 +3504,9 @@ while read -r e; do
         "show": [{"type": "input", "id": "find", "hint": "which fox", "focus": true},
             {"type": "columns", "widths": [0, 1], "columns": [[{"type": "image", "id": "big", "file": "'$PWD'/fox.png", "size": 90}], [{"type": "text", "text": "All foxes", "style": "heading"}]]},
             {"type": "grid", "id": "cards", "rows": 1, "items": [{"id": "c1", "text": "arctic fox", "note": "white", "image": "'$PWD'/fox.png"}, {"id": "c2", "text": "fennec"}]},
-            {"type": "list", "id": "all", "items": [{"id": "f1", "text": "red fox", "note": "forest", "end": "3:20", "image": "'$PWD'/fox.png", "actions": [{"id": "like", "icon": "heart"}]}]}],
+            {"type": "list", "id": "all", "items": [{"id": "f1", "text": "red fox", "note": "forest", "end": "3:20", "image": "'$PWD'/fox.png", "actions": [{"id": "like", "icon": "heart"}, {"id": "loved", "icon": "heart-full", "on": true}]}]}],
         "bar": [{"type": "text", "text": "a bar for foxes"}],
+        "settings": [{"type": "row", "items": [{"type": "text", "text": "Howl at night"}, {"type": "button", "id": "howl", "text": "howl"}]}],
         "dock": [{"type": "row", "items": [{"type": "text", "text": "fox of the day", "id": "day"}, {"type": "button", "id": "wake", "icon": "play"}]}]}' | tr -d '\n'
     echo
 done"#;
@@ -3556,7 +3557,10 @@ done"#;
         w.click(label);
         got(&mut w, event);
     }
-    // What can be done with an entry shows up under the pointer.
+    // What can be done with an entry shows up under the pointer, and what is on stays.
+    w.h.event(Event::PointerMoved(egui::pos2(5.0, 5.0)));
+    w.h.run_steps(3);
+    assert!(w.shows("loved") && !w.shows("like"));
     w.h.get_by_label("red fox").hover();
     w.h.run_steps(3);
     w.click("like");
@@ -3575,8 +3579,15 @@ done"#;
     w.click("conversations");
     w.see("fox of the day");
 
+    // What can be set in it has a page of its own, which is gone with the extension.
     w.click("settings");
+    w.click("lair settings");
+    w.see("Howl at night");
+    w.click("howl");
+    got(&mut w, r#"{"event":"click","id":"howl"}"#);
+    w.click("extensions settings");
     w.click("turn off lair");
+    w.until("the page is gone", |h| h.query_by_label("lair settings").is_none());
     w.see("turn on lair");
     w.click("close");
     assert!(!w.shows("fox of the day"));

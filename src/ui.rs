@@ -45,14 +45,17 @@ pub enum Icon {
     Home,
     Note,
     Heart,
+    /// It is red in every place.
+    HeartFull,
     Shuffle,
     Repeat,
+    RepeatOne,
     Radio,
     List,
 }
 
 /// The icons that an extension can use for its buttons.
-const NAMED: [(&str, Icon); 31] = [
+const NAMED: [(&str, Icon); 33] = [
     ("add", Icon::Plus),
     ("back", Icon::Back),
     ("bell", Icon::Bell),
@@ -65,6 +68,7 @@ const NAMED: [(&str, Icon); 31] = [
     ("file", Icon::File),
     ("folder", Icon::Folder),
     ("heart", Icon::Heart),
+    ("heart-full", Icon::HeartFull),
     ("home", Icon::Home),
     ("left", Icon::Left),
     ("link", Icon::Link),
@@ -76,6 +80,7 @@ const NAMED: [(&str, Icon); 31] = [
     ("power", Icon::Power),
     ("radio", Icon::Radio),
     ("repeat", Icon::Repeat),
+    ("repeat-one", Icon::RepeatOne),
     ("retry", Icon::Retry),
     ("right", Icon::Right),
     ("search", Icon::Search),
@@ -193,7 +198,7 @@ impl Icon {
                 &[(9., 17.5), (8., 15.5), (5.5, 15.5), (4., 17.5), (5.5, 19.5), (8., 19.5), (9., 17.5)],
                 &[(19., 15.5), (18., 13.5), (15.5, 13.5), (14., 15.5), (15.5, 17.5), (18., 17.5), (19., 15.5)],
             ],
-            Icon::Heart => &[&[
+            Icon::Heart | Icon::HeartFull => &[&[
                 (12., 20.), (4.5, 12.5), (3.5, 8.5), (5.5, 5.5), (9., 5.), (12., 8.), (15., 5.), (18.5, 5.5), (20.5, 8.5), (19.5, 12.5), (12., 20.),
             ]],
             Icon::Shuffle => &[
@@ -208,6 +213,13 @@ impl Icon {
                 &[(17., 4.), (20., 7.), (17., 10.)],
                 &[(20., 12.), (20., 17.), (4., 17.)],
                 &[(7., 14.), (4., 17.), (7., 20.)],
+            ],
+            Icon::RepeatOne => &[
+                &[(4., 12.), (4., 7.), (20., 7.)],
+                &[(17., 4.), (20., 7.), (17., 10.)],
+                &[(20., 12.), (20., 17.), (4., 17.)],
+                &[(7., 14.), (4., 17.), (7., 20.)],
+                &[(10.5, 10.5), (12.2, 9.5), (12.2, 14.5)],
             ],
             Icon::Radio => &[
                 &[(12., 10.5), (13.5, 12.), (12., 13.5), (10.5, 12.), (12., 10.5)],
@@ -226,6 +238,20 @@ impl Icon {
     }
 
     pub fn paint(self, painter: &Painter, rect: Rect, color: Color32) {
+        let color = if self == Icon::HeartFull { t().error } else { color };
+        if self == Icon::HeartFull {
+            // Its middle sees every point of the edge, so triangles from there fill it.
+            let mut fill = egui::Mesh::default();
+            let k = rect.width() / 24.0;
+            fill.colored_vertex(rect.min + vec2(12.0, 12.0) * k, color);
+            for (x, y) in self.lines()[0] {
+                fill.colored_vertex(rect.min + vec2(*x, *y) * k, color);
+            }
+            for i in 1..self.lines()[0].len() as u32 {
+                fill.add_triangle(0, i, i + 1);
+            }
+            painter.add(fill);
+        }
         draw(self.lines().iter().copied(), painter, rect, color);
     }
 }

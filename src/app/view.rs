@@ -44,16 +44,21 @@ const SAID: Duration = Duration::from_secs(4);
 const FAR: f32 = 160.0;
 
 /// The pages of the settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Page {
     Look,
     Replies,
     Code,
     Tools,
     Extensions,
+    /// The settings of the one in the folder with this name.
+    Extension(String),
     Server,
     About,
 }
+
+/// How wide the list of them is.
+const PAGES_WIDTH: f32 = 148.0;
 
 const PAGES: [(Page, &str); 7] = [
     (Page::Look, "look"),
@@ -2614,35 +2619,52 @@ impl App {
         }
     }
 
+    /// The names of the pages, below each other. Those of extensions stand below "extensions".
     fn settings_pages(&mut self, ui: &mut Ui) {
         let t = t();
-        centered(ui, t.empty, |ui| {
-            let r = ui.max_rect();
-            ui.painter().hline(r.x_range(), r.top() + 32.5, Stroke::new(1.0, t.line));
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 22.0;
-                for (page, name) in PAGES {
-                    let on = self.view.page == page;
-                    let galley = elided(ui, name, regular(t.text), Color32::PLACEHOLDER, f32::INFINITY);
-                    let (r, response) = ui.allocate_exact_size(vec2(galley.size().x, 32.0), Sense::click());
-                    response.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, format!("{name} settings")));
-                    let color = if on || response.hovered() { t.ink } else { t.muted };
-                    ui.painter().galley(pos2(r.left(), r.center().y - galley.size().y / 2.0).round(), galley, color);
-                    if on {
-                        ui.painter().hline(r.x_range(), r.bottom() + 0.5, Stroke::new(1.0, t.accent));
-                    }
-                    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                        self.view.page = page;
-                    }
-                }
-            });
-        });
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.add_space(14.0);
+        let mut all = Vec::new();
+        for (page, name) in PAGES {
+            let extensions = page == Page::Extensions;
+            all.push((page, name.to_owned(), 0.0));
+            if extensions {
+                all.extend(self.with_settings().map(|e| (Page::Extension(e.id.clone()), e.name.clone(), 14.0)));
+            }
+        }
+        for (page, name, inside) in all {
+            let on = self.view.page == page;
+            let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
+            response.widget_info(|| WidgetInfo::selected(egui::Role::Tab, true, on, format!("{name} settings")));
+            if on || response.hovered() {
+                ui.painter().rect_filled(r, t.radius * 0.6, t.surface);
+            }
+            let color = if on || response.hovered() { t.ink } else { t.muted };
+            let galley = elided(ui, &name, regular(t.text), color, r.width() - 20.0 - inside);
+            ui.painter().galley(pos2(r.left() + 10.0 + inside, r.center().y - galley.size().y / 2.0).round(), galley, color);
+            if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                self.view.page = page;
+            }
+        }
     }
 
     fn settings(&mut self, ui: &mut Ui) {
         let t = t();
         let Some(mut c) = self.view.settings.take() else { return };
         let (mut keep, mut again) = (true, false);
+        // An extension that was turned off has no page any more.
+        if matches!(&self.view.page, Page::Extension(id) if self.with_settings().all(|e| e.id != *id)) {
+            self.view.page = Page::Extensions;
+        }
+        let pages = Panel::left("settings_pages")
+            .exact_size(PAGES_WIDTH)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(t.bg).inner_margin(Margin::symmetric(8, 0)))
+            .show(ui, |ui| ScrollArea::vertical().id_salt("settings_pages").show(ui, |ui| self.settings_pages(ui)))
+            .response
+            .rect;
+        ui.painter().vline(pages.right(), pages.y_range(), Stroke::new(1.0, t.line));
         Panel::bottom("settings_foot")
             .exact_size(50.0)
             .resizable(false)
@@ -2665,13 +2687,7 @@ impl App {
                     });
                 });
             });
-        Panel::top("settings_pages")
-            .exact_size(40.0)
-            .resizable(false)
-            .show_separator_line(false)
-            .frame(Frame::new().fill(t.bg))
-            .show(ui, |ui| self.settings_pages(ui));
-        let page = self.view.page;
+        let page = self.view.page.clone();
         if page != Page::Server {
             // The next look asks again.
             self.arguments = None;
@@ -2681,7 +2697,7 @@ impl App {
             self.disk.load_skills();
         }
         self.view.skills_read = own && keep;
-        ScrollArea::vertical().id_salt(("settings", page)).auto_shrink(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt(("settings", &page)).auto_shrink(false).show(ui, |ui| {
             centered(ui, t.empty, |ui| {
                 ui.add_space(12.0);
                 match page {
@@ -2727,6 +2743,7 @@ impl App {
                         self.extension_settings(ui);
                         c.extensions = self.config.extensions.clone();
                     }
+                    Page::Extension(id) => self.settings_of(ui, &id),
                     Page::Server => {
                         heading(ui, "model");
                         self.model_settings(ui);

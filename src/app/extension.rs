@@ -393,6 +393,28 @@ impl App {
         }
     }
 
+    /// Those that run and have something to set.
+    pub fn with_settings(&self) -> impl Iterator<Item = &Extension> {
+        self.turned_on().filter(|e| self.running.get(&e.id).is_some_and(|r| !r.shown.lock().unwrap().settings.is_empty()))
+    }
+
+    /// What can be set in an extension. It keeps that itself, so nothing waits for "save".
+    pub fn settings_of(&mut self, ui: &mut Ui, id: &str) {
+        let Some(r) = self.running.get(id) else { return };
+        heading(ui, &r.extension.name);
+        text(ui, r.extension.about.as_str(), t().small, t().muted);
+        ui.add_space(6.0);
+        let (items, count) = {
+            let s = r.shown.lock().unwrap();
+            (s.settings.clone(), s.count)
+        };
+        let mut pen = Pen { key: Id::unique(("extension settings", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false };
+        pen.items(ui, &items);
+        for e in pen.events {
+            r.tell(e);
+        }
+    }
+
     /// Turns it on or off.
     fn turn_extension(&mut self, id: &str) {
         let mut config = self.config.clone();
@@ -684,23 +706,26 @@ impl Pen<'_> {
             put(ui, &e.end, 90.0);
         }
         let color = if e.on && tall { t.accent } else if hot || tall || e.on { t.ink } else { t.muted };
-        let actions = if hot { e.actions.as_slice() } else { &[] };
+        let actions: Vec<_> = e.actions.iter().filter(|a| hot || a.on).collect();
         if !tall && !e.note.is_empty() && actions.is_empty() {
             put(ui, &e.note, r.width() * 0.4);
         }
         let end = if e.end.is_empty() { r.right() } else { r.right() - elided(ui, &e.end, regular(t.small), t.muted, 90.0).size().x - 12.0 };
         let notes = if tall || e.note.is_empty() || !actions.is_empty() { 0.0 } else { elided(ui, &e.note, regular(t.small), t.muted, r.width() * 0.4).size().x + 12.0 };
         let room = end - left - notes - actions.len() as f32 * 28.0;
-        let key = ui.scope_id().with("slide");
-        let long = |what: &str, y: f32, size: f32, color| {
-            let place = Rect::from_center_size(pos2(left + room / 2.0, y), vec2(room, 22.0));
-            slide(ui, key.with(y > middle), what, regular(size), color, place, hot, e.slide);
+        let line = |what: &str, y: f32, size: f32, color| {
+            let g = elided(ui, what, regular(size), color, room);
+            ui.painter().galley(pos2(left, y - g.size().y / 2.0).round(), g, color);
         };
-        if tall && !e.note.is_empty() {
-            long(&e.text, middle - 9.0, t.text, color);
-            long(&e.note, middle + 10.0, t.small, t.muted);
+        let (y, size) = if tall && !e.note.is_empty() { (middle - 9.0, t.text) } else { (middle, if tall { t.text } else { t.small }) };
+        if e.slide {
+            let place = Rect::from_center_size(pos2(left + room / 2.0, y), vec2(room, 20.0));
+            slide(ui, ui.scope_id().with("slide"), &e.text, regular(size), color, place);
         } else {
-            long(&e.text, middle, if tall { t.text } else { t.small }, color);
+            line(&e.text, y, size, color);
+        }
+        if tall && !e.note.is_empty() {
+            line(&e.note, middle + 10.0, t.small, t.muted);
         }
         let mut action = None;
         if !actions.is_empty() {
@@ -745,9 +770,14 @@ impl Pen<'_> {
                     ui.painter().rect_stroke(picture, t.radius * 0.6, egui::Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
                 }
                 let color = if e.on || hot { t.accent } else { t.ink };
-                for (what, color, y) in [(&e.text, color, 14.0), (&e.note, t.muted, 32.0)] {
+                for (what, color, y, slides) in [(&e.text, color, 14.0, e.slide), (&e.note, t.muted, 32.0, false)] {
                     let place = Rect::from_center_size(pos2(picture.center().x, picture.bottom() + y), vec2(side, 18.0));
-                    slide(ui, response.id.with(y as u32), what, regular(t.small), color, place, hot, e.slide);
+                    if slides {
+                        slide(ui, response.id.with("slide"), what, regular(t.small), color, place);
+                    } else {
+                        let g = elided(ui, what, regular(t.small), color, side);
+                        ui.painter().galley(pos2(r.left(), place.center().y - g.size().y / 2.0).round(), g, color);
+                    }
                 }
                 if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
                     self.events.push(json!({"event": "click", "id": id, "value": e.id}));
@@ -758,7 +788,7 @@ impl Pen<'_> {
 }
 
 /// How long a text rests before and after it slides by, in seconds, and how far it gets in one.
-const REST: f64 = 1.0;
+const REST: f64 = 0.5;
 const SPEED: f64 = 40.0;
 
 /// How far a text that is too long by `extra` has moved, and when it has to be drawn again.
@@ -766,48 +796,37 @@ const SPEED: f64 = 40.0;
 fn slid(elapsed: f64, extra: f64) -> (Option<f32>, Option<f64>) {
     let travel = extra / SPEED;
     match elapsed {
-        e if e < 0.0 || e >= REST + travel + REST => (None, None),
         e if e < REST => (None, Some(REST - e)),
         e if e < REST + travel => (Some(((e - REST) * SPEED) as f32), Some(1.0 / 30.0)),
-        e => (Some(extra as f32), Some(REST + travel + REST - e)),
+        e if e < REST + travel + 2.0 * REST => (Some(extra as f32), Some(REST + travel + 2.0 * REST - e)),
+        _ => (None, None),
     }
 }
 
-/// A line of text. One that is too long ends with "…", and slides by once under the pointer, or when it is `new`.
-/// It does not move all the time, so that the window has nothing to draw while nothing happens.
-#[allow(clippy::too_many_arguments)]
-fn slide(ui: &Ui, key: Id, what: &str, font: egui::FontId, color: egui::Color32, place: Rect, hot: bool, new: bool) {
-    let paint = |p: &egui::Painter, g: std::sync::Arc<egui::Galley>, x: f32| {
-        let y = (place.center().y - g.size().y / 2.0).round();
-        p.galley(pos2(x, y), g, color);
-    };
+/// A line of text that ends with "…" when it is too long, and then slides by once when the pointer comes to it.
+fn slide(ui: &Ui, key: Id, what: &str, font: egui::FontId, color: egui::Color32, place: Rect) {
+    let y = |g: &egui::Galley| (place.center().y - g.size().y / 2.0).round();
     let full = ui.painter().layout_no_wrap(what.to_owned(), font.clone(), color);
-    let extra = full.size().x - place.width();
-    if extra <= 0.0 {
-        return paint(ui.painter(), full, place.left().round());
-    }
-    let now = ui.input(|i| i.time);
-    let was = ui.data(|d| d.get_temp::<(String, f64, bool)>(key));
-    let started = match &was {
-        Some((text, at, hovered)) if text == what => {
-            let moves = slid(now - at, extra as f64).1.is_some();
-            if hot && !hovered && !moves { now - REST / 2.0 } else { *at }
+    let extra = f64::from(full.size().x - place.width());
+    if extra > 0.0 && ui.rect_contains_pointer(place) {
+        let now = ui.input(|i| i.time);
+        let since = ui.data_mut(|d| d.get_temp_mut_or(key, (what.to_owned(), now)).clone());
+        let since = if since.0 == what { since.1 } else { now };
+        ui.data_mut(|d| d.insert_temp(key, (what.to_owned(), since)));
+        let (moved, next) = slid(now - since, extra);
+        if let Some(next) = next {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(next));
         }
-        _ if new => now,
-        _ if hot => now - REST / 2.0,
-        _ => f64::NEG_INFINITY,
-    };
-    if was.is_none_or(|w| w != (what.to_owned(), started, hot)) {
-        ui.data_mut(|d| d.insert_temp(key, (what.to_owned(), started, hot)));
+        if let Some(by) = moved {
+            let at = pos2(place.left() - by, y(&full));
+            ui.painter().with_clip_rect(place.intersect(ui.clip_rect())).galley(at, full, color);
+            return;
+        }
+    } else {
+        ui.data_mut(|d| d.remove::<(String, f64)>(key));
     }
-    let (moved, next) = slid(now - started, extra as f64);
-    match moved {
-        Some(by) => paint(&ui.painter().with_clip_rect(place.intersect(ui.clip_rect())), full, place.left() - by),
-        None => paint(ui.painter(), elided(ui, what, font, color, place.width()), place.left().round()),
-    }
-    if let Some(next) = next {
-        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(next));
-    }
+    let g = elided(ui, what, font, color, place.width());
+    ui.painter().galley(pos2(place.left().round(), y(&g)), g, color);
 }
 
 /// Returns the value when the user lets go.
@@ -847,10 +866,9 @@ mod tests {
 
     #[test]
     fn a_long_text_slides_by_once() {
-        assert_eq!(slid(0.25, 80.0), (None, Some(0.75)));
-        assert_eq!(slid(2.0, 80.0), (Some(40.0), Some(1.0 / 30.0)));
-        assert_eq!(slid(3.5, 80.0), (Some(80.0), Some(0.5)));
-        assert_eq!(slid(4.0, 80.0), (None, None));
-        assert_eq!(slid(f64::INFINITY, 80.0), (None, None));
+        assert_eq!(slid(0.25, 80.0), (None, Some(0.25)));
+        assert_eq!(slid(1.5, 80.0), (Some(40.0), Some(1.0 / 30.0)));
+        assert_eq!(slid(3.0, 80.0), (Some(80.0), Some(0.5)));
+        assert_eq!(slid(3.5, 80.0), (None, None));
     }
 }

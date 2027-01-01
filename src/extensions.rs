@@ -223,7 +223,7 @@ pub struct Entry {
     pub end: String,
     /// Small buttons at the right, while the pointer is there.
     pub actions: Vec<Act>,
-    /// Whether a long text slides by once when it is new, and not only under the pointer.
+    /// Whether a text that is too long slides by under the pointer.
     pub slide: bool,
 }
 
@@ -234,6 +234,8 @@ pub struct Act {
     pub icon: String,
     /// What it does, for the tooltip.
     pub text: String,
+    /// Whether it shows without the pointer too.
+    pub on: bool,
 }
 
 /// What an extension can say.
@@ -247,6 +249,8 @@ struct Said {
     bar: Option<Vec<Item>>,
     /// A small line below the conversation.
     dock: Option<Vec<Item>>,
+    /// What can be set, for a page of its own in the settings.
+    settings: Option<Vec<Item>>,
     /// What `show` is about. Each one keeps its own place while scrolling.
     view: Option<String>,
     /// Shows the page.
@@ -266,6 +270,7 @@ pub struct Shown {
     pub side: Arc<Vec<Item>>,
     pub bar: Arc<Vec<Item>>,
     pub dock: Arc<Vec<Item>>,
+    pub settings: Arc<Vec<Item>>,
     pub view: String,
     pub open: bool,
     /// How often any of that was sent.
@@ -402,9 +407,9 @@ fn read(out: impl Read, state: &Mutex<Shown>, ctx: &egui::Context) {
         match said {
             Ok(said) => {
                 s.problem = None;
-                let parts = [said.show, said.side, said.bar, said.dock];
-                let Shown { items, side, bar, dock, count, .. } = &mut *s;
-                for (new, old) in parts.into_iter().zip([items, side, bar, dock]) {
+                let parts = [said.show, said.side, said.bar, said.dock, said.settings];
+                let Shown { items, side, bar, dock, settings, count, .. } = &mut *s;
+                for (new, old) in parts.into_iter().zip([items, side, bar, dock, settings]) {
                     if let Some(new) = new {
                         *old = Arc::new(new);
                         *count += 1;

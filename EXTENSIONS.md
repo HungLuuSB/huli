@@ -94,6 +94,7 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | `show` | everything in the panel or the page, as a list of the parts below |
 | `side`, `bar` | for a page: the parts at its left, and the parts below it |
 | `dock` | a few parts below the list of chats, or below the message box when that list is closed. They stay there while the page is closed. `[]` removes them |
+| `settings` | what can be set, as a list of parts. It gets a page of its own in the settings of Huli. The extension keeps the values itself |
 | `view` | a name for what the page shows. Each view keeps its own place when the user scrolls |
 | `open` | `true` opens the page, for example after a command |
 | `mark` | `true` puts a dot on the icon, `false` removes it |
@@ -109,13 +110,13 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | `columns` | `columns`: lists of parts next to each other, and `widths`: the share of each, such as `[3, 1]`. 0 is as wide as the picture at the top of it. In a narrow place, columns without such a picture go below each other |
 | `slider` | `id`, `value`, `max`, and the texts `from` and `to` below its ends |
 | `input` | `id` and `hint`. With `"clear": true`, Enter empties it. With `"focus": true`, it has the cursor when it shows up |
-| `list` | `id` and `items`, each with `id`, `text`, `note`, and `on` for the chosen one. Also `image`, `end` for a text at the right, and `actions`: buttons under the pointer, each with `id`, `icon` and `text`. A long text slides by under the pointer, and with `"slide": true` also once when it is new |
+| `list` | `id` and `items`, each with `id`, `text`, `note`, and `on` for the chosen one. Also `image`, `end` for a text at the right, and `actions`: buttons under the pointer, each with `id`, `icon` and `text`. One with `"on": true` stays without the pointer. With `"slide": true`, a `text` that is too long slides by when the pointer is on it |
 | `grid` | `id` and `items` like in a list, as cards with a picture. `rows` is the most rows to show |
 | `line` | none, it divides the parts |
 
 Icons for buttons: `add`, `back`, `bell`, `bolt`, `check`, `close`, `copy`, `down`, `edit`, `file`, `folder`, `heart`,
-`home`, `left`, `link`, `list`, `next`, `note`, `pause`, `play`, `power`, `radio`, `repeat`, `retry`, `right`, `search`,
-`send`, `settings`, `shuffle`, `stop`, `trash`.
+`heart-full`, `home`, `left`, `link`, `list`, `next`, `note`, `pause`, `play`, `power`, `radio`, `repeat`, `repeat-one`,
+`retry`, `right`, `search`, `send`, `settings`, `shuffle`, `stop`, `trash`. `heart-full` is always red.
 
 Send something only when it has changed, and `show` only while the panel or the page is open, so that Huli has nothing to do the
 rest of the time.
