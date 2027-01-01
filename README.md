@@ -12,7 +12,7 @@ A small native Linux app, written in Rust. No browser inside, no account, no clo
 ![Rust](https://img.shields.io/badge/Rust-2024-e9bb4f)
 ![Linux, Wayland](https://img.shields.io/badge/Linux-Wayland-a3bfd1)
 
-[Looks](#looks) · [Features](#features) · [Benchmarks](#benchmarks) · [Install](#install) · [Guide](#guide) · [Support](#support)
+[Website](https://hungluusb.github.io/huli/) · [Looks](#looks) · [Features](#features) · [Benchmarks](#benchmarks) · [Install](#install) · [Guide](#guide) · [Support](#support)
 
 </div>
 
