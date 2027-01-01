@@ -9,6 +9,7 @@ use crate::agent::{self, ASK, HELPER, installed};
 use crate::complete::Found;
 use crate::diff;
 use crate::files::{File, Kind as FileKind, Source};
+use crate::greeting;
 use crate::git::Git;
 use crate::markdown::{self, Block};
 use crate::notes::Note;
@@ -197,6 +198,8 @@ pub struct ViewState {
     /// The open page of the settings.
     pub page: Page,
     /// The name of the preset that is being made, and whether it is only for the model that runs.
+    /// Counts the greetings, for another one each time.
+    greeting: usize,
     pub preset_name: String,
     /// When the folders of presets and skills were last read, while a list of them is shown.
     pub watched: Option<Instant>,
@@ -260,6 +263,7 @@ impl Default for ViewState {
             wanted: Vec::new(),
             customize: false,
             page: Page::Look,
+            greeting: Local::now().timestamp_subsec_nanos() as usize / 1000,
             preset_name: String::new(),
             watched: None,
             preset_drafts: HashMap::new(),
@@ -294,6 +298,7 @@ impl ViewState {
 
     /// Another chat was opened.
     pub fn opened(&mut self) {
+        self.greeting = self.greeting.wrapping_add(1);
         self.heights.clear();
         self.parsed.clear();
         self.thinking_open.clear();
@@ -523,7 +528,7 @@ impl App {
                     if self.view.mode == Mode::Code {
                         self.start_session(ui, if middle { 0.12 } else { 0.22 });
                     } else {
-                        welcome(ui, if middle { 0.24 } else { 0.36 }, "start a chat", self.privacy());
+                        welcome(ui, if middle { 0.24 } else { 0.36 }, &self.greeting(), self.privacy());
                     }
                     if middle {
                         ui.add_space(22.0);
@@ -627,6 +632,10 @@ impl App {
 
     /// The width of the text column.
     /// Where the words of a chat go.
+    fn greeting(&self) -> String {
+        greeting::line(&Local::now(), &self.config.user_name, self.view.greeting)
+    }
+
     fn privacy(&self) -> &'static str {
         match (self.config.web, self.config.search_address.trim().is_empty()) {
             (false, _) => "Nothing you type leaves this computer.",
@@ -1577,7 +1586,7 @@ impl App {
             Some(_) => "The model can read this folder, and change it as you allow.",
             None => "Choose the folder of a project for the model to work in.",
         };
-        welcome(ui, down, "start a session", about);
+        welcome(ui, down, &self.greeting(), about);
         if let Some(warning) = self.git().and_then(Git::warning) {
             ui.add_space(6.0);
             ui.vertical_centered(|ui| text(ui, warning, t().small, t().warning));
@@ -2614,6 +2623,11 @@ impl App {
                         heading(ui, "layout");
                         self.layout_settings(ui);
                         c.layout = self.config.layout.clone();
+                        divider(ui);
+                        heading(ui, "greeting");
+                        field(ui, "your name", "for the line above a new chat. the model does not get it", &mut |ui, w| {
+                            input(ui, &mut c.user_name, "none", w);
+                        });
                         divider(ui);
                         heading(ui, "font and sizes");
                         text(ui, "change them for every theme in this file:", t.small, t.muted);

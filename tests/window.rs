@@ -457,12 +457,12 @@ fn the_last_mode_opens_again() {
     let dir = w.dir.clone();
     drop(w); // writes everything
     let mut w = Window::reopen(dir.clone(), port, "none");
-    w.see("start a session");
+    w.see("choose a folder");
     w.click("chat");
-    w.see("start a chat");
+    w.see("Nothing you type leaves this computer");
     drop(w);
     let mut w = Window::reopen(dir, port, "none");
-    w.see("start a chat");
+    w.see("Nothing you type leaves this computer");
 }
 
 #[test]
@@ -942,7 +942,7 @@ fn layout_choices_apply_at_once_and_are_kept() {
 fn a_search_finds_words_in_messages_and_opens_the_place() {
     let (port, _) = fake_server();
     let mut w = Window::open("search", port, "none");
-    w.see("start a chat");
+    w.see("Nothing you type leaves this computer");
     w.say("first of all\n\na burrow");
     w.see("echo: first of all");
     for i in 0..14 {
@@ -1014,7 +1014,7 @@ fn a_chat_works_in_every_layout() {
 fn a_session_shows_what_the_agent_does() {
     let (port, seen) = fake_server();
     let mut w = Window::project("session", port, None);
-    w.see("start a session");
+    w.see("choose a folder");
     w.say("where is the den?");
     w.see("it is in the den");
     w.see("read src/den.rs:1-2");
@@ -1893,7 +1893,7 @@ fn the_files_of_the_project_can_be_read() {
     w.click("src/den.rs");
     w.see("fn paw() {}");
     w.see("2 lines");
-    assert!(!w.shows("start a session"));
+    assert!(!w.shows("choose a folder"));
     // What was typed stays, and the file is named after it.
     w.write("look at");
     w.click("mention");
@@ -2220,7 +2220,8 @@ fn a_repeated_step_is_refused_and_then_the_agent_is_stopped() {
     assert_eq!(ran("same"), 3);
     // Two steps in turn are a loop too, and one that does not listen is stopped.
     let uses = ask(format!("turns 50\n{}\nread {{\"path\":\"src/den.rs\"}}", run("echo x >> pair; echo x")), "stopped, because the model repeated");
-    assert_eq!((ran("pair"), uses), (3, 9));
+    // The stop takes a moment, in which the model can ask once more.
+    assert!(ran("pair") == 3 && (9..=10).contains(&uses), "{uses}");
     // Another result each time is fine for longer.
     ask(format!("turns 11\n{}", run("echo x >> count; wc -l count")), "echo: This was not done again");
     assert_eq!(ran("count"), 10);
@@ -2987,7 +2988,7 @@ fn notes_of_the_user_go_into_every_chat() {
 fn the_parts_of_the_context_are_shown() {
     let (port, _) = fake_server();
     let mut w = Window::project("usage", port, None);
-    w.see("start a session");
+    w.see("choose a folder");
     w.write("/context");
     w.h.key_press(Key::Enter);
     w.see("context: known after the first reply");
@@ -3024,7 +3025,7 @@ fn notes_of_the_user_go_to_the_agent() {
     drop(w);
     let agent_command = dir.join("pi").to_str().unwrap().to_owned();
     let mut w = Window::with_config(dir, Config { port, agent_command, notify: false, memories: "- tabs, not spaces".into(), ..Default::default() });
-    w.see("start a session");
+    w.see("choose a folder");
     w.say("where is the den?");
     w.see("it is in the den");
     let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
@@ -3412,4 +3413,24 @@ fn a_real_session() {
         chat["messages"].as_array().unwrap().last().unwrap()["text"].as_str().unwrap_or("").to_owned()
     };
     w.until("the name again", |_| answer().contains("Marzipan"));
+}
+
+#[test]
+fn a_new_chat_greets_by_name() {
+    let (port, seen) = fake_server();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("greeting");
+    let _ = std::fs::remove_dir_all(&dir);
+    let paths = Paths { config: dir.join("config"), data: dir.join("data") };
+    let mut w = Window::start(dir, paths, Config { port, user_name: "Rotfuchs".into(), notify: false, ..Default::default() }, None);
+    let line = |w: &Window| w.h.get_by_label_contains(", Rotfuchs").accesskit_node().value().or(w.h.get_by_label_contains(", Rotfuchs").accesskit_node().label()).unwrap();
+    w.see(", Rotfuchs");
+    let first = line(&w);
+    w.h.run_steps(5);
+    assert_eq!(line(&w), first, "it stays while it is shown");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
+    assert_ne!(line(&w), first);
+    w.say("hello");
+    w.see("echo: hello");
+    assert!(!seen.chats.lock().unwrap()[0].to_string().contains("Rotfuchs"), "the model does not get the name");
 }

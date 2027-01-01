@@ -329,6 +329,8 @@ pub struct Config {
     pub auto_compact: u32,
     /// Tell the desktop when a long reply is ready and the window is not in use.
     pub notify: bool,
+    /// What the greeting calls the user. Only the window shows it.
+    pub user_name: String,
     /// The name of the color theme.
     pub theme: String,
     pub sampling: Sampling,
@@ -521,6 +523,7 @@ impl Default for Config {
             thinking_budget: 0,
             auto_compact: 80,
             notify: true,
+            user_name: String::new(),
             theme: theme::NAMES[0].into(),
             sampling: Sampling::default(),
             layout: Layout::default(),

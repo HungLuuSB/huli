@@ -86,6 +86,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Presets give the model a role: "coder huli", "teacher huli", or your own, with instructions and parameters in a JSON file that you can share
 - A memory for what you want the model to know in every chat, which only you write and can switch off
 - What you typed and did not send is still there after you close Huli
+- A new chat greets you with a line that fits the time of day, with your name when you set it on the "look" page of the settings
 - Markdown, tables, and code blocks with highlighting and a copy button
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
 - Web search, off until you switch it on, with [Exa](https://exa.ai) or your own [SearXNG](https://docs.searxng.org)

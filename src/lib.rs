@@ -7,6 +7,7 @@ pub mod diff;
 pub mod editor;
 pub mod files;
 pub mod git;
+pub mod greeting;
 pub mod highlight;
 pub mod http;
 pub mod markdown;
