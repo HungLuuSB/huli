@@ -503,7 +503,7 @@ Huli is free and open source. If it is useful to you, you can
 
 ## License
 
-[MIT](LICENSE) © 2026 Luu Thai Hung ([HungLuuSB](https://github.com/HungLuuSB), hungluu344@gmail.com)
+[MIT](LICENSE) © 2027 Luu Thai Hung ([HungLuuSB](https://github.com/HungLuuSB), hungluu344@gmail.com)
 
 Built on [egui](https://github.com/emilk/egui), [pi](https://pi.dev) and
 [RustingStrata](https://github.com/RustingStudio/RustingStrata).
