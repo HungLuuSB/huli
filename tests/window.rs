@@ -1097,6 +1097,59 @@ fn commit_all(den: &Path) -> impl Fn(&[&str]) -> String + use<> {
 }
 
 #[test]
+fn files_are_tabs_next_to_the_conversation() {
+    let (port, _) = fake_server();
+    let w = Window::project("tabs", port, None);
+    std::fs::write(w.dir.join("den/src/wall.rs"), "fn wall() {}\n").unwrap();
+    // An editor that writes down what it gets.
+    let out = w.dir.join("edited");
+    let config = Config { port, agent_command: w.dir.join("pi").display().to_string(), notify: false, editor: format!("echo >{} ", out.display()), ..Default::default() };
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::with_config(dir.clone(), config);
+    w.say("where is the den?");
+    w.see("it is in the den");
+    assert!(w.h.query_by_label("conversation").is_none());
+    w.click("src");
+    w.click("src/den.rs");
+    w.see("fn paw() {}");
+    w.click("src/wall.rs");
+    w.see("fn wall() {}");
+    w.click("edit");
+    w.until("the editor", |_| std::fs::read_to_string(&out).is_ok_and(|t| t.trim().ends_with("den/src/wall.rs")));
+    let tab = |w: &Window, name: &str| w.h.query_by_role_and_label(egui::accesskit::Role::Tab, name).is_some();
+    assert!(tab(&w, "den.rs") && tab(&w, "wall.rs"));
+    w.click("conversation");
+    w.see("it is in the den");
+    assert!(!w.shows("fn wall() {}") && tab(&w, "wall.rs"));
+    // The keys go around, and the message box keeps the cursor.
+    for next in ["fn paw() {}", "fn wall() {}", "it is in the den", "fn paw() {}"] {
+        w.h.key_press_modifiers(Modifiers::CTRL, Key::Tab);
+        w.h.run_steps(3);
+        w.see(next);
+    }
+    w.write("x");
+    assert_eq!(draft(&w), "x");
+    // Esc closes the shown file only, and a message goes back to the conversation.
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(!tab(&w, "den.rs") && tab(&w, "wall.rs") && w.shows("it is in the den"));
+    w.click("wall.rs");
+    w.see("fn wall() {}");
+    w.h.key_press(Key::Enter);
+    w.until("the conversation", |h| h.query_by_label_contains("fn wall() {}").is_none());
+    // A look at the chats in between leaves them open.
+    w.click("chat");
+    assert!(!tab(&w, "wall.rs"));
+    w.click("code");
+    assert!(tab(&w, "wall.rs"));
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    w.click("wall.rs");
+    w.click("close file");
+    assert!(w.h.query_by_label("conversation").is_none());
+}
+
+#[test]
 fn changed_lines_take_notes_for_the_model() {
     let (port, _) = fake_server();
     let mut w = Window::project("notes", port, None);
@@ -1655,7 +1708,9 @@ fn the_files_of_the_project_can_be_read() {
     w.h.run_steps(3);
     assert!(!w.shows("not found") && w.shows("400 lines"), "only the search ends");
     w.click("look at @src/den.rs");
-    w.click("paw.bin");
+    // It has a tab too.
+    w.h.get_by_role_and_label(egui::accesskit::Role::TreeItem, "paw.bin").click();
+    w.h.run_steps(3);
     w.click("close file");
     w.see("it is in the den");
     // A click closes the folder, and the key all of it.
@@ -1808,6 +1863,14 @@ fn changes_of_the_agent_can_be_undone() {
     turn(&mut w, &[edit("paw", "tail"), edit("tail", "ear"), new], r#"["src/den.rs","a/b/new.txt"]"#);
     let first = read("src/den.rs");
     assert!(first.as_ref().unwrap().contains("ear") && read("a/b/new.txt").is_some());
+    // What this turn did, without git.
+    w.see("changed src/den.rs +1 -1");
+    w.click("changed a/b/new.txt +1 -0");
+    w.see("+ new");
+    w.click("conversation");
+    w.click("changed src/den.rs +1 -1");
+    w.see("- fn paw() {}");
+    w.click("close file");
     // The next turn is undone before this one.
     w.say("hello fox");
     w.see("echo: hello fox");

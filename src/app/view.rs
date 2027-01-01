@@ -3,6 +3,7 @@
 use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
 use super::jump::Jump;
 use super::rail::Side;
+use super::tabs::{Tab, Tabs, changed_files};
 use super::{App, Choice, Mode, Progress};
 use crate::agent::{self, ASK, HELPER, installed};
 use crate::complete::Found;
@@ -149,8 +150,6 @@ pub struct ViewState {
     /// Whether an open picture has its real size.
     pub full: bool,
     pub find: Option<Find>,
-    /// Whether the open file shows only what has changed in it.
-    pub compared: bool,
     /// The question of the model that is open, and the marked choice.
     choice: (String, Option<usize>),
     /// The box that finds places, while it is open.
@@ -166,8 +165,8 @@ pub struct ViewState {
     /// The lines of the files, until something in them changes, and the folders that are open.
     pub tree: Option<Vec<tree::Row>>,
     folders_open: HashSet<String>,
-    /// The file that is shown instead of the conversation. Nothing before it was read.
-    pub page_of: Option<(String, Option<Result<Shown, String>>)>,
+    /// The open files.
+    pub tabs: Tabs,
     /// An earlier command in the message box: its place from the end, what was typed before, and
     /// the text it belongs to.
     pub recalled: Option<(usize, String, String)>,
@@ -230,10 +229,9 @@ impl Default for ViewState {
             completion: None,
             tree: None,
             folders_open: HashSet::new(),
-            page_of: None,
+            tabs: Tabs::default(),
             full: false,
             find: None,
-            compared: false,
             choice: Default::default(),
             jumping: None,
             marking: None,
@@ -300,7 +298,7 @@ impl ViewState {
         self.thumbs.clear();
         self.settings = None;
         self.skills_read = false;
-        self.page_of = None;
+        self.tabs.at = None;
         self.confirm = None;
         self.focus_input = true;
         self.cursor_to_end = true;
@@ -380,13 +378,15 @@ impl App {
             let texture = ui.ctx().load_texture(&copy, image, egui::TextureOptions::LINEAR);
             self.view.thumbs.insert(copy, Some(texture));
         }
-        let (jump, new, side, files, find, escape) = ui.input_mut(|i| {
+        self.check_tabs();
+        let (jump, new, side, files, find, next, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::CTRL, Key::K),
                 i.consume_key(Modifiers::CTRL, Key::N),
                 i.consume_key(Modifiers::CTRL, Key::B),
                 i.consume_key(Modifiers::CTRL, Key::E),
                 i.consume_key(Modifiers::CTRL, Key::F),
+                i.consume_key(Modifiers::CTRL, Key::Tab),
                 i.key_pressed(Key::Escape),
             )
         });
@@ -403,9 +403,12 @@ impl App {
         if files && self.view.mode == Mode::Code {
             self.toggle_files();
         }
-        if find && self.view.settings.is_none() && matches!(self.view.page_of, Some((_, Some(Ok(Shown::Text(_)))))) {
+        if let Some(tab) = self.view.tabs.shown_mut().filter(|o| find && self.view.settings.is_none() && matches!(o.page, Some(Ok(Shown::Text(_))))) {
             self.view.find.get_or_insert_default().begin = true;
-            self.view.compared = false;
+            tab.compared = false;
+        }
+        if next && self.has_tabs() {
+            self.next_tab();
         }
         if escape && (self.view.jumping.take().is_some() || self.view.noting.take().is_some()) {
             self.view.focus_input = true;
@@ -414,7 +417,7 @@ impl App {
             self.view.focus_input = true;
         } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some() || self.closes_usage() || self.closes_commit()) {
             self.view.focus_input = true;
-        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && self.view.page_of.take().is_none() && !self.cancel_edit() {
+        } else if escape && self.view.rename.take().is_none() && self.view.settings.take().is_none() && !self.close_file() && !self.cancel_edit() {
             self.stop();
         }
 
@@ -477,8 +480,11 @@ impl App {
             fixed(Panel::top("top"), 44.0, Frame::new()).show(ui, |ui| self.top_bar(ui));
             let chat = self.view.settings.is_none();
             let empty = self.current_chat().is_none_or(|c| c.messages.is_empty());
-            let file = chat && self.view.page_of.is_some();
+            let file = chat && self.view.tabs.at.is_some();
             let middle = layout.input == Input::Center && empty && !file;
+            if chat && self.has_tabs() {
+                fixed(Panel::top("file_tabs"), 32.0, Frame::new()).show(ui, |ui| self.file_tabs(ui));
+            }
             if chat && !middle {
                 let (p, margin) = match layout.input {
                     Input::Top => (Panel::top("composer_top"), Margin { left: 0, right: 0, top: 2, bottom: 12 }),
@@ -798,7 +804,7 @@ impl App {
             return;
         }
         let rows = self.view.tree.take().unwrap_or_else(|| tree::rows(files, &self.view.folders_open));
-        let shown = self.view.page_of.as_ref().map(|(p, _)| p.clone());
+        let shown = self.view.tabs.shown().map(|o| o.path.clone());
         let (mut opened, mut mentioned) = (None, None);
         ui.spacing_mut().item_spacing.y = 0.0;
         ScrollArea::vertical().id_salt(("files", &folder)).auto_shrink(false).show_rows(ui, 24.0, rows.len(), |ui, range| {
@@ -853,8 +859,8 @@ impl App {
             self.view.focus_input = true;
         } else if let Some((path, _)) = opened {
             match shown == Some(path.clone()) {
-                true => self.view.page_of = None,
-                false => self.show_file(path),
+                true => drop(self.close_file()),
+                false => self.show_file(path, None),
             }
         }
     }
@@ -862,10 +868,11 @@ impl App {
     /// A file of the project, to read it.
     fn page(&mut self, ui: &mut Ui) {
         let t = t();
-        let Some((path, page)) = &self.view.page_of else { return };
-        let (mut close, mut mention, mut full) = (false, false, self.view.full);
+        let Some(at) = self.view.tabs.at else { return };
+        let Some(Tab { path, page, since, compared: was, .. }) = self.view.tabs.all.get(at) else { return };
+        let (mut edit, mut mention, mut full) = (false, false, self.view.full);
         let mut find = self.view.find.take();
-        let mut compared = self.view.compared;
+        let (was, mut compared) = (*was, *was);
         // How many further the mark moves, and whether it has to be in sight again.
         let mut step = None;
         let sight = self.view.in_sight.clone();
@@ -877,7 +884,7 @@ impl App {
         around.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), |ui| {
-                close = icon_button(Icon::Close, "close file").show(ui).clicked();
+                edit = button("edit").icon(Icon::Edit).kind(Kind::Quiet).show(ui).on_hover_text("open this file in your editor").clicked();
                 mention = button("mention").icon(Icon::Plus).kind(Kind::Quiet).show(ui).on_hover_text("name this file in your message").clicked();
                 let facts = match page {
                     Some(Ok(Shown::Text(p))) => {
@@ -894,7 +901,7 @@ impl App {
                         if !p.changes.is_empty() {
                             let label = format!("changes +{} -{}", changed('+'), changed('-'));
                             let b = button(&label).kind(if compared { Kind::On } else { Kind::Quiet });
-                            if b.show(ui).on_hover_text("what is different from the last commit").clicked() {
+                            if b.show(ui).on_hover_text(if since.is_some() { "what has changed since your question" } else { "what is different from the last commit" }).clicked() {
                                 compared = !compared;
                                 find = None;
                             }
@@ -1001,23 +1008,21 @@ impl App {
                 });
             });
         });
-        self.view.focus_input |= compared != self.view.compared && find.is_none();
+        self.view.focus_input |= compared != was && find.is_none();
         self.view.find = find;
-        self.view.compared = compared;
         self.view.in_sight = in_sight;
         self.view.marking = marking;
         if notes.picked.is_some() {
             self.view.noting = notes.picked;
         }
         self.view.full = full;
+        let path = path.clone();
+        self.view.tabs.all[at].compared = compared;
         if mention {
-            let Some((path, _)) = &self.view.page_of else { return };
-            let path = path.clone();
             self.mention(&path);
         }
-        if close {
-            self.view.page_of = None;
-            self.view.focus_input = true;
+        if edit {
+            self.open_in_editor(path);
         }
     }
 
@@ -1496,6 +1501,7 @@ impl App {
             if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("see what fills the context").clicked() {
                 self.view.usage = !self.view.usage;
             }
+            ui.add_space(20.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
                 let info = self.config.layout.info;
@@ -1640,7 +1646,7 @@ impl App {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
                             let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry, undo: undo == Some(i), redo: redo == Some(i) };
-                            asked = asked.or(reply(ui, m, &blocks.1, (open, &mut view.tools_open, &mut notes), style));
+                            asked = asked.take().or(reply(ui, m, &blocks.1, (open, &mut view.tools_open, &mut notes), style));
                             let turn = m.changed.as_ref().map(|c| (c.turn, c.undone));
                             if let Some((_, files)) = view.replaces.as_ref().filter(|(of, _)| turn.is_some_and(|(t, _)| t == *of)) {
                                 let redo = turn.is_some_and(|(_, undone)| undone);
@@ -1701,6 +1707,10 @@ impl App {
             Some(Asked::Retry) => self.retry(),
             Some(Asked::Undo { redo, force }) => self.undo(redo, force),
             Some(Asked::Keep) => self.view.replaces = None,
+            Some(Asked::Show(path, turn)) => {
+                let since = self.current.as_ref().map(|id| self.paths.undo(id).join(turn.to_string()));
+                self.show_file(path, since);
+            }
             None if edit => self.edit(),
             None => {}
         }
@@ -1708,11 +1718,11 @@ impl App {
 
     /// Closes the parts of the context, unless a file or another box is in front of them.
     fn closes_usage(&mut self) -> bool {
-        self.view.page_of.is_none() && self.view.rename.is_none() && std::mem::take(&mut self.view.usage)
+        self.view.tabs.at.is_none() && self.view.rename.is_none() && std::mem::take(&mut self.view.usage)
     }
 
     fn closes_commit(&mut self) -> bool {
-        self.view.page_of.is_none() && self.view.rename.is_none() && self.close_commit(true)
+        self.view.tabs.at.is_none() && self.view.rename.is_none() && self.close_commit(true)
     }
 
     /// What fills the context of the open chat, and how much of it the server still knew.
@@ -2778,6 +2788,11 @@ fn access_settings(ui: &mut Ui, c: &mut Config, sandbox: bool) {
     field(ui, "program", "the pi coding agent", &mut |ui, w| {
         input(ui, &mut c.agent_command, "pi", w);
     });
+    divider(ui);
+    heading(ui, "editor");
+    field(ui, "program", "opens a file when you click edit, for example code, zed, or foot nvim", &mut |ui, w| {
+        input(ui, &mut c.editor, "the one of $VISUAL or $EDITOR", w);
+    });
 }
 
 /// A choice with a longer explanation. Returns true when it was picked.
@@ -3458,12 +3473,13 @@ struct Style<'a> {
 }
 
 /// What the user clicked at a reply.
-#[derive(Clone, Copy)]
 enum Asked {
     Retry,
     Undo { redo: bool, force: bool },
     /// Leave the files as they are.
     Keep,
+    /// What this turn has changed in a file.
+    Show(String, usize),
 }
 
 /// Asks before undo replaces what somebody else wrote into a file.
@@ -3530,6 +3546,9 @@ fn reply(
                 text(ui, e, t.text, t.error);
             });
         }
+        if let Some(c) = &m.changed {
+            asked = changed_files(ui, c, tools_open).map(|path| Asked::Show(path, c.turn));
+        }
         // Dense lines leave no room for actions on older replies.
         let dense = shape == Messages::Compact && !last && !undo && !redo;
         let between = !m.tools.is_empty() && !last;
@@ -3559,10 +3578,6 @@ fn reply(
                 }
             }
             let mut facts = Vec::new();
-            if let Some(c) = &m.changed {
-                let files = if c.files.len() == 1 { "1 file" } else { &format!("{} files", c.files.len()) };
-                facts.push(format!("{files} changed{}", if c.undone { ", undone" } else { "" }));
-            }
             if m.stopped {
                 facts.push("stopped".to_owned());
             }

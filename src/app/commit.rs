@@ -175,7 +175,7 @@ impl App {
         let t = t();
         let free = self.snapshot.online() && self.active.is_none() && self.waiting.is_empty();
         let busy = self.is_busy();
-        let shown = self.view.page_of.as_ref().map(|p| p.0.clone());
+        let shown = self.view.tabs.shown().map(|p| p.path.clone());
         let (mut close, mut commit, mut write, mut stop, mut look) = (false, false, false, false, None);
         let Some(c) = &mut self.commit else { return };
         let chosen = c.files.iter().flatten().filter(|f| f.1).count();
@@ -289,8 +289,10 @@ impl App {
             self.close_commit(true);
             self.view.focus_input = true;
         } else if let Some(path) = look {
-            self.show_file(path);
-            self.view.compared = true;
+            self.show_file(path, None);
+            if let Some(tab) = self.view.tabs.shown_mut() {
+                tab.compared = true;
+            }
         }
     }
 }

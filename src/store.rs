@@ -63,6 +63,9 @@ pub struct Changed {
     /// The place of the question in the session. It names the folder with the copies.
     pub turn: usize,
     pub files: Vec<String>,
+    /// How many lines came and went in each of them, once they were counted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lines: Vec<Option<(usize, usize)>>,
     pub undone: bool,
     /// The model does not know yet that this was undone, or done again.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -292,6 +295,8 @@ pub struct Config {
     pub model_ctx: u32,
     /// The agent for Code mode.
     pub agent_command: String,
+    /// Opens files. Empty is the one of the environment.
+    pub editor: String,
     pub access: Access,
     /// Commands that ask also in auto mode, separated by commas.
     pub ask_first: String,
@@ -503,6 +508,7 @@ impl Default for Config {
             model_file: String::new(),
             model_ctx: 32768,
             agent_command: "pi".into(),
+            editor: String::new(),
             access: Access::Ask,
             ask_first: "rm, rmdir, mv, shred, truncate, sudo, dd".into(),
             run_freely: String::new(),

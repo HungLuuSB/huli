@@ -92,7 +92,7 @@ impl App {
         match target {
             Target::Chat(id) => self.visit(id),
             Target::Folder(folder) => self.open_folder(folder),
-            Target::File(path) => self.show_file(path),
+            Target::File(path) => self.show_file(path, None),
             Target::Command(c) => {
                 // Running a command takes its name out of the message box. Here it was never in it.
                 let chat = self.current.clone();

@@ -94,6 +94,36 @@ pub fn swap(dir: &Path, redo: bool, force: bool) -> Result<Outcome, String> {
     Ok(Outcome::Done)
 }
 
+/// The copies of this file in the folder of a turn, without their ending.
+fn copies(dir: &Path, file: &Path) -> Option<PathBuf> {
+    // The guard names files by where they really are.
+    let real = file.canonicalize().or_else(|_| file.parent().unwrap_or(file).canonicalize().map(|p| p.join(file.file_name().unwrap_or_default())));
+    let real = real.unwrap_or_else(|_| file.to_owned());
+    let notes = fs::read_dir(dir).ok()?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json"));
+    notes.into_iter().find(|n| {
+        let note: Option<Note> = fs::read(n).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        note.is_some_and(|n| n.path == real || n.path == file)
+    })
+}
+
+/// The text of a copy. A file that was not there is empty.
+fn text(copy: &Path) -> Option<String> {
+    String::from_utf8(read(copy).ok()?.unwrap_or_default()).ok()
+}
+
+/// A file as it was before this turn. Nothing when the turn has no copy of it.
+pub fn before(dir: &Path, file: &Path) -> Option<String> {
+    text(&copies(dir, file)?.with_extension("before"))
+}
+
+/// How many lines came and went in a file in this turn.
+pub fn count(dir: &Path, file: &Path) -> Option<(usize, usize)> {
+    let copy = copies(dir, file)?;
+    let lines = crate::diff::lines(&text(&copy.with_extension("before"))?, &text(&copy.with_extension("after"))?);
+    let of = |sign| lines.iter().filter(|l| l.0 == sign).count();
+    Some((of('+'), of('-')))
+}
+
 /// Removes the copies of the oldest turns of a session.
 pub fn prune(session: &Path) {
     let turns = fs::read_dir(session).into_iter().flatten().flatten();

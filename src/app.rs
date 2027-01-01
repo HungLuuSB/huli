@@ -4,10 +4,12 @@ mod commands;
 mod commit;
 mod jump;
 mod rail;
+mod tabs;
 mod view;
 
 use crate::agent::{self, Agent, Answer, Question, Task};
 use crate::complete::{self, Found};
+use crate::editor;
 use crate::files::{self, File, Source};
 use crate::git::{self, Change, Git};
 use crate::notes::{self, Note};
@@ -60,7 +62,9 @@ pub enum Event {
     Described(PathBuf, String),
     Committed(PathBuf, Result<(), String>),
     /// A file of a project, to read it.
-    Page(PathBuf, String, Result<view::Shown, String>),
+    Page(PathBuf, String, Option<PathBuf>, Result<view::Shown, String>),
+    /// How many lines came and went in the files of a turn.
+    Counted(String, usize, Vec<Option<(usize, usize)>>),
     /// The virtual environment of a project.
     Venv(PathBuf, Option<PathBuf>),
     /// What the end of this command can become.
@@ -455,13 +459,21 @@ impl App {
                 Event::Uncommitted(folder, files) => self.uncommitted(&folder, files),
                 Event::Described(folder, about) => self.described(&folder, &about),
                 Event::Committed(folder, result) => self.committed(&folder, result),
-                Event::Page(folder, path, page) => {
+                Event::Page(folder, path, since, page) => {
                     let here = self.project() == Some(&folder);
-                    if let Some((_, shown)) = self.view.page_of.as_mut().filter(|(p, _)| here && *p == path) {
-                        *shown = Some(page);
+                    if let Some(tab) = self.view.tabs.all.iter_mut().find(|o| here && o.path == path && o.since == since) {
+                        tab.page = Some(page);
                         if let Some(f) = &mut self.view.find {
                             f.found = None;
                         }
+                    }
+                }
+                Event::Counted(id, turn, lines) => {
+                    if let Some(chat) = self.chats.iter_mut().find(|c| c.id == id) {
+                        if let Some(c) = chat.messages.iter_mut().filter_map(|m| m.changed.as_mut()).find(|c| c.turn == turn) {
+                            c.lines = lines;
+                        }
+                        self.disk.save(chat);
                     }
                 }
                 Event::Venv(folder, venv) => self.venv = venv.map(|v| (folder, v)),
@@ -635,32 +647,20 @@ impl App {
                 events.send(Event::Uncommitted(folder, files));
             }
         });
-        if let Some((path, _)) = &self.view.page_of {
-            self.read_page(path.clone());
-        }
+        self.read_page();
     }
 
-    /// Shows a file of the project instead of the conversation.
-    fn show_file(&mut self, path: String) {
-        self.view.page_of = Some((path.clone(), None));
-        self.view.full = false;
-        self.view.find = None;
-        self.view.compared = false;
-        self.view.noting = None;
-        self.view.settings = None;
-        self.view.focus_input = true;
-        self.read_page(path);
-    }
-
-    /// What is known of the file stays until it was read again.
-    fn read_page(&self, path: String) {
-        let Some(folder) = self.project().cloned() else { return };
+    /// Reads the shown file. What is known of it stays until then.
+    fn read_page(&self) {
+        let (Some(folder), Some(tab)) = (self.project().cloned(), self.view.tabs.shown()) else { return };
+        let (path, since) = (tab.path.clone(), tab.since.clone());
         let events = self.events.clone();
         std::thread::spawn(move || {
             let side = events.ctx.input(|i| i.max_texture_side).min(4096);
             let page = tree::read(&folder.join(&path), side as u32).map(|c| match c {
                 tree::Content::Text(mut p) => {
-                    if let Some(before) = git::before(&folder, &path) {
+                    let copy = since.as_ref().and_then(|dir| undo::before(dir, &folder.join(&path)));
+                    if let Some(before) = copy.or_else(|| git::before(&folder, &path)) {
                         p.compare(&before);
                     }
                     view::Shown::Text(p)
@@ -670,7 +670,18 @@ impl App {
                     view::Shown::Picture { texture, size: look.size, clear: look.clear, bytes }
                 }
             });
-            events.send(Event::Page(folder, path, page));
+            events.send(Event::Page(folder, path, since, page));
+        });
+    }
+
+    /// Opens a file of the project in the editor of the user.
+    fn open_in_editor(&self, path: String) {
+        let Some(folder) = self.project().cloned() else { return };
+        let (editor, events) = (self.config.editor.clone(), self.events.clone());
+        std::thread::spawn(move || {
+            if let Err(e) = editor::open(&editor, &folder, &path) {
+                events.send(Event::Problem(e));
+            }
         });
     }
 
@@ -848,7 +859,7 @@ impl App {
         let (events, chat) = (self.events.clone(), id.clone());
         let shell = Shell::start(command, &folder, move |o| events.send(Event::Shell(chat.clone(), tool.clone(), o)));
         self.shells.insert(id, shell);
-        self.view.page_of = None;
+        self.view.tabs.at = None;
         self.view.follow = true;
         self.view.focus_input = true;
     }
@@ -1166,7 +1177,7 @@ impl App {
     }
 
     fn ask(&mut self, id: String, part: Part) {
-        self.view.page_of = None;
+        self.view.tabs.at = None;
         self.view.follow = true;
         self.view.focus_input = true;
         self.waiting.push_back(Waiting { chat: id, compact: None, part });
@@ -1479,8 +1490,11 @@ impl App {
         let Some(mut a) = self.active.take() else { return };
         let steers = std::mem::take(&mut a.steers);
         let Some(chat) = self.chat_mut(&a.chat) else { return self.next() };
+        let mut changed = None;
         if let Some(turn) = a.turn {
             note_changes(chat, turn);
+            let files = chat.messages.last().and_then(|m| m.changed.as_ref()).map(|c| c.files.clone());
+            changed = chat.folder.clone().zip(files).map(|(folder, files)| (turn, folder, files));
         }
         let mut lost = None;
         if let Some(m) = chat.messages.last_mut().filter(|m| m.role == Role::Assistant) {
@@ -1494,6 +1508,13 @@ impl App {
         } else {
             // It only made a summary.
             lost = problem;
+        }
+        if let Some((turn, folder, files)) = changed {
+            let (id, dir, events) = (a.chat.clone(), self.paths.undo(&a.chat).join(turn.to_string()), self.events.clone());
+            std::thread::spawn(move || {
+                let lines = files.iter().map(|f| undo::count(&dir, &folder.join(f))).collect();
+                events.send(Event::Counted(id, turn, lines));
+            });
         }
         self.mark(&a.chat);
         self.touch(&a.chat);

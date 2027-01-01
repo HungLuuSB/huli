@@ -94,6 +94,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Reads, searches and edits files, and runs commands, with every change shown as a red and green diff
 - The files of the project at the side: read one or look at a picture with a click, mention it to the model, and see what has changed since
   the last commit in red and green
+- A list below a reply of the files it changed, with the number of new and removed lines. A click shows the changes
+- Open files are tabs next to the conversation, and "edit" opens one in your own editor
 - Undo takes back what the model changed in the files, turn by turn, and asks first when you have changed them since. Redo brings it back
 - Click a changed line, or drag over the line numbers of a file, and write a note such as "round this" or "explain this". All notes go to the model with your next message, with their file and line
 - Commit from the window: choose the files, and write the message or let the model write it. Nothing is pushed
@@ -256,6 +258,10 @@ is told to make a `.venv` when you ask for one or when it needs packages.
 back. If a file has changed since, Huli names it and asks first. The model is told with your next message. Undo only knows the files that the model
 edited or wrote: what its commands did stays. The last 30 questions of a session can be undone.
 
+Below a reply you see the files it changed. A click on one shows what has changed since your question, also without git. Every open file
+gets a tab next to the conversation. "edit" opens it in your editor: the one of `$VISUAL` or `$EDITOR`, or the one you name on the "code" page
+of the settings.
+
 Click a line of a change to write a note on it. In an open file, click the number of a line, or drag over the numbers of several. The notes wait above the message box, also when you
 close Huli, and go to the model with your next message.
 
@@ -312,6 +318,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | Ctrl+N | new chat or session |
 | Ctrl+B | show the sidebar, or only its icons |
 | Ctrl+E | in Code mode: show or hide the files |
+| Ctrl+Tab | go to the next open file, and back to the conversation |
 | Ctrl+F | find words in the open file, Enter and Shift+Enter go to the next and the previous one |
 
 ### Commands
