@@ -5,6 +5,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { Type } from "typebox";
+import { Watch } from "./check.ts";
 
 const reading = new Set(["read", "grep", "find", "ls"]);
 const writing = new Set(["edit", "write"]);
@@ -73,21 +74,29 @@ function keep(path: string, first: boolean) {
 }
 
 /**
- * Runs a command where it can only write into the project, and reaches neither the internet
+ * Runs a program where it can only write into the project, and reaches neither the internet
  * nor other programs of the user.
  */
+function sandbox(command: string[], folder: string): string[] {
+  const git = join(project, ".git");
+  return [
+    ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"],
+    ["--bind", project, project, "--ro-bind-try", git, git, "--chdir", folder],
+    ["--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session", "--"],
+    command,
+  ].flat();
+}
+
+/** Finds new errors after a change, if the user wants that: "sandbox", or "plain" where there is none. */
+const watch = process.env.HULI_CHECK ? new Watch(project, process.env.HULI_CHECK === "sandbox" ? sandbox : undefined) : undefined;
+delete process.env.HULI_CHECK;
+
+/** The same for a command of the model. */
 function sandboxed(command: string): string {
   const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
-  const git = join(project, ".git");
-  const args = [
-    ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"],
-    ["--bind", project, project, "--ro-bind-try", git, git, "--chdir", project],
-    ["--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session"],
-    ["--", "bash", "-c", command],
-  ];
   const note = "[This ran without internet and could only write into the project. If it failed because of that, "
     + (alone ? "find another way, or go on without it and say so in your report.]" : "run exactly the same command again: then the user is asked to allow it.]");
-  return `bwrap ${args.flat().map(quote).join(" ")}\ncode=$?\n[ $code -eq 0 ] || echo ${quote(note)}\nexit $code`;
+  return `${sandbox(["bash", "-c", command], project).map(quote).join(" ")}\ncode=$?\n[ $code -eq 0 ] || echo ${quote(note)}\nexit $code`;
 }
 
 /** The same text without the numbers that `numbered` puts before each line. */
@@ -182,6 +191,7 @@ export default function (pi: ExtensionAPI) {
     offset: Type.Optional(Type.Integer({ description: "the character to go on from, for a long page" })),
   }));
   pi.on("message_start", async (event) => {
+    if (event.message.role === "assistant") watch?.reset();
     // The user may want something done again.
     if (event.message.role !== "user") return;
     steps.clear();
@@ -238,6 +248,9 @@ export default function (pi: ExtensionAPI) {
     } else if (tool !== "bash") {
       return block("Huli does not know this tool.");
     }
+    // The errors from before are collected while the user decides.
+    if (writing.has(tool)) activate();
+    const prepared = writing.has(tool) && !question.outside ? watch?.prepare(question.path) : undefined;
     const answer = await ctx.ui.select(JSON.stringify(question), ["allow", "sandbox", "deny", "plan"], { signal: ctx.signal });
     if (answer === "sandbox" && tool === "bash") {
       input.command = sandboxed(String(input.command));
@@ -251,7 +264,11 @@ export default function (pi: ExtensionAPI) {
     }
     // A link that changed while the question was open leads somewhere else now.
     if (question.path && real(question.path) !== question.path) return block("This path has changed in the meantime.");
-    if (writing.has(tool)) keep(question.path, true);
+    if (writing.has(tool)) {
+      await prepared;
+      keep(question.path, true);
+      watch?.begin();
+    }
     return undefined;
   };
   pi.on("tool_result", async (event) => {
@@ -259,6 +276,12 @@ export default function (pi: ExtensionAPI) {
     const step = running.get(event.toolCallId);
     running.delete(event.toolCallId);
     if (step) remember(step, event.toolName, JSON.stringify(event.content), event.isError);
+    if (writing.has(event.toolName)) {
+      const found = await watch?.end(String((event.input as { path?: string }).path), event.isError);
+      if (!found) return undefined;
+      const details = { ...(event.details as object | undefined), check: found.text, errors: found.count };
+      return { content: [...event.content, { type: "text" as const, text: found.text }], details };
+    }
     const [part] = event.content;
     if (event.toolName !== "read" || event.isError || event.content.length !== 1 || part.type !== "text" || part.text === "") return undefined;
     const details = event.details as { truncation?: { firstLineExceedsLimit?: boolean } } | undefined;

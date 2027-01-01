@@ -4181,3 +4181,43 @@ fn the_real_agent_does_tasks_and_repairs_what_the_check_finds() {
     w.see(&format!("echo: {}", den.canonicalize().unwrap().display()));
     w.until("the end", |h| h.query_by_label("stop").is_none());
 }
+
+#[test]
+#[ignore = "needs the pi coding agent and bubblewrap"]
+fn the_model_gets_new_errors_right_after_a_change() {
+    let (port, seen) = fake_server();
+    let w = Window::project("real-check", port, Some("pi"));
+    let dir = w.dir.clone();
+    drop(w);
+    let den = dir.join("den");
+    std::fs::write(den.join("Cargo.toml"), "[package]\nname = \"den\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n").unwrap();
+    // One error is there from the start.
+    std::fs::write(den.join("src/main.rs"), "mod den;\n\nfn main() {\n    den::paw();\n    let _old: u8 = \"old\";\n}\n").unwrap();
+    std::fs::write(den.join("src/den.rs"), "pub fn paw() {}\n").unwrap();
+    let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Auto, ..Default::default() };
+    let mut w = Window::with_config(dir, config.clone());
+    w.patience = Duration::from_secs(25);
+    let edit = |from: &str, to: &str| format!("edit {}", json!({"path": "src/den.rs", "edits": [{"oldText": from, "newText": to}]}));
+    let turns = [edit("{}", "{ }"), edit("paw()", "paw(n: u8)"), edit("paw(n: u8)", "paw()")];
+    w.say(&format!("turns 3\n{}", turns.join("\n")));
+    w.see("edit src/den.rs");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    let tools: Vec<Value> = w.saved()[0]["messages"].as_array().unwrap().iter().flat_map(|m| m["tools"].as_array().cloned().unwrap_or_default()).collect();
+    let checks: Vec<_> = tools.iter().map(|t| (t["errors"].as_u64().unwrap_or(0), t["check"].as_str().unwrap_or_default())).collect();
+    assert_eq!((checks[0], checks[1].0, checks[2]), ((0, ""), 1, (0, "[cargo check has no new errors any more.]")), "{tools:#?}");
+    assert!(checks[1].1.contains("src/main.rs:4:5: error[E0061]") && !checks[1].1.contains("_old"), "{}", checks[1].1);
+    assert!(tools[1]["output"].as_str().unwrap().contains("+pub fn paw(n: u8)"), "the change shows as always");
+    // The model got the same.
+    let sent = |text: &str| seen.chats.lock().unwrap().last().unwrap()["messages"].to_string().matches(text).count();
+    assert_eq!((sent("cargo check has 1 new error since you began"), sent("no new errors any more")), (1, 1));
+
+    // Without it nothing runs.
+    let dir = w.dir.clone();
+    drop(w);
+    let mut w = Window::with_config(dir, Config { check_changes: false, ..config });
+    w.patience = Duration::from_secs(25);
+    w.say(&format!("use {}", edit("paw()", "paw(n: u8)")));
+    w.see("edit src/den.rs");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    assert_eq!(sent("new error since"), 0);
+}

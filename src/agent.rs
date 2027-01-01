@@ -25,6 +25,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 const GUARD: &str = include_str!("../assets/guard.ts");
+/// What the guard uses to find errors after a change.
+const CHECK: &str = include_str!("../assets/check.ts");
 /// Reading in the project is free. The guard asks about everything else.
 const TOOLS: &str = "read,grep,find,ls,edit,write,bash";
 /// All tools the model can have, with a few words for the user.
@@ -121,6 +123,8 @@ pub struct Job {
     pub memory: String,
     /// Nobody is there to answer: this is a task from the queue.
     pub alone: bool,
+    /// Look for new errors after each change, and tell the model.
+    pub check: bool,
     /// This is a helper, which can only read and leaves no record.
     pub helper: bool,
     /// Add the changes that are not committed to the task.
@@ -414,6 +418,7 @@ fn prepare(job: &Job) -> std::io::Result<()> {
     });
     write(&job.home.join("models.json"), models.to_string().as_bytes())?;
     write(&job.home.join("settings.json"), settings.to_string().as_bytes())?;
+    write(&job.home.join("check.ts"), CHECK.as_bytes())?;
     write(&job.home.join("guard.ts"), GUARD.as_bytes())?;
     // The agent looks here for its search programs first. Git's own files only fill the results.
     for (name, without) in [("fd", "--exclude=.git"), ("rg", "--glob=!.git")] {
@@ -471,6 +476,10 @@ fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
     if job.alone {
         prompt += &format!("\n\n{ALONE}");
         c.env("HULI_ALONE", "1");
+    }
+    if job.check && !job.helper {
+        // Without the sandbox only what runs no code of the project.
+        c.env("HULI_CHECK", if installed("bwrap") { "sandbox" } else { "plain" });
     }
     prompt += &job.memory;
     c.args(["--mode", "rpc", "--offline", "--provider", "huli", "--tools", &tools])
@@ -718,7 +727,9 @@ fn update(r: Record) -> Option<Update> {
         }
         "tool_execution_end" => {
             let (output, lines) = output(&r.result, r.tool_name == "bash");
-            Some(Update::Tool(Tool { id: r.tool_call_id, name: r.tool_name, output, lines, failed: r.is_error, done: true, ..Default::default() }))
+            let check = r.result["details"]["check"].as_str().unwrap_or_default().to_owned();
+            let errors = r.result["details"]["errors"].as_u64().unwrap_or(0) as usize;
+            Some(Update::Tool(Tool { id: r.tool_call_id, name: r.tool_name, output, lines, failed: r.is_error, done: true, check, errors, ..Default::default() }))
         }
         "compaction_start" => Some(Update::Compacting),
         "compaction_end" => {

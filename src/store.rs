@@ -161,6 +161,15 @@ pub struct Tool {
     /// The model has got it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub given: bool,
+    /// What the check after a change has found, as the model got it, and how many new errors that are.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub check: String,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub errors: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 /// A conversation: a chat, or a session of the agent when it has a folder.
@@ -396,6 +405,8 @@ pub struct Config {
     pub ask_first: String,
     /// Commands that auto mode runs without the sandbox, separated by commas.
     pub run_freely: String,
+    /// Look for new errors after each change of a file.
+    pub check_changes: bool,
     /// Whether the model may search the web and read pages.
     pub web: bool,
     /// The user's own SearXNG server to search with, instead of exa.ai.
@@ -612,6 +623,7 @@ impl Default for Config {
             access: Access::Ask,
             ask_first: "rm, rmdir, mv, shred, truncate, sudo, dd".into(),
             run_freely: String::new(),
+            check_changes: true,
             web: false,
             search_address: String::new(),
             system_prompt: "You are Huli, a helpful assistant. Answer clearly and to the point.".into(),

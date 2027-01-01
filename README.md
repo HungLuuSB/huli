@@ -115,6 +115,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
   the last commit in red and green
 - A list below a reply of the files it changed, with the number of new and removed lines. A click shows the changes
 - Open files are tabs next to the conversation: a click shows a file, a double click keeps its tab. "edit" opens it in your own editor
+- New errors are found right after a change of the model, for example with `cargo check`, and it gets them before it goes on
 - Undo takes back what the model changed in the files, turn by turn, and asks first when you have changed them since. Redo brings it back
 - Click a changed line, or drag over the line numbers of a file, and write a note such as "round this" or "explain this". All notes go to the model with your next message, with their file and line
 - Commit from the window: choose the files, and write the message or let the model write it. Nothing is pushed
@@ -181,7 +182,7 @@ sudo pacman -S --needed git rust curl fontconfig ttf-jetbrains-mono-nerd ripgrep
 |---|---|
 | [RustingStrata](https://github.com/RustingStudio/RustingStrata) and a GGUF model | the model server |
 | [pi](https://pi.dev), `ripgrep`, `fd` | Code mode |
-| `bubblewrap` | the sandbox of the "auto" access and of tasks |
+| `bubblewrap` | the sandbox of the "auto" access, of tasks, and of the check after a change |
 | `curl` | web search |
 | `poppler`, `grim` and `slurp`, `ffmpeg` | optional: PDFs, screenshots, videos |
 
@@ -309,6 +310,11 @@ stop it first, your text goes back into the message box.
 
 Python packages stay in the project: the commands of the model use its `.venv` or `venv`. If there is none, the model
 is told to make a `.venv` when you ask for one or when it needs packages.
+
+After each change Huli looks for errors, and the model gets those that were not there before its first change. The line of the change then says
+"1 new error", and "errors repaired" once they are gone. This works for Rust (`cargo check`), TypeScript (the `tsc` of the project), Python, JavaScript,
+Go (only the syntax), shell scripts and JSON, when their programs are installed. `cargo` and `tsc` run in the sandbox, so they need `bubblewrap`. A check
+that takes longer than 15 seconds is left out. "find errors" on the "code" page of the settings switches it off.
 
 "undo" below a reply puts the files back as they were before that question, one question after the other, and "redo" brings the changes
 back. If a file has changed since, Huli names it and asks first. The model is told with your next message. Undo only knows the files that the model

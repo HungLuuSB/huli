@@ -3036,6 +3036,16 @@ fn access_settings(ui: &mut Ui, c: &mut Config, sandbox: bool) {
         input(ui, &mut c.run_freely, "none", w);
     });
     divider(ui);
+    heading(ui, "after a change");
+    let about = match sandbox {
+        true => "looks for new errors after each change of the model, for example with cargo check in the sandbox, and tells it. that can take a few seconds",
+        false => "looks for new errors after each change of the model, and tells it. only for single files, because bubblewrap is not installed",
+    };
+    field(ui, "find errors", about, &mut |ui, _| {
+        let options = [(true, "on".to_owned()), (false, "off".to_owned())];
+        c.check_changes = choices(ui, c.check_changes, &options).unwrap_or(c.check_changes);
+    });
+    divider(ui);
     heading(ui, "agent");
     field(ui, "program", "the pi coding agent", &mut |ui, w| {
         input(ui, &mut c.agent_command, "pi", w);
@@ -4022,6 +4032,12 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
         },
     };
     let note = if tool.given { format!("in context · {note}") } else { note };
+    let (note, color) = match tool.errors {
+        0 if tool.check.is_empty() => (note, color),
+        0 => (format!("errors repaired · {note}"), t.added),
+        1 => (format!("1 new error · {note}"), t.warning),
+        n => (format!("{n} new errors · {note}"), t.warning),
+    };
     let put = |text: &str, font, color, x: f32, room: f32| {
         let galley = elided(ui, text, font, color, room);
         let width = galley.size().x;
@@ -4044,6 +4060,13 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     let key = format!("tall {}", tool.id);
     let tall = shown.contains(&key);
     let height = if tall { f32::INFINITY } else { 320.0 };
+    if open && !tool.check.is_empty() {
+        // The last line of it only tells the model how to go on.
+        let found = tool.check.trim_matches(['[', ']']).split("\nIf this change has more parts").next().unwrap_or_default();
+        Frame::new().inner_margin(Margin { left: 26, right: 10, top: 2, bottom: 2 }).show(ui, |ui| {
+            text(ui, found, t.small, if tool.errors > 0 { t.warning } else { t.muted });
+        });
+    }
     // The box, and what its button copies.
     let ((place, more), copied) = match () {
         _ if open && !changes.is_empty() => (notes.diff(ui, &what, &changes, height), ""),

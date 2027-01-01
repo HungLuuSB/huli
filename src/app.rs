@@ -1500,6 +1500,7 @@ impl App {
             web: c.web,
             memory: chat.map(|id| self.told(id)).unwrap_or_default() + &c.remembered(),
             alone: false,
+            check: c.check_changes,
             helper: false,
             changes: false,
             undo: None,
