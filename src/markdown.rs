@@ -5,7 +5,7 @@ use crate::highlight::{self, Token};
 use crate::theme::{bold, regular, t};
 use crate::ui::{Button, Icon, Kind, button, icon_button, panel};
 use eframe::egui::text::{LayoutJob, TextFormat};
-use eframe::egui::{self, Align, Label, Margin, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
+use eframe::egui::{self, Align, Label, Margin, Pos2, Rect, ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -292,6 +292,16 @@ fn hides(area: &egui::scroll_area::ScrollAreaOutput<()>) -> bool {
 
 /// Exactly what would change or run, with signs that could hide something made visible.
 pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> (Rect, bool) {
+    diff_lines(ui, lines, height, None).0
+}
+
+/// The same with lines that take a note. Some have one already. Returns the line that was clicked
+/// too, and the place below it.
+pub fn diff_with_notes(ui: &mut Ui, lines: &[diff::Line], height: f32, noted: &[usize]) -> ((Rect, bool), Option<(usize, Pos2)>) {
+    diff_lines(ui, lines, height, Some(noted))
+}
+
+fn diff_lines(ui: &mut Ui, lines: &[diff::Line], height: f32, noted: Option<&[usize]>) -> ((Rect, bool), Option<(usize, Pos2)>) {
     let t = t();
     let mut job = LayoutJob::default();
     let line_height = Some((t.text * t.line_height).round());
@@ -314,7 +324,7 @@ pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> (Rect, bool) 
         if !kinds.is_empty() {
             add("\n", t.muted);
         }
-        kinds.push(*kind);
+        kinds.push((*kind, i));
         if *kind == '…' {
             add(&format!("{:>digits$}", "…"), t.muted);
             continue;
@@ -336,6 +346,7 @@ pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> (Rect, bool) 
         let sign = if plain { String::new() } else { format!("{kind} ") };
         add(&format!("{sign}{}", visible(line)), color);
     }
+    let mut clicked = None;
     let shown = panel(t.bg, t.line, Margin::same(1)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         // Without a limit it is as high as its text.
@@ -348,14 +359,22 @@ pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> (Rect, bool) 
                 job.wrap.max_width = ui.available_width();
                 let galley = ui.fonts_mut(|f| f.layout_job(job));
                 let below = ui.painter().add(egui::Shape::Noop);
-                let place = ui.add(Label::new(galley.clone())).rect.min;
+                let whole = Rect::from_x_y_ranges(sides, ui.cursor().top()..=ui.cursor().top() + galley.size().y);
+                // The text lies above this, and can still be marked.
+                let back = noted.map(|_| ui.interact(whole, ui.scope_id().with("lines"), Sense::click()));
+                let label = ui.add(Label::new(galley.clone()));
+                let place = label.rect.min;
+                let pointer = back.as_ref().filter(|_| ui.rect_contains_pointer(whole)).and_then(|_| ui.input(|i| i.pointer.latest_pos()));
+                let click = back.is_some_and(|b| b.clicked()) || noted.is_some() && label.clicked();
                 let mut kind = kinds.iter();
                 let mut now = kind.next();
                 let mut rows = Vec::new();
+                // From the top to the end of the line that is being gone through.
+                let mut top = place.y;
                 for row in &galley.rows {
                     let color = match now {
-                        Some('+') => Some(t.added),
-                        Some('-') => Some(t.error),
+                        Some(('+', _)) => Some(t.added),
+                        Some(('-', _)) => Some(t.error),
                         _ => None,
                     };
                     if let Some(color) = color {
@@ -363,7 +382,22 @@ pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> (Rect, bool) 
                         let r = egui::Rect::from_x_y_ranges(sides, y..=y + row.row.size.y);
                         rows.push(egui::Shape::rect_filled(r, 0.0, color.gamma_multiply(0.1)));
                     }
-                    if row.ends_with_newline {
+                    if row.ends_with_newline || std::ptr::eq(row, galley.rows.last().unwrap_or(row)) {
+                        let line = Rect::from_x_y_ranges(sides, top..=place.y + row.pos.y + row.row.size.y);
+                        top = line.bottom();
+                        if let Some((_, i)) = now.filter(|(k, _)| *k != '…') {
+                            let has = noted.is_some_and(|n| n.contains(i));
+                            let hot = pointer.is_some_and(|p| line.y_range().contains(p.y) && p.y < line.bottom());
+                            if has || hot {
+                                let color = if has { t.accent } else { t.muted };
+                                rows.push(egui::Shape::rect_filled(line, 0.0, color.gamma_multiply(0.14)));
+                                rows.push(egui::Shape::rect_filled(line.with_max_x(line.left() + 2.0), 0.0, color));
+                            }
+                            if hot {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                clicked = click.then_some((*i, line.left_bottom()));
+                            }
+                        }
                         now = kind.next();
                     }
                 }
@@ -372,7 +406,7 @@ pub fn diff_box(ui: &mut Ui, lines: &[diff::Line], height: f32) -> (Rect, bool) 
         });
         hides(&area)
     });
-    (shown.response.rect, shown.inner)
+    ((shown.response.rect, shown.inner), clicked)
 }
 
 /// Writes out characters that do not show, or that change the order of others.

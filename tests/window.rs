@@ -1026,6 +1026,102 @@ fn git_and_the_context_are_watched() {
     assert!(found.warning().unwrap().contains("cannot be undone"));
 }
 
+/// Clicks on this line of a shown comparison.
+#[track_caller]
+fn click_line(w: &mut Window, line: &str) {
+    w.see(line);
+    w.h.run_steps(2);
+    let (r, text) = {
+        let n = w.h.get_by_label_contains(line);
+        (n.rect(), n.accesskit_node().label().or(n.accesskit_node().value()).unwrap_or_default())
+    };
+    let (at, all) = (text.lines().position(|l| l.contains(line)).unwrap(), text.lines().count());
+    let pos = egui::pos2(r.left() + 30.0, r.top() + r.height() * (at as f32 + 0.5) / all as f32);
+    w.h.event(Event::PointerMoved(pos));
+    w.h.run_steps(2);
+    for pressed in [true, false] {
+        w.h.event(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        w.h.run_steps(1);
+    }
+    w.h.run_steps(3);
+}
+
+/// A repository with one commit of everything.
+fn commit_all(den: &Path) -> impl Fn(&[&str]) -> String + use<> {
+    let den = den.to_owned();
+    let git = move |args: &[&str]| {
+        let own = ["-c", "user.name=fox", "-c", "user.email=fox@den", "-c", "commit.gpgsign=false"];
+        let out = std::process::Command::new("git").args(own).args(args).current_dir(&den).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    git(&["add", "-A"]);
+    git(&["commit", "-qm", "den"]);
+    git
+}
+
+#[test]
+fn changed_lines_take_notes_for_the_model() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("notes", port, None);
+    let den = w.dir.join("den");
+    let _git = commit_all(&den);
+    std::fs::write(den.join("src/den.rs"), "fn den() {}\nfn tail() {}\nfn nose() {}\n").unwrap();
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.click("src");
+    w.click("src/den.rs");
+    w.click("changes +2 -1");
+    click_line(&mut w, "+ fn nose() {}");
+    w.see("src/den.rs:3  + fn nose() {}");
+    w.write("call it snout");
+    w.h.key_press(Key::Enter);
+    w.see("note on src/den.rs:3: call it snout");
+    // The same line again changes its note. Esc leaves it as it was.
+    click_line(&mut w, "+ fn nose() {}");
+    w.see("save note");
+    w.write(" please");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    assert!(!w.shows("save note") && w.shows("note on src/den.rs:3: call it snout"));
+    assert!(w.shows("changes +2 -1"), "the file is still open");
+    click_line(&mut w, "- fn paw() {}");
+    w.write("keep the paw");
+    w.click("add note");
+    click_line(&mut w, "fn den() {}");
+    w.write("wrong one");
+    w.click("add note");
+    w.see("note on src/den.rs:1: wrong one");
+    click_line(&mut w, "fn den() {}");
+    w.click("remove");
+    assert!(!w.shows("wrong one"));
+    // They are there after Huli was closed, and go with the message.
+    assert_eq!(draft(&w), "");
+    let dir = w.dir.clone();
+    drop(w);
+    let config = Config { port, server_command: "none".into(), agent_command: dir.join("pi").display().to_string(), notify: false, ..Default::default() };
+    let mut w = Window::with_config(dir, config);
+    w.see("note on src/den.rs:2: keep the paw");
+    w.say("please fix");
+    w.see("it is in the den");
+    assert!(!w.shows("note on "), "they were sent");
+    let text = w.saved()[0]["messages"][0]["text"].as_str().unwrap().to_owned();
+    assert_eq!(text, "please fix\n\nNotes on the changes:\n\nsrc/den.rs:3\n+ fn nose() {}\ncall it snout\n\nsrc/den.rs:2\n- fn paw() {}\nkeep the paw");
+    // A note alone is enough for a message.
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    w.click("src");
+    w.click("src/den.rs");
+    w.click("changes +2 -1");
+    click_line(&mut w, "+ fn tail() {}");
+    w.write("shorter");
+    w.h.key_press(Key::Enter);
+    w.see("note on src/den.rs:2: shorter");
+    w.h.key_press(Key::Enter);
+    w.until("the second message", |h| h.query_all_by_label_contains("note on ").next().is_none());
+    let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
+    assert!(log.contains("call it snout"), "{log}");
+}
+
 #[test]
 fn problems_of_the_agent_are_shown() {
     let (port, _) = fake_server();

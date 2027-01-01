@@ -7,6 +7,7 @@ use crate::agent::{self, Agent, Answer, Question, Task};
 use crate::complete::{self, Found};
 use crate::files::{self, File, Source};
 use crate::git::{self, Change, Git};
+use crate::notes::{self, Note};
 use crate::plan::{self, Plan};
 use crate::process;
 use crate::rules;
@@ -249,6 +250,8 @@ pub struct App {
     drafts: HashMap<Draft, String>,
     /// Files to send with the drafts.
     attached: HashMap<Draft, Vec<File>>,
+    /// Notes on changed lines, to send with the drafts.
+    notes: HashMap<Draft, Vec<Note>>,
     /// What the disk has of the drafts, once it was read, and when that was last compared.
     unsent: Option<Vec<Unsent>>,
     compared: Instant,
@@ -311,6 +314,7 @@ impl App {
             focused: true,
             drafts: HashMap::new(),
             attached: HashMap::new(),
+            notes: HashMap::new(),
             unsent: None,
             compared: Instant::now(),
             adding: 0,
@@ -471,6 +475,7 @@ impl App {
             let draft = self.drafts.entry(u.chat.clone()).or_default();
             *draft = if draft.is_empty() { u.text.clone() } else { format!("{}\n{draft}", u.text) };
             self.attached.entry(u.chat.clone()).or_default().extend(u.files.iter().cloned());
+            self.notes.entry(u.chat.clone()).or_default().extend(u.notes.iter().cloned());
             self.view.cursor_to_end |= u.chat == self.current;
         }
         self.unsent = Some(all);
@@ -481,7 +486,7 @@ impl App {
         self.compared = Instant::now();
         self.view.typed = false;
         let Some(saved) = &self.unsent else { return };
-        let chats: HashSet<&Draft> = self.drafts.keys().chain(self.attached.keys()).collect();
+        let chats: HashSet<&Draft> = self.drafts.keys().chain(self.attached.keys()).chain(self.notes.keys()).collect();
         // A message that is being changed is in its chat, and not something new.
         let mut all: Vec<Unsent> = chats
             .into_iter()
@@ -490,8 +495,9 @@ impl App {
                 chat: c.clone(),
                 text: self.drafts.get(c).cloned().unwrap_or_default(),
                 files: self.attached.get(c).cloned().unwrap_or_default(),
+                notes: self.notes.get(c).cloned().unwrap_or_default(),
             })
-            .filter(|u| !u.text.trim().is_empty() || !u.files.is_empty())
+            .filter(|u| !u.text.trim().is_empty() || !u.files.is_empty() || !u.notes.is_empty())
             .collect();
         all.sort_by(|a, b| a.chat.cmp(&b.chat));
         if all != *saved {
@@ -621,6 +627,7 @@ impl App {
         self.view.full = false;
         self.view.find = None;
         self.view.compared = false;
+        self.view.noting = None;
         self.view.settings = None;
         self.view.focus_input = true;
         self.read_page(path);
@@ -806,6 +813,9 @@ impl App {
                 if let Some(files) = self.attached.remove(&self.current) {
                     self.attached.insert(Some(id.clone()), files);
                 }
+                if let Some(notes) = self.notes.remove(&self.current) {
+                    self.notes.insert(Some(id.clone()), notes);
+                }
                 self.current = Some(id.clone());
                 id
             }
@@ -865,7 +875,7 @@ impl App {
         }
         let text = self.drafts.get(&self.current).map(|d| d.trim().to_owned()).unwrap_or_default();
         let attached = self.attached.get(&self.current).cloned().unwrap_or_default();
-        if text.is_empty() && attached.is_empty() || !self.can_send() {
+        if self.has_nothing() || !self.can_send() {
             return;
         }
         if let Some(wish) = text.strip_prefix("/compact").filter(|w| w.is_empty() || w.starts_with(char::is_whitespace)) {
@@ -874,6 +884,7 @@ impl App {
             return;
         }
         let code = self.mode() == Mode::Code;
+        let text = notes::message(&text, self.noted());
         let task = text.strip_prefix("/plan").filter(|t| code && t.starts_with(char::is_whitespace)).map(str::trim_start);
         // An answer to a plan that has not started goes on with it.
         let planning = task.is_some() || self.current_chat().and_then(|c| c.plan.as_ref()).is_some_and(Plan::is_draft);
@@ -883,6 +894,7 @@ impl App {
         }
         self.drafts.remove(&self.current);
         self.attached.remove(&self.current);
+        self.notes.remove(&self.current);
         let editing = self.editing.take();
         let task_given = task.is_some();
         let id = match self.current_chat() {
@@ -918,6 +930,32 @@ impl App {
         self.ask(id, if planning { Part::Planning } else { Part::None });
     }
 
+    /// The notes that go with the draft.
+    fn noted(&self) -> &[Note] {
+        self.notes.get(&self.current).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether there is nothing to send.
+    fn has_nothing(&self) -> bool {
+        self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty())
+            && self.attached.get(&self.current).is_none_or(Vec::is_empty)
+            && self.noted().is_empty()
+    }
+
+    /// Keeps a note instead of an earlier one on the same line. One without text goes.
+    fn note(&mut self, note: Note) {
+        let all = self.notes.entry(self.current.clone()).or_default();
+        let at = all.iter().position(|n| n.is_at(&note));
+        match (at, note.text.trim().is_empty()) {
+            (Some(i), true) => drop(all.remove(i)),
+            (Some(i), false) => all[i] = note,
+            (None, true) => {}
+            (None, false) => all.push(note),
+        }
+        self.view.typed = true;
+        self.view.focus_input = true;
+    }
+
     /// Keeps the text after "/remember" for every chat. Returns false when the draft is something else.
     fn remember(&mut self) -> bool {
         let draft = self.drafts.get(&self.current).map_or("", |d| d.trim());
@@ -941,7 +979,7 @@ impl App {
     fn steer(&mut self) {
         let text = self.drafts.get(&self.current).map(|d| d.trim().to_owned()).unwrap_or_default();
         let files = self.attached.get(&self.current).cloned().unwrap_or_default();
-        if text.is_empty() && files.is_empty() {
+        if self.has_nothing() {
             return;
         }
         let first = text.split_whitespace().next().unwrap_or_default();
@@ -955,6 +993,7 @@ impl App {
         }
         self.drafts.remove(&self.current);
         self.attached.remove(&self.current);
+        let text = notes::message(&text, &self.notes.remove(&self.current).unwrap_or_default());
         let mut message = Message::new(Role::User, text);
         message.prompt = self.skill_call(&message.text).unwrap_or_default();
         message.files = files;
@@ -1989,6 +2028,7 @@ impl App {
         self.disk.delete(id);
         self.disk.remove(&files);
         self.drafts.remove(&draft);
+        self.notes.remove(&draft);
         if self.current.as_deref() == Some(id) {
             self.open(None);
         }

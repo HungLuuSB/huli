@@ -8,6 +8,7 @@ use crate::diff;
 use crate::files::{File, Kind as FileKind, Source};
 use crate::git::Git;
 use crate::markdown::{self, Block};
+use crate::notes::Note;
 use crate::process;
 use crate::rules;
 use crate::search::Search;
@@ -23,7 +24,7 @@ use crate::usage::{self, Part};
 use crate::web;
 use chrono::{Local, TimeZone};
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, Panel, Rect, RichText,
+    self, Align, Color32, CursorIcon, Frame, Id, Key, Label, Layout, Margin, Modifiers, Panel, Pos2, Rect, RichText,
     ScrollArea, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 use std::collections::{HashMap, HashSet};
@@ -91,6 +92,37 @@ pub struct Find {
     begin: bool,
 }
 
+/// A note that is being written.
+pub struct Noting {
+    note: Note,
+    /// Below its line.
+    at: Pos2,
+    /// Its box has to get the cursor.
+    begin: bool,
+}
+
+/// The notes of the open session, and the line that was clicked for one.
+struct Notes {
+    all: Vec<Note>,
+    picked: Option<Noting>,
+}
+
+impl Notes {
+    /// Shows changes of a file, whose lines take notes.
+    fn diff(&mut self, ui: &mut Ui, path: &str, lines: &[diff::Line], height: f32) -> (Rect, bool) {
+        let here: Vec<&Note> = self.all.iter().filter(|n| n.path == path).collect();
+        // Most files have none, and then there is nothing to look for.
+        let all = if here.is_empty() { 0 } else { lines.len() };
+        let noted: Vec<usize> = (0..all).filter(|i| Note::on(path, lines, *i).is_some_and(|n| here.iter().any(|h| h.is_at(&n)))).collect();
+        let (shown, clicked) = markdown::diff_with_notes(ui, lines, height, &noted);
+        if let Some((note, at)) = clicked.and_then(|(i, at)| Some((Note::on(path, lines, i)?, at))) {
+            let note = here.into_iter().find(|h| h.is_at(&note)).cloned().unwrap_or(note);
+            self.picked = Some(Noting { note, at, begin: true });
+        }
+        shown
+    }
+}
+
 pub struct ViewState {
     pub mode: Mode,
     search: String,
@@ -115,6 +147,8 @@ pub struct ViewState {
     pub find: Option<Find>,
     /// Whether the open file shows only what has changed in it.
     pub compared: bool,
+    /// The note that is being written.
+    pub noting: Option<Noting>,
     /// The lines of the open file that are in sight.
     in_sight: std::ops::Range<usize>,
     /// Something was typed that is not saved yet.
@@ -189,6 +223,7 @@ impl Default for ViewState {
             full: false,
             find: None,
             compared: false,
+            noting: None,
             in_sight: 0..0,
             typed: false,
             recalled: None,
@@ -242,6 +277,7 @@ impl ViewState {
         self.tools_open.clear();
         self.summary_open = false;
         self.replaces = None;
+        self.noting = None;
         self.usage = false;
         self.found = None;
         self.jump = false;
@@ -349,7 +385,9 @@ impl App {
             self.view.find.get_or_insert_default().begin = true;
             self.view.compared = false;
         }
-        if escape && !self.commands().is_empty() && self.view.settings.is_none() {
+        if escape && self.view.noting.take().is_some() {
+            self.view.focus_input = true;
+        } else if escape && !self.commands().is_empty() && self.view.settings.is_none() {
             self.view.dismissed = self.drafts.get(&self.current).cloned();
             self.view.focus_input = true;
         } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some() || self.closes_usage()) {
@@ -449,7 +487,93 @@ impl App {
                 }
             });
         });
+        self.write_note(ui);
         self.load_thumbnails();
+    }
+
+    /// The box for a note, below the line it is about.
+    fn write_note(&mut self, ui: &mut Ui) {
+        let t = t();
+        let Some(mut n) = self.view.noting.take().filter(|_| self.view.settings.is_none()) else { return };
+        let (mut add, mut remove) = (false, false);
+        let known = self.noted().iter().any(|o| o.is_at(&n.note));
+        let width = 460f32.min(ui.ctx().content_rect().width() - 40.0);
+        let area = egui::Area::new(Id::unique("note")).order(egui::Order::Foreground).fixed_pos(n.at + vec2(24.0, 4.0)).constrain(true);
+        let shown = area.show(ui.ctx(), |ui| {
+            panel(t.raised, t.accent, Margin::symmetric(12, 10)).show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                let line = format!("{}  {} {}", n.note.place(), n.note.kind, n.note.code.trim());
+                ui.add(Label::new(elided(ui, &line, regular(t.small), t.muted, width)).selectable(false));
+                let r = input(ui, &mut n.note.text, "what should be different here?", width);
+                if std::mem::take(&mut n.begin) {
+                    r.request_focus();
+                }
+                add = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    add |= button(if known { "save note" } else { "add note" }).kind(Kind::Small).enabled(!n.note.text.trim().is_empty()).show(ui).clicked();
+                    remove = known && button("remove").kind(Kind::Small).show(ui).clicked();
+                    ui.add_space(4.0);
+                    ui.add(Label::new(RichText::new("the model gets it with your next message").size(t.small).color(t.muted)).selectable(false).truncate());
+                });
+            });
+        });
+        // A click somewhere else ends it, and keeps what was written.
+        let away = ui.input(|i| i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !shown.response.rect.contains(p)));
+        if remove {
+            n.note.text.clear();
+        }
+        if add || remove || away {
+            n.note.text = n.note.text.trim().to_owned();
+            self.note(n.note);
+            ui.ctx().request_repaint();
+        } else {
+            self.view.noting = Some(n);
+        }
+    }
+
+    /// The notes that go with the message. A click on one changes it.
+    fn notes(&mut self, ui: &mut Ui) {
+        if self.noted().is_empty() {
+            return;
+        }
+        let t = t();
+        let (mut change, mut gone) = (None, None);
+        let height = 24.0;
+        ui.spacing_mut().scroll.fade.strength = 0.0;
+        ScrollArea::vertical().id_salt("notes").max_height(height * 5.0).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for note in self.noted() {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+                let place = note.place();
+                let response = ui.interact(r, ui.scope_id().with((&place, note.kind, &note.code)), Sense::click());
+                response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, format!("note on {place}: {}", note.text)));
+                if ui.rect_contains_pointer(r) {
+                    ui.painter().rect_filled(r, t.radius * 0.6, t.surface);
+                }
+                ui.painter().rect_filled(Rect::from_min_size(pos2(r.left() + 10.0, r.top() + 5.0), vec2(2.0, height - 10.0)), 0.0, t.accent);
+                let mut x = r.left() + 20.0;
+                for (text, color) in [(&place, t.accent), (&note.text, t.ink)] {
+                    let galley = elided(ui, text, regular(t.small), color, (r.right() - 30.0 - x).min(if *text == place { r.width() * 0.5 } else { f32::INFINITY }));
+                    let next = x + galley.size().x + 10.0;
+                    ui.painter().galley(pos2(x, r.center().y - galley.size().y / 2.0).round(), galley, color);
+                    x = next;
+                }
+                let at = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), vec2(23.0, 23.0));
+                let mut side = ui.new_child(egui::UiBuilder::new().id_salt(("no note", &place, note.kind, &note.code)).max_rect(at));
+                if icon_button(Icon::Close, "remove the note").show(&mut side).clicked() {
+                    gone = Some(Note { text: String::new(), ..note.clone() });
+                } else if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
+                    change = Some(Noting { note: note.clone(), at: r.left_top() - vec2(0.0, 110.0), begin: true });
+                }
+            }
+        });
+        if let Some(note) = gone {
+            self.note(note);
+        } else if change.is_some() {
+            self.view.noting = change;
+        }
     }
 
     /// The width of the text column.
@@ -728,6 +852,7 @@ impl App {
         let mut step = None;
         let sight = self.view.in_sight.clone();
         let mut in_sight = 0..0;
+        let mut notes = Notes { all: self.noted().to_vec(), picked: None };
         let around = Frame::new().inner_margin(Margin { left: 20, right: 20, top: 4, bottom: 4 });
         around.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
@@ -783,7 +908,7 @@ impl App {
                 let height = ui.available_height() - 2.0;
                 ui.scope(|ui| {
                     show_scroll_bars(ui);
-                    markdown::diff_box(ui, &p.changes, height);
+                    notes.diff(ui, path, &p.changes, height);
                 });
                 return;
             }
@@ -828,6 +953,9 @@ impl App {
         self.view.find = find;
         self.view.compared = compared;
         self.view.in_sight = in_sight;
+        if notes.picked.is_some() {
+            self.view.noting = notes.picked;
+        }
         self.view.full = full;
         if mention {
             let Some((path, _)) = &self.view.page_of else { return };
@@ -1386,6 +1514,7 @@ impl App {
         let [undo, redo] = [false, true].map(|r| self.chats[index].changed_last(r).filter(|_| self.can_undo(r)));
         let mut share = None;
         let steers = self.active.as_ref().filter(|a| a.chat == id).map_or(Vec::new(), |a| a.steers.iter().cloned().collect());
+        let mut notes = Notes { all: self.noted().to_vec(), picked: None };
         let follow = std::mem::take(&mut self.view.follow);
         let jump = std::mem::take(&mut self.view.jump);
         let shape = self.config.layout.messages;
@@ -1429,7 +1558,7 @@ impl App {
                         Role::User if !m.tools.is_empty() => {
                             ui.spacing_mut().item_spacing.y = 6.0;
                             for tool in &m.tools {
-                                tool_card(ui, tool, folder, running, &mut view.tools_open);
+                                tool_card(ui, tool, folder, running, &mut view.tools_open, &mut notes);
                                 if !tool.given && !view.tools_open.contains(&tool.id) && share_switch(ui, tool.share).clicked() {
                                     share = Some(i);
                                 }
@@ -1446,7 +1575,7 @@ impl App {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
                             let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry, undo: undo == Some(i), redo: redo == Some(i) };
-                            asked = asked.or(reply(ui, m, &blocks.1, (open, &mut view.tools_open), style));
+                            asked = asked.or(reply(ui, m, &blocks.1, (open, &mut view.tools_open, &mut notes), style));
                             let turn = m.changed.as_ref().map(|c| (c.turn, c.undone));
                             if let Some((_, files)) = view.replaces.as_ref().filter(|(of, _)| turn.is_some_and(|(t, _)| t == *of)) {
                                 let redo = turn.is_some_and(|(_, undone)| undone);
@@ -1496,6 +1625,9 @@ impl App {
                 self.view.follow = true;
                 self.view.focus_input = true;
             }
+        }
+        if notes.picked.is_some() {
+            self.view.noting = notes.picked;
         }
         if let Some(i) = share {
             self.share(i);
@@ -1657,6 +1789,7 @@ impl App {
                         self.view.focus_input = true;
                     }
                 }
+                self.notes(ui);
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     ui.add_space(9.0);
@@ -1708,8 +1841,7 @@ impl App {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let empty = self.drafts.get(&self.current).is_none_or(|d| d.trim().is_empty())
-                            && self.attached.get(&self.current).is_none_or(Vec::is_empty);
+                        let empty = self.has_nothing();
                         let steer = !terminal && !empty && self.can_steer();
                         if busy {
                             if icon_button(Icon::Stop, "stop").kind(Kind::Normal).show(ui).clicked() {
@@ -3214,7 +3346,7 @@ fn reply(
     ui: &mut Ui,
     m: &Message,
     blocks: &[Block],
-    (open, tools_open): (&mut bool, &mut HashSet<String>),
+    (open, tools_open, notes): (&mut bool, &mut HashSet<String>, &mut Notes),
     style: Style<'_>,
 ) -> Option<Asked> {
     let t = t();
@@ -3241,7 +3373,7 @@ fn reply(
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for tool in &m.tools {
-                    ui.push_id(&tool.id, |ui| tool_card(ui, tool, folder, since, tools_open));
+                    ui.push_id(&tool.id, |ui| tool_card(ui, tool, folder, since, tools_open, notes));
                 }
             });
         }
@@ -3358,7 +3490,7 @@ const LIVE: usize = 8;
 const RESIZED: &str = "resized ";
 
 /// One use of a tool: a line that opens to show what came back.
-fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Instant>, shown: &mut HashSet<String>) {
+fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Instant>, shown: &mut HashSet<String>, notes: &mut Notes) {
     let t = t();
     let (what, language) = describe(tool, folder);
     let name = name_of(tool);
@@ -3416,7 +3548,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     let height = if tall { f32::INFINITY } else { 320.0 };
     // The box, and what its button copies.
     let ((place, more), copied) = match () {
-        _ if open && !changes.is_empty() => (markdown::diff_box(ui, &changes, height), ""),
+        _ if open && !changes.is_empty() => (notes.diff(ui, &what, &changes, height), ""),
         _ if open && tool.done && (tool.name == HELPER || web::is_web(&tool.name)) => {
             // Text, not code: its lines are broken.
             let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();

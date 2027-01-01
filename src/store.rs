@@ -2,6 +2,7 @@
 
 use crate::app::{Event, Events};
 use crate::files::File;
+use crate::notes::Note;
 use crate::plan::Plan;
 use crate::skills;
 use crate::theme::{self, Changes};
@@ -167,6 +168,8 @@ pub struct Unsent {
     pub text: String,
     #[serde(default)]
     pub files: Vec<File>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
 }
 
 /// A summary that is sent instead of the first messages.
