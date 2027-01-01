@@ -3276,11 +3276,14 @@ fn layout_preview(ui: &mut Ui, preset: Preset, width: f32, on: bool) -> bool {
         match l.messages {
             Messages::Bubbles => {}
             Messages::Boxes => {
-                p.rect(text.with_max_y(text.top() + 10.0), round, t.bg, Stroke::new(1.0, dim), egui::StrokeKind::Inside);
+                p.rect(text.with_max_y(text.top() + 10.0).with_min_x(text.left() + text.width() * 0.45), round, t.bg, Stroke::new(1.0, dim), egui::StrokeKind::Inside);
                 p.rect(Rect::from_min_size(text.min + vec2(0.0, 14.0), vec2(text.width(), 16.0)), round, t.bg, Stroke::new(1.0, dim), egui::StrokeKind::Inside);
             }
             Messages::Compact => lines(text, 5, 0.9),
-            Messages::Plain => lines(text.translate(vec2(3.0, 2.0)), 4, 0.8),
+            Messages::Plain => {
+                fill(Rect::from_min_max(pos2(text.left() + text.width() * 0.45, text.top()), pos2(text.right(), text.top() + 7.0)), dim);
+                lines(text.translate(vec2(3.0, 13.0)), 3, 0.8);
+            }
         }
     } else if l.messages == Messages::Bubbles {
         fill(Rect::from_min_size(pos2(page.right() - 24.0, page.top()), vec2(24.0, 8.0)), t.accent.gamma_multiply(0.6));
@@ -3361,7 +3364,8 @@ fn user_message(
     wanted: &mut Vec<String>,
 ) -> bool {
     let t = t();
-    let bubble = shape == Messages::Bubbles;
+    // Dense lines go over the whole width. Every other message is a box at the right, as wide as its text.
+    let dense = shape == Messages::Compact;
     let frame = match shape {
         Messages::Boxes => panel(t.surface, t.line, Margin::symmetric(14, 9)),
         Messages::Plain => panel(t.surface, t.surface, Margin::symmetric(14, 9)),
@@ -3372,19 +3376,19 @@ fn user_message(
         Messages::Compact => Frame::new(),
     };
     let room = ui.available_width();
-    // A bubble is as wide as its text, and stands at the right.
-    let width = match bubble {
-        true => {
-            let most = room * 0.78 - 30.0;
+    let edges = frame.total_margin().sum().x;
+    let width = match dense {
+        false => {
+            let most = (room * 0.8 - edges).floor();
             let longest = m.text.lines().map(|l| elided(ui, l, regular(t.text), t.ink, most).size().x).fold(0.0, f32::max);
             if m.files.is_empty() { (longest + 2.0).ceil().clamp(20.0, most) } else { most }
         }
-        false => room - frame.total_margin().sum().x,
+        true => room,
     };
     let r = ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        if bubble {
-            ui.add_space(room - width - 30.0);
+        if !dense {
+            ui.add_space(room - width - edges);
         }
         frame.show(ui, |ui| {
             ui.vertical(|ui| {
@@ -3404,7 +3408,7 @@ fn user_message(
                 }
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
-                    if !bubble {
+                    if dense {
                         let prompt = egui::TextFormat {
                             font_id: bold(t.text),
                             color: t.accent,
@@ -3421,18 +3425,16 @@ fn user_message(
     let r = r.inner;
     let area = r.response.rect;
     r.response.on_hover_text(time(m));
-    if !ui.rect_contains_pointer(area) {
+    // Next to the box, or over the end of the line, only while the pointer is here.
+    let end = if dense { area.right() - 7.0 } else { area.left() - 6.0 };
+    let place = Rect::from_min_max(pos2(end - 56.0, area.top() + 7.0), pos2(end, area.top() + 31.0));
+    if !ui.rect_contains_pointer(if dense { area } else { area.with_min_x(place.left()) }) {
         return false;
     }
-    // Over the text at the right end, only while the pointer is here.
-    let mut side = ui.new_child(
-        egui::UiBuilder::new()
-            .id_salt("actions")
-            .max_rect(Rect::from_min_max(pos2(area.right() - 64.0, area.top() + 7.0), pos2(area.right() - 7.0, area.top() + 31.0)))
-            .layout(Layout::right_to_left(Align::Center)),
-    );
-    let wide = if can_edit { 50.0 } else { 25.0 };
-    side.painter().rect_filled(Rect::from_min_max(pos2(area.right() - 8.0 - wide, area.top() + 7.0), pos2(area.right() - 7.0, area.top() + 31.0)), 0.0, t.surface);
+    let mut side = ui.new_child(egui::UiBuilder::new().id_salt("actions").max_rect(place).layout(Layout::right_to_left(Align::Center)));
+    if dense {
+        side.painter().rect_filled(place.with_min_x(end - if can_edit { 50.0 } else { 25.0 }), 0.0, t.surface);
+    }
     side.spacing_mut().item_spacing.x = 2.0;
     if !m.text.is_empty() && icon_button(Icon::Copy, "copy message").show(&mut side).clicked() {
         side.ctx().copy_text(m.text.clone());

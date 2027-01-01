@@ -484,6 +484,28 @@ fn what_was_not_sent_is_there_again() {
 }
 
 #[test]
+fn messages_of_the_user_stand_at_the_right() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("right", port, "none");
+    let long = "a long way to the den ".repeat(30);
+    w.say("hi");
+    w.see("echo: hi");
+    w.see("ready");
+    w.say(long.trim());
+    w.see("echo: a long");
+    w.see("ready");
+    // The list of the chats has them too, and comes first.
+    let place = |w: &Window, text: &str| w.h.get_all_by_label(text).last().unwrap().rect();
+    let (short, wide, reply) = (place(&w, "hi"), place(&w, long.trim()), place(&w, "echo: hi"));
+    assert!((short.right() - wide.right()).abs() < 12.0 && short.width() < 40.0, "{short} {wide}");
+    assert!(wide.width() > 400.0 && wide.left() > reply.left() + 100.0, "{wide} {reply}");
+    // The actions are next to it.
+    w.h.get_all_by_label(long.trim()).last().unwrap().hover();
+    w.h.run_steps(3);
+    assert!(w.h.get_by_label("edit message").rect().right() < wide.left());
+}
+
+#[test]
 fn a_second_chat_waits_for_the_first() {
     let (port, seen) = fake_server();
     let mut w = Window::open("queue", port, "none");
