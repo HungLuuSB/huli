@@ -141,6 +141,9 @@ pub enum Item {
         title: String,
         #[serde(default)]
         note: String,
+        /// Whether it is a circle. Only for one that fills the page.
+        #[serde(default)]
+        round: bool,
     },
     Button {
         id: String,

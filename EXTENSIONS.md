@@ -107,7 +107,7 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | Part | Keys |
 |---|---|
 | `text` | `text`, and `style`: `heading` for the top of a page, `title` for a section, `dim` or `error`. With an `id`, it can be clicked |
-| `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked. A `size` up to 1 is a share of the room that is left ², with `title` and `note` below it. Nothing scrolls around such a picture |
+| `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked. A `size` up to 1 is a share of the room that is left ², with `title` and `note` below it. Nothing scrolls around such a picture, and with `"round": true` it is a circle, from Huli 0.5.1 on |
 | `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one. With `"dot": true` ², a dot shows that, and not a border. With `"main": true` ², it is a full circle |
 | `row` | `items`: parts next to each other, and `align`: `start`, `center` or `end` |
 | `columns` | `columns`: lists of parts next to each other, and `widths`: the share of each, such as `[3, 1]`. 0 is as wide as the picture at the top of it. In a narrow place, columns without such a picture go below each other |

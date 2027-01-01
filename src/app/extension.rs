@@ -772,7 +772,10 @@ impl Pen<'_> {
                     self.click(id);
                 }
             }
-            Item::Image { file, size, id, title, note } => {
+            Item::Image { file, size, id, title, note, round } => {
+                // The sound needs a circle. Without it, the picture stays as large, so that nothing jumps when the ring comes.
+                let round = *size <= 1.0 && (*round || self.heard.is_some());
+                const PART: f32 = 0.36;
                 let sense = if id.is_empty() { Sense::hover() } else { Sense::click() };
                 let room = ui.available_size();
                 let (r, response) = if *size <= 1.0 {
@@ -783,7 +786,7 @@ impl Pen<'_> {
                     let line = |what: &str, font, color, y: f32| {
                         let g = elided(ui, what, font, color, side);
                         // Below the left edge of a square, and below the middle of a circle.
-                        let left = if self.heard.is_some() { (side - g.size().x) / 2.0 } else { 0.0 };
+                        let left = if round { (side - g.size().x) / 2.0 } else { 0.0 };
                         ui.painter().galley(pos2(r.left() + left, r.bottom() + y).round(), g, color);
                     };
                     if below > 0.0 {
@@ -791,20 +794,25 @@ impl Pen<'_> {
                         line(note, regular(t.text), t.ink.gamma_multiply(0.7), 42.0);
                     }
                     let shadow = egui::epaint::Shadow { offset: [0, 8], blur: 30, spread: 0, color: egui::Color32::from_black_alpha(if t.is_light() { 50 } else { 110 }) };
-                    if self.heard.is_none() {
+                    if !round {
                         ui.painter().add(shadow.as_shape(r, t.radius * 0.6));
+                    } else if self.heard.is_none() {
+                        let radius = r.width() * PART;
+                        ui.painter().add(shadow.as_shape(Rect::from_center_size(r.center(), egui::Vec2::splat(radius * 2.0)), radius));
                     }
                     (r, ui.interact(r, ui.scope_id().with("picture"), sense))
                 } else {
                     ui.allocate_exact_size(egui::Vec2::splat(size.clamp(8.0, 400.0)), sense)
                 };
-                match self.heard.filter(|_| *size <= 1.0) {
-                    Some(heard) => {
-                        let radius = r.width() * 0.36;
-                        ring(ui.painter(), r.center(), radius * 1.06, r.width() / 2.0, &heard);
+                match round {
+                    true => {
+                        let radius = r.width() * PART;
+                        if let Some(heard) = &self.heard {
+                            ring(ui.painter(), r.center(), radius * 1.06, r.width() / 2.0, heard);
+                        }
                         self.pictures.shaped(ui, Rect::from_center_size(r.center(), egui::Vec2::splat(radius * 2.0)), file, radius);
                     }
-                    None => self.pictures.paint(ui, r, file),
+                    false => self.pictures.paint(ui, r, file),
                 }
                 if !id.is_empty() {
                     response.widget_info(|| WidgetInfo::labeled(egui::Role::Button, true, id));
