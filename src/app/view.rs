@@ -14,6 +14,7 @@ use crate::git::Git;
 use crate::markdown::{self, Block};
 use crate::notes::Note;
 use crate::process;
+use crate::python::{self, PYTHON};
 use crate::rules;
 use crate::search::Search;
 use crate::server::State;
@@ -240,6 +241,8 @@ pub struct ViewState {
     screenshots: bool,
     /// Whether commands can run in a sandbox.
     pub sandbox: bool,
+    /// Whether the model of a chat can run Python.
+    pub python: bool,
 }
 
 impl Default for ViewState {
@@ -306,6 +309,7 @@ impl Default for ViewState {
             room: false,
             screenshots: installed("slurp") && installed("grim"),
             sandbox: installed("bwrap"),
+            python: python::is_here(installed("bwrap")),
         }
     }
 }
@@ -722,6 +726,18 @@ impl App {
         };
         if r.on_hover_text(about).clicked() {
             self.set_web(!on);
+        }
+    }
+
+    fn python_switch(&mut self, ui: &mut Ui) {
+        let on = self.config.python;
+        let r = button(if on { "python on" } else { "python off" }).kind(if on { Kind::On } else { Kind::Quiet }).show(ui);
+        let about = match on {
+            true => "The model may calculate with Python: without internet, without your files, and for a short time.",
+            false => "Let the model calculate with small Python programs, instead of in its head. They run without internet and without your files.",
+        };
+        if r.on_hover_text(about).clicked() {
+            self.set_python(!on);
         }
     }
 
@@ -2072,6 +2088,9 @@ impl App {
                         self.add_menu(ui);
                         self.thinking_menu(ui);
                         self.web_switch(ui);
+                        if self.view.mode == Mode::Chat && self.view.python {
+                            self.python_switch(ui);
+                        }
                         if self.view.mode == Mode::Code {
                             self.access_menu(ui);
                         }
@@ -2585,7 +2604,7 @@ impl App {
         let t = t();
         heading(ui, "tools");
         let access = self.config.access;
-        let mut about = format!("what the model can do in code mode, with access {}. a chat only has the two for the web, and those of extensions", access.name());
+        let mut about = format!("what the model can do in code mode, with access {}. a chat only has the two for the web, python, and those of extensions", access.name());
         if access != Access::Full {
             about += ". the tools for files also ask when a file is outside of the project";
         }
@@ -2600,6 +2619,11 @@ impl App {
                 _ => t.ink,
             };
             tool_row(ui, name, about, standing, color);
+        }
+        if self.view.python {
+            let standing = rules::standing(PYTHON, &self.config, self.view.sandbox);
+            let color = if standing == "off" { t.muted } else { t.ink };
+            tool_row(ui, PYTHON, "calculates with a small program. only in a chat", standing, color);
         }
         for o in self.offered() {
             let standing = rules::standing(&o.name, &self.config, self.view.sandbox);
@@ -3978,6 +4002,7 @@ fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
             let language = Path::new(path).extension().map(|e| e.to_string_lossy().into_owned());
             (path.to_owned(), language.unwrap_or_default())
         }
+        PYTHON => (get("code").trim().to_owned(), String::new()),
         "bash" | RUN => (get("command").to_owned(), String::new()),
         HELPER => (get("task").to_owned(), String::new()),
         ASK => (get("question").to_owned(), String::new()),
@@ -4025,7 +4050,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     }
     let icon = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), vec2(11.0, 11.0));
     (if open { Icon::Down } else { Icon::Right }).paint(p, icon, t.muted);
-    let ran = since.filter(|_| !tool.done && matches!(tool.name.as_str(), "bash" | RUN | HELPER)).map_or(0, |s| s.elapsed().as_secs());
+    let ran = since.filter(|_| !tool.done && matches!(tool.name.as_str(), "bash" | RUN | HELPER | PYTHON)).map_or(0, |s| s.elapsed().as_secs());
     if ran > 0 {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -4085,10 +4110,14 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
             text(ui, found, t.small, if tool.errors > 0 { t.warning } else { t.muted });
         });
     }
+    if open && tool.name == PYTHON {
+        ui.push_id("program", |ui| markdown::code_box(ui, "python", &what, height, false));
+        ui.add_space(4.0);
+    }
     // The box, and what its button copies.
     let ((place, more), copied) = match () {
         _ if open && !changes.is_empty() => (notes.diff(ui, &what, &changes, height), ""),
-        _ if open && tool.done && (tool.name == HELPER || tool.name == ASK || web::is_web(&tool.name) || !agent::is_own(&tool.name) && tool.name != RUN) => {
+        _ if open && tool.done && (tool.name == HELPER || tool.name == ASK || web::is_web(&tool.name) || !agent::is_own(&tool.name) && tool.name != RUN && tool.name != PYTHON) => {
             // Text, not code: its lines are broken.
             let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();
             (markdown::diff_box(ui, &lines, height), tool.output.as_str())

@@ -64,10 +64,16 @@ pub fn host(url: &str) -> Option<&str> {
     (!name.is_empty() && name.chars().all(plain) && url.chars().all(|c| !c.is_control() && c != ' ')).then_some(name)
 }
 
-type Slot = Arc<Mutex<(bool, Option<Child>)>>;
+pub type Slot = Arc<Mutex<(bool, Option<Child>)>>;
 
 /// A search that runs. Dropping it ends it.
 pub struct Running(Slot);
+
+impl Running {
+    pub fn of(slot: &Slot) -> Self {
+        Self(slot.clone())
+    }
+}
 
 impl Drop for Running {
     fn drop(&mut self) {

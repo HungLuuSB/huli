@@ -21,6 +21,7 @@ use crate::notes::{self, Note};
 use crate::plan::{self, Plan};
 use crate::presets::Presets;
 use crate::process;
+use crate::python::{self, PYTHON};
 use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::shell::{self, Shell};
@@ -1970,6 +1971,8 @@ impl App {
                 _ if a.part.is_task() => Some(rules::alone(q, &self.config, self.view.sandbox)),
                 _ if known => Some(Answer::Allow),
                 Work::Agent(_) => rules::answer(q, &self.config, self.view.sandbox, again),
+                // It reaches nothing, so there is nothing to ask.
+                Work::Chat { .. } if q.tool == PYTHON => Some(Answer::Allow),
                 // In a chat the switch is the permission, but not for addresses out of nowhere.
                 Work::Chat { .. } => rules::online(q, Access::Auto),
             };
@@ -2008,6 +2011,11 @@ impl App {
             a.web.push(web::start(helper.map_or(a.id, |h| h.id), q.id, &q.tool, &q.input, &self.config.search_address, self.events.clone()));
             return;
         }
+        if q.tool == PYTHON && answer != Answer::Deny {
+            a.sent = Instant::now();
+            a.web.push(python::start(a.id, q.id, &q.input, self.events.clone()));
+            return;
+        }
         if !agent::is_own(&q.tool) && answer != Answer::Deny {
             a.sent = Instant::now();
             return self.call_tool(&q);
@@ -2031,14 +2039,15 @@ impl App {
         a.web.clear();
         let asked = chat.messages.iter().rposition(|m| m.role == Role::User).unwrap_or(0);
         let uses: usize = chat.messages[asked..].iter().map(|m| m.tools.len()).sum();
-        let ctx = self.snapshot.ctx;
+        let (ctx, python) = (self.snapshot.ctx, self.config.python);
         let much = uses > MOST_USES || ctx > 0 && chat.context().0 * 100 > ctx * 80;
         let mut refused = Vec::new();
         for t in chat.messages.last().into_iter().flat_map(|m| &m.tools) {
             let mut q = Question::online(t);
             q.known = named(chat, &q);
             match () {
-                _ if !web::is_web(&t.name) && offered.iter().all(|o| o.name != t.name) => refused.push((q.id, "there is no such tool")),
+                _ if t.name == PYTHON && python && !much => a.questions.push_back(q),
+                _ if !web::is_web(&t.name) && (t.name != PYTHON || !python) && offered.iter().all(|o| o.name != t.name) => refused.push((q.id, "there is no such tool")),
                 _ if much => refused.push((q.id, "This was enough. Answer now with what you have.")),
                 _ => a.questions.push_back(q),
             }
@@ -2084,6 +2093,17 @@ impl App {
     fn set_web(&mut self, on: bool) {
         let mut config = self.config.clone();
         config.web = on;
+        self.set_config(config);
+        self.view.focus_input = true;
+    }
+
+    fn set_python(&mut self, on: bool) {
+        if on && !python::is_here(self.view.sandbox) {
+            self.problem = Some("this needs python3 and bubblewrap on this computer".into());
+            return;
+        }
+        let mut config = self.config.clone();
+        config.python = on;
         self.set_config(config);
         self.view.focus_input = true;
     }
@@ -2711,6 +2731,9 @@ fn options(config: &Config, offered: &[Offer], server: &Snapshot, paths: &Paths,
         system += &format!("\n\nSummary of the conversation so far:\n{}", c.summary);
     }
     let mut tools = if config.web { web::tools() } else { Vec::new() };
+    if config.python {
+        tools.push(python::tool());
+    }
     tools.extend(offered.iter().map(Offer::function));
     Options {
         port: config.port,

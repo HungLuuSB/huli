@@ -4227,6 +4227,30 @@ fn tasks_work_in_copies_until_their_results_are_kept() {
 }
 
 #[test]
+#[ignore = "needs bubblewrap"]
+fn the_model_of_a_chat_calculates_with_python() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("python", port, "none");
+    w.see("ready");
+    let offered = || seen.chats.lock().unwrap().last().unwrap()["tools"].as_array().map_or(0, Vec::len);
+    let code = json!({"code": "price = 21\nprice * 3"});
+    w.say(&format!("use python {code}"));
+    w.see("echo: there is no such tool");
+    assert_eq!(offered(), 0, "off until the user wants it");
+    w.click("python off");
+    w.see("python on");
+    w.say(&format!("use python {code}"));
+    w.see("echo: 63");
+    assert_eq!(offered(), 1);
+    assert!(!w.shows("wants to"), "it asks nothing");
+    w.say("use python {\"code\": \"1 / 0\"}");
+    w.see("ZeroDivisionError");
+    w.say("use python {\"code\": \"while True: pass\"}");
+    w.click("stop");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+}
+
+#[test]
 fn only_one_place_is_open_at_a_time() {
     let (port, _) = fake_server();
     let mut w = Window::project("places", port, None);
