@@ -36,7 +36,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - **Careful with context.** Short instructions, helpers for side tasks and automatic summaries leave more
   room for your work, which matters with a local model.
 - **Native.** One program of 15 MB, made with [egui](https://github.com/emilk/egui). No Electron and no web view.
-- **Yours.** 17 themes with colors you can change, 8 layouts, and commands you can type, such as `/theme nord`.
+- **Yours.** 17 themes with colors you can change, 5 layouts, and commands you can type, such as `/theme nord`.
 - **Open.** MIT license, settings in plain TOML, and every chat in its own JSON file.
 
 ## Looks
@@ -63,7 +63,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 ![A helper found where prices are calculated](screenshots/helper.png)
 
-**Layouts**: tiles, terminal, soft and mirror, and four more
+**Layouts**: normal, full, tiles, terminal and soft. Each panel can also be moved or hidden by itself
 
 ![The layouts tiles, terminal, soft and mirror](screenshots/layouts.png)
 
@@ -205,6 +205,9 @@ settings.
 For more options, set your own script as the program on that page. It has to stay in the foreground, so end it with
 `exec rustingstrata serve …`. Huli then adds nothing to it. The same page lists the options that the running server was
 started with, also when your script or a terminal started it.
+
+With a script for each of your models, name the others under "other programs" on that page. The menu of the model then
+has "switch to …" for each of them, which stops the running server and starts the other one.
 
 Huli only stops a server it started itself, and does so when it closes.
 

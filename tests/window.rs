@@ -5,7 +5,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use eframe::egui::{self, Color32, ColorImage, Event, Key, Modifiers, OutputCommand};
 use huli::app::App;
-use huli::store::{Config, Paths};
+use huli::store::{Chats, Config, Input, Layout, Panels, Paths};
 use huli::theme;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -702,6 +702,63 @@ fn only_its_own_server_is_stopped() {
 }
 
 #[test]
+fn changes_from_one_server_to_another() {
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("servers");
+    let _ = std::fs::remove_dir_all(&dir); // from an earlier run
+    std::fs::create_dir_all(&dir).unwrap();
+    // It answers as the program it is, so that Huli sees which one runs.
+    let server = "import http.server, json, os, sys\n\
+        class H(http.server.BaseHTTPRequestHandler):\n    \
+            def do_GET(self):\n        \
+                b = json.dumps({'state': 'idle', 'model': sys.argv[2], 'ctx': 4096}).encode()\n        \
+                self.send_response(200); self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)\n    \
+            def log_message(self, *a): pass\n\
+        open(sys.argv[3], 'w').write(str(os.getpid()))\n\
+        http.server.ThreadingHTTPServer(('127.0.0.1', int(sys.argv[1])), H).serve_forever()\n";
+    std::fs::write(dir.join("server.py"), server).unwrap();
+    let [fox, owl] = ["fox", "owl"].map(|name| {
+        let program = dir.join(name);
+        let line = format!("#!/bin/sh\nexec python3 {0}/server.py {port} {name}-1b {0}/{name}.pid\n", dir.display());
+        std::fs::write(&program, line).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        program.display().to_string()
+    });
+    let pid = |name: &str| std::fs::read_to_string(dir.join(format!("{name}.pid"))).unwrap();
+    let config = Config { port, server_command: fox, other_servers: format!("{owl}\n\n"), notify: false, ..Default::default() };
+    let paths = Paths { config: dir.join("a/config"), data: dir.join("a/data") };
+    let mut w = Window::start(dir.clone(), paths.clone(), config.clone(), None);
+    w.click("start fox");
+    w.see("fox-1b");
+    w.click("fox-1b");
+    w.click("switch to owl");
+    w.see("owl-1b");
+    assert!(!alive(&pid("fox")) && alive(&pid("owl")));
+    // The next start is the one chosen last, and the other one stays in the list.
+    w.click("owl-1b");
+    w.see("switch to fox");
+    w.click("stop server");
+    w.see("start owl");
+    assert!(!alive(&pid("owl")));
+    w.click("start another model");
+    w.click("start fox");
+    w.see("fox-1b");
+    drop(w);
+    assert!(!alive(&pid("fox")));
+
+    // One that Huli did not start stays as it is.
+    let mut other = std::process::Command::new(&owl).spawn().unwrap();
+    let mut w = Window::start(dir.clone(), paths, config, None);
+    w.see("owl-1b");
+    w.click("owl-1b");
+    assert!(w.h.get_by_label("switch to owl").accesskit_node().is_disabled());
+    drop(w);
+    assert!(other.try_wait().unwrap().is_none());
+    other.kill().unwrap();
+    other.wait().unwrap();
+}
+
+#[test]
 fn starts_the_server_with_the_chosen_model() {
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("strata");
@@ -857,7 +914,7 @@ fn a_chat_works_in_every_layout() {
     let (port, _) = fake_server();
     let mut w = Window::open("layouts", port, "none");
     w.see("ready");
-    for (i, name) in ["normal", "focus", "full", "tiles", "terminal", "soft", "mirror", "notebook"].into_iter().enumerate() {
+    for (i, name) in ["normal", "full", "tiles", "soft", "terminal"].into_iter().enumerate() {
         w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
         w.write(&format!("/layout {name}"));
         w.h.key_press(Key::Enter);
@@ -867,8 +924,6 @@ fn a_chat_works_in_every_layout() {
         w.click("send");
         w.see(&format!("echo: question {i}"));
         w.see("42.5 tok/s · ttft");
-        let input = w.h.get_all_by_role(eframe::egui::accesskit::Role::MultilineTextInput).next().unwrap().rect();
-        assert_eq!(input.center().y < 200.0, name == "mirror", "{name}: {input:?}");
         w.h.get_by_label(&format!("echo: question {i}")).hover();
         w.h.run_steps(2);
     }
@@ -877,6 +932,17 @@ fn a_chat_works_in_every_layout() {
     w.see("echo: question 2");
     w.click("all chats");
     w.until("the list", |h| h.query_all_by_label("question 2").count() >= 2);
+    // The message box can also be at the top, with the chats at the right.
+    let dir = w.dir.clone();
+    drop(w);
+    let mut config: Config = toml::from_str(&std::fs::read_to_string(dir.join("config/config.toml")).unwrap()).unwrap();
+    config.layout = Layout { chats: Chats::Right, input: Input::Top, panels: Panels::Flat, ..Default::default() };
+    let paths = Paths { config: dir.join("config"), data: dir.join("data") };
+    let mut w = Window::start(dir, paths, config, None);
+    w.say("at the top");
+    w.see("echo: at the top");
+    let input = w.h.get_all_by_role(eframe::egui::accesskit::Role::MultilineTextInput).next().unwrap().rect();
+    assert!(input.center().y < 200.0, "{input:?}");
 }
 
 #[test]

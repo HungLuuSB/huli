@@ -42,6 +42,28 @@ pub fn takes_model(c: &Config) -> bool {
     Path::new(c.server_command.trim()).file_name().is_some_and(|n| n == SERVER)
 }
 
+/// The programs that can start a server besides the one that is chosen.
+pub fn others(c: &Config) -> Vec<String> {
+    let mut all: Vec<String> = c.other_servers.lines().map(|l| l.trim().to_owned()).collect();
+    all.retain(|p| !p.is_empty() && p != c.server_command.trim());
+    all.sort_by_key(|p| (name(p), p.clone()));
+    all.dedup();
+    all
+}
+
+/// Chooses another program for the next start. The one before stays in the list.
+pub fn choose(c: &mut Config, program: &str) {
+    let mut all = others(c);
+    all.push(c.server_command.trim().to_owned());
+    all.retain(|p| p != program);
+    (c.server_command, c.other_servers) = (program.to_owned(), all.join("\n"));
+}
+
+/// A program without its folder.
+pub fn name(program: &str) -> String {
+    Path::new(program.trim()).file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
 /// The program, also from the user's own folder, which the desktop does not always search.
 fn find(program: &Path, path: &OsStr, own: &Path) -> PathBuf {
     let own = own.join(program);

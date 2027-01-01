@@ -242,6 +242,8 @@ pub struct App {
     disk: Disk,
 
     stopping: bool,
+    /// Another server starts once this one has ended.
+    restart: bool,
     unloading: bool,
     /// Loading the model again with other options.
     reloading: bool,
@@ -317,6 +319,7 @@ impl App {
             server: None,
             arguments: None,
             stopping: false,
+            restart: false,
             unloading: false,
             reloading: false,
             next_id: 0,
@@ -365,6 +368,11 @@ impl App {
                 Event::ServerExited(problem) => {
                     self.server = None;
                     self.stopping = false;
+                    if std::mem::take(&mut self.restart) {
+                        // What is known is still about the one before.
+                        self.snapshot = Snapshot::default();
+                        self.start_server();
+                    }
                     if problem.is_some() {
                         self.problem = problem;
                     }
@@ -2159,7 +2167,30 @@ impl App {
         if let Some(s) = &self.server {
             s.stop();
             self.stopping = true;
+            self.restart = false;
         }
+    }
+
+    /// Whether another program can take the place of the server now.
+    fn can_switch(&self) -> bool {
+        let free = self.active.is_none() && !self.stopping;
+        free && (self.server.is_some() || !self.snapshot.online())
+    }
+
+    /// Starts this program as the server, and first stops the one that Huli started before.
+    fn switch_server(&mut self, program: &str) {
+        if !self.can_switch() {
+            return;
+        }
+        let mut config = self.config.clone();
+        process::choose(&mut config, program);
+        if let Some(c) = &mut self.view.settings {
+            process::choose(c, program);
+        }
+        self.set_config(config);
+        self.stop_server();
+        self.restart = self.stopping;
+        self.start_server();
     }
 
     fn unload(&mut self) {

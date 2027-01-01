@@ -1303,8 +1303,8 @@ impl App {
                 self.model_menu(ui);
             } else if self.server.is_some() {
                 self.stop_button(ui, Kind::Small);
-            } else if button("start server").icon(Icon::Power).kind(Kind::Small).show(ui).clicked() {
-                self.start_server();
+            } else {
+                self.start_button(ui);
             }
             if let Some(folder) = self.current_chat().and_then(|c| c.folder.clone()) {
                 let git = self.git();
@@ -1358,6 +1358,29 @@ impl App {
         if r.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("see what fills it").clicked() {
             self.view.usage = !self.view.usage;
         }
+    }
+
+    /// Starts the server. With several programs it names the one that was used last, and has a list of the others.
+    fn start_button(&mut self, ui: &mut Ui) {
+        let others = process::others(&self.config);
+        let label = if others.is_empty() { "start server".to_owned() } else { format!("start {}", process::name(&self.config.server_command)) };
+        if button(&label).icon(Icon::Power).kind(Kind::Small).show(ui).clicked() {
+            self.start_server();
+        }
+        if others.is_empty() {
+            return;
+        }
+        let r = icon_button(Icon::Down, "start another model").show(ui);
+        egui::Popup::menu(&r).gap(2.0).frame(panel(t().surface, t().line, Margin::same(6))).show(|ui| {
+            ui.set_width(260.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for p in &others {
+                let label = format!("start {}", process::name(p));
+                if button(&label).icon(Icon::Power).kind(Kind::Row).width(260.0).show(ui).on_hover_text(p).clicked() {
+                    self.switch_server(p);
+                }
+            }
+        });
     }
 
     fn stop_button(&mut self, ui: &mut Ui, kind: Kind) {
@@ -1442,6 +1465,18 @@ impl App {
                 self.unload();
             }
             self.stop_button(ui, Kind::Row);
+            let can = self.can_switch();
+            for p in process::others(&self.config) {
+                let label = format!("switch to {}", process::name(&p));
+                let tip = match self.server {
+                    None => "Huli did not start this server, so it does not stop it. Stop it where you started it.",
+                    _ if can => "Stops this server and starts the other one.",
+                    _ => "Possible once the reply is complete.",
+                };
+                if button(&label).icon(Icon::Retry).kind(Kind::Row).width(260.0).enabled(can).show(ui).on_hover_text(tip).clicked() {
+                    self.switch_server(&p);
+                }
+            }
         });
     }
 
@@ -2584,6 +2619,10 @@ impl App {
                         field(ui, "program", "starts the server when none runs: rustingstrata, or your own script", &mut |ui, w| {
                             input(ui, &mut c.server_command, SERVER, w);
                         });
+                        field(ui, "other programs", "one in each line, such as a script for another model. change to them in the menu of the model", &mut |ui, w| {
+                            ui.set_max_width(w);
+                            long_text(ui, &mut c.other_servers, "none", t.ink);
+                        });
                         if process::takes_model(&c) {
                             let mut choose = false;
                             field(ui, "model file", "a gguf file, for the next start. the first part, if it has several", &mut |ui, w| {
@@ -3136,17 +3175,15 @@ impl App {
     fn layout_settings(&mut self, ui: &mut Ui) {
         let mut l = self.config.layout.clone();
         let now = l.preset();
-        let columns = 4;
+        let columns = Preset::ALL.len();
         let width = ((ui.available_width() - 6.0 * (columns - 1) as f32) / columns as f32).floor();
-        for presets in Preset::ALL.chunks(columns) {
-            ui.horizontal(|ui| {
-                for p in presets {
-                    if layout_preview(ui, *p, width, Some(*p) == now) {
-                        l = l.with(*p);
-                    }
+        ui.horizontal(|ui| {
+            for p in Preset::ALL {
+                if layout_preview(ui, *p, width, Some(*p) == now) {
+                    l = l.with(*p);
                 }
-            });
-        }
+            }
+        });
         ui.add_space(4.0);
         fn names<T: Copy + std::fmt::Debug>(all: &[T]) -> Vec<(T, String)> {
             all.iter().map(|v| (*v, format!("{v:?}").to_lowercase())).collect()

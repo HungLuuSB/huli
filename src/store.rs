@@ -295,6 +295,8 @@ pub struct Config {
     pub port: u16,
     /// Program that starts the model server: RustingStrata, or a script.
     pub server_command: String,
+    /// More of them to change to, one in each line.
+    pub other_servers: String,
     /// The model and the context RustingStrata starts with. A script has its own.
     pub model_file: String,
     pub model_ctx: u32,
@@ -396,20 +398,12 @@ impl Default for Layout {
 }
 
 impl Layout {
-    /// This layout with a preset applied. Only the size stays.
+    /// This layout in the style of a preset. The size stays, and which panels are shown and where.
     pub fn with(&self, preset: Preset) -> Self {
-        let normal = Self { size: self.size, ..Self::default() };
+        let chats = if self.chats == Chats::Top { Chats::Left } else { self.chats };
+        let normal = Self { size: self.size, chats, files: self.files, info: self.info, ..Self::default() };
         match preset {
             Preset::Normal => normal,
-            Preset::Focus => Self {
-                chats: Chats::Hidden,
-                files: Files::Hidden,
-                input: Input::Center,
-                panels: Panels::Flat,
-                width: Width::Narrow,
-                status: Status::Hidden,
-                ..normal
-            },
             Preset::Full => Self { messages: Messages::Boxes, width: Width::Wide, status: Status::Full, ..normal },
             Preset::Tiles => Self { input: Input::Center, panels: Panels::Tiles, ..normal },
             Preset::Terminal => Self { chats: Chats::Top, messages: Messages::Compact, width: Width::Full, ..normal },
@@ -419,17 +413,6 @@ impl Layout {
                 panels: Panels::Tiles,
                 corners: Corners::Round,
                 status: Status::Hidden,
-                ..normal
-            },
-            Preset::Mirror => {
-                Self { chats: Chats::Right, files: Files::Left, input: Input::Top, panels: Panels::Flat, ..normal }
-            }
-            Preset::Notebook => Self {
-                chats: Chats::Top,
-                messages: Messages::Boxes,
-                corners: Corners::Round,
-                panels: Panels::Flat,
-                width: Width::Narrow,
                 ..normal
             },
         }
@@ -461,7 +444,7 @@ macro_rules! choice {
 choice!(Thinking: Off, Minimal, Low, Medium, High, Xhigh, Max);
 // What the agent may do without asking.
 choice!(Access: Ask, Auto, Full);
-choice!(Preset: Normal, Focus, Full, Tiles, Terminal, Soft, Mirror, Notebook);
+choice!(Preset: Normal, Full, Tiles, Terminal, Soft);
 choice!(Chats: Left, Right, Top, Hidden);
 choice!(Files: Left, Right, Hidden);
 choice!(Input: Bottom, Center, Top);
@@ -516,6 +499,7 @@ impl Default for Config {
         Self {
             port: 8080,
             server_command: SERVER.into(),
+            other_servers: String::new(),
             model_file: String::new(),
             model_ctx: 32768,
             agent_command: "pi".into(),
@@ -866,7 +850,11 @@ mod tests {
         for p in Preset::ALL {
             let l = own.with(*p);
             assert_eq!((l.preset(), l.size), (Some(*p), 125), "two presets may not be the same");
+            // Hiding or moving a panel is no other style.
+            let moved = Layout { files: Files::Hidden, info: true, ..l.clone() };
+            assert_eq!((moved.preset(), moved.with(Preset::Full).files), (Some(*p), Files::Hidden));
         }
+        assert_eq!(Layout { chats: Chats::Right, ..Default::default() }.preset(), Some(Preset::Normal));
     }
 
     #[test]

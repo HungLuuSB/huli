@@ -98,14 +98,11 @@ pub fn percent(p: u32) -> String {
 
 pub fn about_layout(preset: Preset) -> &'static str {
     match preset {
-        Preset::Normal => "chats on the left",
-        Preset::Focus => "only the conversation",
+        Preset::Normal => "lines between the parts",
         Preset::Full => "boxes, and all numbers below",
         Preset::Tiles => "separate panels with gaps",
         Preset::Terminal => "tabs on top, dense lines",
         Preset::Soft => "round panels and bubbles",
-        Preset::Mirror => "message box on top, chats right",
-        Preset::Notebook => "tabs on top, a narrow page",
     }
 }
 
