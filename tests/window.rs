@@ -1694,6 +1694,16 @@ fn a_long_output_can_be_shown_as_a_whole() {
     w.see("show all");
     w.h.run_steps(5);
     assert!(inside(height(&w)), "{}", height(&w));
+    // One that starts low in the window is as high as the others.
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.say("!seq 1 12");
+    w.see("run seq 1 12");
+    w.until("its end", |h| h.query_by_label("stop").is_none());
+    w.h.run_steps(5);
+    assert_eq!(w.h.query_all_by_label("show all").count(), 1);
+    // It is below its command.
+    let copy = w.h.query_all_by_label("copy output").map(|n| n.rect().top()).fold(0.0, f32::max);
+    assert!(copy >= w.h.get_by_label_contains("run seq 1 12").rect().bottom());
 }
 
 #[test]

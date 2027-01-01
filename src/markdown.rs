@@ -277,7 +277,8 @@ pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32, live: bool) ->
             inside.show(ui, |ui| ui.add(Label::new(code_job(lang, text)).wrap()));
             return false;
         }
-        let area = ScrollArea::both().id_salt("box").max_height(height).stick_to_bottom(live).show(ui, |ui| {
+        // The window may end above the end of the box, which makes it no smaller.
+        let area = ScrollArea::both().id_salt("box").max_height(height).min_scrolled_height(height).stick_to_bottom(live).show(ui, |ui| {
             inside.show(ui, |ui| ui.add(Label::new(code_job(lang, text)).extend()));
         });
         hides(&area)
@@ -350,7 +351,7 @@ fn diff_lines(ui: &mut Ui, lines: &[diff::Line], height: f32, noted: Option<&[us
     let shown = panel(t.bg, t.line, Margin::same(1)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         // Without a limit it is as high as its text.
-        let least = if height.is_infinite() { 1e6 } else { 64.0 };
+        let least = if height.is_infinite() { 1e6 } else { height };
         // Long lines are broken, so that no part of them is out of sight.
         let area = ScrollArea::vertical().id_salt("diff").max_height(height).min_scrolled_height(least).show(ui, |ui| {
             let sides = ui.available_rect_before_wrap().x_range();

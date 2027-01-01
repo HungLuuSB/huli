@@ -4180,7 +4180,7 @@ fn thinking(ui: &mut Ui, m: &Message, open: &mut bool, live: bool) {
         *open = !*open;
     }
     if *open {
-        let r = ScrollArea::vertical().id_salt("thinking").max_height(320.0).stick_to_bottom(live).show(ui, |ui| {
+        let r = ScrollArea::vertical().id_salt("thinking").max_height(320.0).min_scrolled_height(320.0).stick_to_bottom(live).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 16, right: 12, top: 0, bottom: 0 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 text(ui, m.thinking.trim(), t.small, t.muted);

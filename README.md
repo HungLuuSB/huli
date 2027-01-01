@@ -35,8 +35,9 @@ project folder: it reads files, edits them and runs commands, and you decide how
   sandbox: no internet, and write access only to the project.
 - **Careful with context.** Short instructions, helpers for side tasks and automatic summaries leave more
   room for your work, which matters with a local model.
-- **Native.** One program of 15 MB, made with [egui](https://github.com/emilk/egui). No Electron and no web view.
-- **Yours.** 17 themes with colors you can change, 5 layouts, and commands you can type, such as `/theme nord`.
+- **Native.** One program of 17 MB, made with [egui](https://github.com/emilk/egui). No Electron and no web view.
+- **Yours.** 17 themes with colors you can change, 5 layouts, presets for the model, and extensions that you can write
+  in any language.
 - **Open.** MIT license, settings in plain TOML, and every chat in its own JSON file.
 
 ## Looks
@@ -65,11 +66,16 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 **Layouts**: normal, full, tiles, terminal and soft. Each panel can also be moved or hidden by itself
 
-![The layouts tiles, terminal, soft and mirror](screenshots/layouts.png)
+![The layouts tiles, terminal, soft and full](screenshots/layouts.png)
 
 **Themes**: tokyo-night, gruvbox, nord and catppuccin-latte, and 13 more
 
 ![The themes tokyo-night, gruvbox, nord and catppuccin-latte](screenshots/themes.png)
+
+| Presets | Huli player |
+|---|---|
+| ![The preset "teacher huli", open in the settings](screenshots/presets.png) | ![A chat, and the player at its side](screenshots/player.png) |
+| Instructions and parameters under one name, to change and to share | The first [extension](EXTENSIONS.md): controls the music on your computer |
 
 ## Features
 
@@ -127,7 +133,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 ## Benchmarks
 
-Measured with Huli 0.2.0 at 1920×1080, on a 16-thread computer with a GTX 1660 SUPER (6 GB) and 32 GB of memory.
+Measured with Huli 0.3.0 at 1920×1080, on a 16-thread computer with a GTX 1660 SUPER (6 GB) and 32 GB of memory.
 
 | | Result |
 |---|---|
@@ -135,20 +141,20 @@ Measured with Huli 0.2.0 at 1920×1080, on a 16-thread computer with a GTX 1660 
 | Memory | **60 MB**, or 100 MB with a chat of 2,000 messages open |
 | Video memory | **24 MB** |
 | CPU when idle | **0%**: too little to measure |
-| CPU while a reply is written at 40 tokens/s | **1.4%** of one core |
+| CPU while a reply is written at 40 tokens/s | **1.6%** of one core |
 | CPU while a reply is written at 200 tokens/s | **2.6%** of one core |
-| CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **17%** of one core |
+| CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **16%** of one core |
 
 Code mode uses the [pi](https://pi.dev) coding agent. Compared with running pi 1.12.0 directly:
 
 | | Huli | pi |
 |---|---|---|
-| First prompt, with a short question | **2,048 tokens** | 3,240 tokens |
-| From Enter to the request | 0.32 s | **0.29 s** |
+| First prompt, with a short question | **about 2,250 tokens** | 3,240 tokens |
+| From Enter to the request | 0.34 s | **0.30 s** |
 
 <sub>Memory is the proportional share (PSS), which counts shared libraries only in part. Start time is the median of 10
 starts with the files already in memory. The CPU values come from a stand-in server that writes at a fixed speed. The
-prompt was counted with Huli 0.1.0 and has grown by about a tenth since then, by estimate.</sub>
+prompt is an estimate: 2,048 tokens, counted with Huli 0.1.0, and about a tenth for what was added since then.</sub>
 
 ## Install
 
