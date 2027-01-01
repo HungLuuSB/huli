@@ -188,6 +188,11 @@ impl App {
                 })
                 .collect();
         }
+        self.all_commands().into_iter().filter(|c| c.name.starts_with(&typed)).collect()
+    }
+
+    /// The own commands, and the skills.
+    pub fn all_commands(&self) -> Vec<Command> {
         let own = ALL.iter().map(|(name, about, action)| Command {
             name: (*name).into(),
             about: (*about).into(),
@@ -203,7 +208,7 @@ impl App {
             action: Action::Skill(s.name.clone()),
         });
         let skills = skills.filter(|s| ALL.iter().all(|(name, ..)| *name != s.name));
-        own.chain(skills).filter(|c| c.name.starts_with(&typed)).collect()
+        own.chain(skills).collect()
     }
 
     /// The files of the project that fit an unfinished "@name" at the end of the text.
@@ -288,6 +293,11 @@ impl App {
             }
             _ => None,
         }
+    }
+
+    /// Whether something has to follow this command in the message box.
+    pub fn goes_on(&self, command: &Command) -> bool {
+        self.start(command).is_some()
     }
 
     /// Completes what is typed to this command, without running it.

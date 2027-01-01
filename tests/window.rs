@@ -1188,6 +1188,65 @@ fn changes_can_be_committed() {
 }
 
 #[test]
+fn a_box_finds_chats_files_and_commands() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("jump", port, None);
+    w.say("where is the den?");
+    w.see("it is in the den");
+    w.click("chat");
+    w.say("about foxes");
+    w.see("echo: about foxes");
+    w.write("not sent yet");
+    let jump = |w: &mut Window, words: &str| {
+        w.h.key_press_modifiers(Modifiers::CTRL, Key::K);
+        w.h.run_steps(3);
+        w.see("up and down to move");
+        w.write(words);
+    };
+    // The last ones are there without a word, also those of the other mode.
+    jump(&mut w, "");
+    w.h.key_press(Key::Enter);
+    w.see("it is in the den");
+    w.see("new session");
+    // A file of the project, in the middle of its path.
+    jump(&mut w, "den.rs");
+    w.h.key_press(Key::Enter);
+    w.see("fn paw() {}");
+    jump(&mut w, "fox");
+    w.see("about foxes");
+    w.h.key_press(Key::Enter);
+    w.see("echo: about foxes");
+    w.see("new chat");
+    // A command leaves the message alone, and one that would need its box is not offered.
+    assert_eq!(draft(&w), "not sent yet");
+    jump(&mut w, "think");
+    w.see("nothing found");
+    w.h.key_press_modifiers(Modifiers::CTRL | Modifiers::COMMAND, Key::A);
+    w.write("context");
+    w.h.key_press(Key::Enter);
+    w.see("close the context");
+    assert_eq!(draft(&w), "not sent yet");
+    // Closed with Esc or the same key, the message box has the cursor again.
+    jump(&mut w, "zebra");
+    w.see("nothing found");
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
+    jump(&mut w, "");
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::K);
+    w.h.run_steps(3);
+    assert!(!w.shows("up and down to move"));
+    w.write("!");
+    assert_eq!(draft(&w), "not sent yet!");
+    // The arrows move the mark.
+    jump(&mut w, "set");
+    w.h.key_press(Key::ArrowDown);
+    w.h.key_press(Key::ArrowUp);
+    w.h.run_steps(2);
+    w.h.key_press(Key::Enter);
+    w.see("save");
+}
+
+#[test]
 fn problems_of_the_agent_are_shown() {
     let (port, _) = fake_server();
     let mut w = Window::project("session-crash", port, None);

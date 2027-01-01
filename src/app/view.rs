@@ -1,6 +1,7 @@
 //! Drawing the window.
 
 use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
+use super::jump::Jump;
 use super::{App, Choice, Mode, Progress};
 use crate::agent::{self, HELPER, installed};
 use crate::complete::Found;
@@ -147,6 +148,8 @@ pub struct ViewState {
     pub find: Option<Find>,
     /// Whether the open file shows only what has changed in it.
     pub compared: bool,
+    /// The box that finds places, while it is open.
+    pub jumping: Option<Jump>,
     /// The note that is being written.
     pub noting: Option<Noting>,
     /// The lines of the open file that are in sight.
@@ -223,6 +226,7 @@ impl Default for ViewState {
             full: false,
             find: None,
             compared: false,
+            jumping: None,
             noting: None,
             in_sight: 0..0,
             typed: false,
@@ -278,6 +282,7 @@ impl ViewState {
         self.summary_open = false;
         self.replaces = None;
         self.noting = None;
+        self.jumping = None;
         self.usage = false;
         self.found = None;
         self.jump = false;
@@ -287,6 +292,7 @@ impl ViewState {
         self.page_of = None;
         self.confirm = None;
         self.focus_input = true;
+        self.cursor_to_end = true;
         self.follow = true;
     }
 }
@@ -322,7 +328,7 @@ fn duration(ms: u64) -> String {
 }
 
 /// A path with "~" for the home folder.
-fn short(path: &Path) -> String {
+pub fn short(path: &Path) -> String {
     let home = std::env::var_os("HOME");
     match home.and_then(|h| path.strip_prefix(h).ok().map(|p| p.display().to_string())) {
         Some(rest) if rest.is_empty() => "~".into(),
@@ -363,8 +369,9 @@ impl App {
             let texture = ui.ctx().load_texture(&copy, image, egui::TextureOptions::LINEAR);
             self.view.thumbs.insert(copy, Some(texture));
         }
-        let (new, side, files, find, escape) = ui.input_mut(|i| {
+        let (jump, new, side, files, find, escape) = ui.input_mut(|i| {
             (
+                i.consume_key(Modifiers::CTRL, Key::K),
                 i.consume_key(Modifiers::CTRL, Key::N),
                 i.consume_key(Modifiers::CTRL, Key::B),
                 i.consume_key(Modifiers::CTRL, Key::E),
@@ -372,6 +379,10 @@ impl App {
                 i.key_pressed(Key::Escape),
             )
         });
+        if jump {
+            self.view.jumping = if self.view.jumping.is_some() { None } else { Some(Jump::default()) };
+            self.view.focus_input |= self.view.jumping.is_none();
+        }
         if new {
             self.open(None);
         }
@@ -385,7 +396,7 @@ impl App {
             self.view.find.get_or_insert_default().begin = true;
             self.view.compared = false;
         }
-        if escape && self.view.noting.take().is_some() {
+        if escape && (self.view.jumping.take().is_some() || self.view.noting.take().is_some()) {
             self.view.focus_input = true;
         } else if escape && !self.commands().is_empty() && self.view.settings.is_none() {
             self.view.dismissed = self.drafts.get(&self.current).cloned();
@@ -488,6 +499,7 @@ impl App {
             });
         });
         self.write_note(ui);
+        self.jump_box(ui);
         self.load_thumbnails();
     }
 
@@ -657,7 +669,7 @@ impl App {
                 self.open(None);
             }
             ui.add_space(4.0);
-            input(ui, &mut self.view.search, "search", width);
+            input(ui, &mut self.view.search, "search", width).on_hover_text("words in the messages of these chats. ctrl+k finds chats, files and commands by their name");
             ui.add_space(4.0);
         });
         self.chat_list(ui);
@@ -2835,7 +2847,7 @@ fn file(
 }
 
 /// A line of a menu: a name, what it does, and a note at the right end.
-fn line(ui: &mut Ui, [name, about, note]: [&str; 3], names: f32, width: f32, marked: bool, ready: bool) -> egui::Response {
+pub fn line(ui: &mut Ui, [name, about, note]: [&str; 3], names: f32, width: f32, marked: bool, ready: bool) -> egui::Response {
     let t = t();
     let sense = if ready { Sense::click() } else { Sense::hover() };
     let (r, response) = ui.allocate_exact_size(vec2(width, 27.0), sense);

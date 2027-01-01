@@ -2,6 +2,7 @@
 
 mod commands;
 mod commit;
+mod jump;
 mod view;
 
 use crate::agent::{self, Agent, Answer, Question, Task};
