@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Huli: chat and code with a model on your own computer</title>
+<meta name="description" content="A small native Linux app, written in Rust, for a language model that runs on your own computer. No browser inside, no account, no cloud.">
+<meta name="theme-color" content="#060b1e">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Huli">
+<meta property="og:description" content="Chat and code with a language model that runs on your own computer. A small native Linux app.">
+<meta property="og:url" content="https://hungluusb.github.io/huli/">
+<meta property="og:image" content="https://hungluusb.github.io/huli/preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://hungluusb.github.io/huli/">
+<link rel="icon" type="image/svg+xml" href="huli.svg">
+<link rel="preload" href="fonts/mono-regular.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+@font-face { font-family: Mono; src: url(fonts/mono-regular.woff2) format("woff2"); font-weight: 400; font-display: swap; }
+@font-face { font-family: Mono; src: url(fonts/mono-bold.woff2) format("woff2"); font-weight: 700; font-display: swap; }
+:root {
+  color-scheme: dark;
+  --bg: #060b1e;
+  --surface: #151727;
+  --raised: #0e1123;
+  --line: #2e2a35;
+  --ink: #ffcead;
+  --muted: #7180b8;
+  --accent: #7d82d9;
+  --accent-ink: #060b1e;
+  --fox: #ffcead;
+  --cheek: #b99785;
+  --eye: #060b1e;
+}
+* { box-sizing: border-box; margin: 0; }
+html { scroll-behavior: smooth; scroll-padding-top: 1.5rem; }
+body { background: var(--bg); color: var(--ink); font: 15px/1.7 Mono, ui-monospace, monospace; -webkit-font-smoothing: antialiased; }
+.wrap { width: min(1180px, 100% - 3rem); margin-inline: auto; }
+a { color: inherit; text-decoration-color: var(--accent); text-underline-offset: .25em; }
+a:hover { color: var(--accent); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+::selection { background: var(--accent); color: var(--accent-ink); }
+button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+h1, h2, h3 { line-height: 1.25; text-wrap: balance; }
+h1 { font-size: clamp(1.9rem, 5.2vw, 3.3rem); letter-spacing: -.045em; max-width: 21ch; }
+h2 { font-size: clamp(1.4rem, 2.6vw, 1.85rem); letter-spacing: -.03em; }
+h3 { font-size: 1rem; color: var(--accent); }
+p { max-width: 66ch; text-wrap: pretty; }
+.dim { color: var(--muted); }
+img { display: block; max-width: 100%; }
+
+header { display: flex; align-items: center; gap: .7rem 1.75rem; flex-wrap: wrap; padding-block: 1.5rem; }
+header .name { display: flex; align-items: center; gap: .65rem; font-weight: 700; text-decoration: none; margin-right: auto; font-size: 1.05rem; }
+header .name:hover { color: inherit; }
+header svg { width: 28px; height: 28px; }
+header nav { display: flex; gap: 1.5rem; }
+header nav a { color: var(--muted); text-decoration: none; }
+header nav a:hover { color: var(--ink); }
+
+.hero { padding-block: clamp(2.5rem, 7vw, 5.5rem) clamp(2.5rem, 5vw, 4rem); display: grid; gap: 1.5rem; }
+.hero > p { font-size: 1.08rem; max-width: 58ch; }
+
+.command { display: flex; align-items: flex-start; gap: .8rem; background: var(--raised); border: 1px solid var(--line); padding: .9rem 1rem; max-width: 52rem; }
+.command::before { content: ">"; color: var(--accent); font-weight: 700; }
+.command code { flex: 1; font: inherit; overflow-wrap: anywhere; }
+.command button { color: var(--muted); padding: 0 .2rem; min-width: 4.2em; text-align: right; }
+.command button:hover { color: var(--ink); }
+.under { display: flex; flex-wrap: wrap; gap: .3rem 1.6rem; }
+
+.shot { border: 1px solid var(--line); background: var(--surface); overflow-x: auto; }
+.shot a { display: block; }
+.shot img { width: 100%; height: auto; aspect-ratio: 16 / 10; }
+.choices { display: flex; flex-wrap: wrap; gap: .1rem .15rem; margin: 1rem 0 1rem -.65rem; }
+.choices button { color: var(--muted); padding: .3rem .65rem; display: flex; align-items: center; gap: .5rem; border: 1px solid transparent; }
+.choices button:hover { color: var(--ink); }
+.choices button[aria-pressed=true] { color: var(--ink); background: var(--surface); border-color: var(--line); }
+.choices i { width: 11px; height: 11px; flex: none; border: 1px solid var(--line); background: linear-gradient(135deg, var(--a) 50%, var(--b) 50%); }
+
+section { padding-block: clamp(3.5rem, 8vw, 6.5rem) 0; }
+.two { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 2rem clamp(2rem, 6vw, 5rem); align-items: start; }
+.stack { display: grid; gap: 1.1rem; }
+dl, table { width: 100%; }
+dl.rows > div { display: grid; grid-template-columns: 5rem 1fr; gap: 1rem; padding-block: .75rem; border-top: 1px solid var(--line); }
+dl.rows > div:last-child { border-bottom: 1px solid var(--line); }
+dt { color: var(--accent); font-weight: 700; }
+dd { margin: 0; }
+table { border-collapse: collapse; }
+th { font-weight: 400; text-align: left; }
+td { text-align: right; font-weight: 700; white-space: nowrap; }
+tr { border-top: 1px solid var(--line); }
+tr:last-child { border-bottom: 1px solid var(--line); }
+th, td { padding-block: .6rem; }
+.about { min-height: 3.4em; margin-bottom: 1rem; }
+
+.lists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2.5rem clamp(2rem, 6vw, 5rem); margin-top: 2.25rem; }
+ul { list-style: none; padding: 0; margin-top: .6rem; display: grid; gap: .5rem; }
+li { padding-left: 1.3rem; position: relative; }
+li::before { content: "·"; position: absolute; left: .25rem; color: var(--muted); font-weight: 700; }
+ol { padding: 0; list-style: none; counter-reset: step; display: grid; gap: 2rem; margin-top: 2rem; }
+ol > li { padding-left: 2.6rem; counter-increment: step; display: grid; gap: .8rem; }
+ol > li::before { content: counter(step); left: 0; color: var(--accent); }
+
+footer { margin-top: clamp(4rem, 9vw, 7rem); border-top: 1px solid var(--line); padding-block: 1.75rem 2.5rem; color: var(--muted); }
+footer .wrap { display: flex; flex-wrap: wrap; gap: .5rem 1.6rem; }
+footer span:first-child { margin-right: auto; }
+
+@media (max-width: 760px) {
+  body { font-size: 14px; }
+  .wrap { width: calc(100% - 2rem); }
+  .two, .lists { grid-template-columns: minmax(0, 1fr); }
+  .shot img { width: 760px; max-width: none; }
+  header nav { gap: 1.1rem; }
+  .choices button { padding: .45rem .6rem; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+</style>
+</head>
+<body>
+<header class="wrap">
+  <a class="name" href="#top"><svg viewBox="0 0 24 24" aria-hidden="true">
+    <path fill="var(--fox)" d="M3 2l8 6-7 5zM21 2l-1 11-7-5zM6 7.5h12l3.5 6L12 22 2.5 13.5z"/>
+    <path fill="var(--cheek)" d="M2.5 13.5L10 15l2 7zM21.5 13.5L12 22l2-7z"/>
+    <path fill="var(--eye)" d="M10.4 19h3.2L12 22z"/><circle cx="8.2" cy="12.6" r="1.1" fill="var(--eye)"/><circle cx="15.8" cy="12.6" r="1.1" fill="var(--eye)"/>
+  </svg>huli</a>
+  <nav aria-label="page"><a href="#code">code</a><a href="#features">features</a><a href="#install">install</a><a href="https://github.com/HungLuuSB/huli">github</a></nav>
+</header>
+
+<main id="top">
+<div class="wrap hero">
+  <h1>Chat and code with a model that runs on your own computer</h1>
+  <p>Huli is a small native Linux app, written in Rust. There is no browser inside, no account and no cloud.</p>
+  <div class="command"><code>mkdir -p ~/.local &amp;&amp; curl -L https://github.com/HungLuuSB/huli/releases/latest/download/huli-x86_64-linux.tar.gz | tar -xz -C ~/.local</code><button type="button" data-copy>copy</button></div>
+  <div class="under dim"><span>Linux with Wayland, 64-bit Intel or AMD</span><a href="#install">what it needs</a><a href="https://github.com/HungLuuSB/huli/releases/latest">what is new</a></div>
+</div>
+
+<div class="wrap">
+  <p class="dim">The themes of Huli. Choose one, and this page wears it too.</p>
+  <div class="choices" id="themes" role="group" aria-label="theme"><button type="button" data-name="ethereal" aria-pressed="true"><i style="--a:#060b1e;--b:#7d82d9"></i>ethereal</button><button type="button" data-name="night" aria-pressed="false"><i style="--a:#0b0d0c;--b:#b79cf5"></i>night</button><button type="button" data-name="paper" aria-pressed="false"><i style="--a:#f6f4ee;--b:#6a49b8"></i>paper</button><button type="button" data-name="mono" aria-pressed="false"><i style="--a:#000000;--b:#ffffff"></i>mono</button><button type="button" data-name="tokyo-night" aria-pressed="false"><i style="--a:#1a1b26;--b:#7aa2f7"></i>tokyo-night</button><button type="button" data-name="catppuccin" aria-pressed="false"><i style="--a:#1e1e2e;--b:#cba6f7"></i>catppuccin</button><button type="button" data-name="catppuccin-latte" aria-pressed="false"><i style="--a:#eff1f5;--b:#8538e9"></i>catppuccin-latte</button><button type="button" data-name="gruvbox" aria-pressed="false"><i style="--a:#282828;--b:#fabd2f"></i>gruvbox</button><button type="button" data-name="nord" aria-pressed="false"><i style="--a:#2e3440;--b:#88c0d0"></i>nord</button><button type="button" data-name="everforest" aria-pressed="false"><i style="--a:#2d353b;--b:#a7c080"></i>everforest</button><button type="button" data-name="kanagawa" aria-pressed="false"><i style="--a:#1f1f28;--b:#7e9cd8"></i>kanagawa</button><button type="button" data-name="rose-pine" aria-pressed="false"><i style="--a:#191724;--b:#c4a7e7"></i>rose-pine</button><button type="button" data-name="rose-pine-dawn" aria-pressed="false"><i style="--a:#faf4ed;--b:#736287"></i>rose-pine-dawn</button><button type="button" data-name="dracula" aria-pressed="false"><i style="--a:#282a36;--b:#bd93f9"></i>dracula</button><button type="button" data-name="one-dark" aria-pressed="false"><i style="--a:#282c34;--b:#61afef"></i>one-dark</button><button type="button" data-name="solarized" aria-pressed="false"><i style="--a:#002b36;--b:#479cd9"></i>solarized</button><button type="button" data-name="matte-black" aria-pressed="false"><i style="--a:#121212;--b:#e68e0d"></i>matte-black</button></div>
+  <div class="shot"><a href="themes/ethereal.webp" id="look"><img src="themes/ethereal.webp" width="2560" height="1600" alt="Huli with a chat: a question, a Python function with colors, and a table with four examples" fetchpriority="high"></a></div>
+</div>
+
+<section class="wrap" id="code">
+  <div class="two">
+    <div class="stack">
+      <h2>It shows you the change before it makes it</h2>
+      <p>In Code mode the model works in your project: it reads files, edits them and runs commands. You see the exact change first, and decide how much it may do alone.</p>
+      <p>One click puts the files back as they were before the model changed them.</p>
+    </div>
+    <dl class="rows">
+      <div><dt>ask</dt><dd>It asks before every edit and every command.</dd></div>
+      <div><dt>auto</dt><dd>It works alone in a sandbox: no internet, and write access only to the project.</dd></div>
+      <div><dt>full</dt><dd>It does everything without asking, and a mistake can cost you data. Huli warns you.</dd></div>
+    </dl>
+  </div>
+  <div class="choices" id="views" role="group" aria-label="pictures of Code mode" style="margin-top:2.5rem"></div>
+  <p class="about" id="about" aria-live="polite">The model found a bug, and asks before it changes the file.</p>
+  <div class="shot"><a href="pictures/code.webp" id="view"><img src="pictures/code.webp" width="2560" height="1600" loading="lazy" alt="A change in red and green, with the buttons allow once, allow for this session and deny"></a></div>
+</section>
+
+<section class="wrap" id="light">
+  <div class="two">
+    <div class="stack">
+      <h2>Light, so the memory is left for the model</h2>
+      <p>A local model needs all the memory it can get. Huli draws its own window and brings no browser along. When nothing happens, it draws nothing.</p>
+      <p>Your chats stay on your computer. Huli itself connects only to your own model server, until you switch web search on.</p>
+    </div>
+    <div>
+      <table>
+        <tr><th scope="row">from start to window</th><td>0.09 s</td></tr>
+        <tr><th scope="row">memory</th><td>60 MB</td></tr>
+        <tr><th scope="row">video memory</th><td>24 MB</td></tr>
+        <tr><th scope="row">processor, when idle</th><td>0%</td></tr>
+        <tr><th scope="row">processor, at 40 tokens a second</th><td>1.6% of a core</td></tr>
+        <tr><th scope="row">size of the program</th><td>17 MB</td></tr>
+      </table>
+      <p class="dim" style="margin-top:1rem">Measured with Huli 0.3.0 on a 16-thread computer with a GTX 1660 SUPER. <a href="https://github.com/HungLuuSB/huli#benchmarks">How it was measured</a></p>
+    </div>
+  </div>
+</section>
+
+<section class="wrap" id="features">
+  <h2>What is in it</h2>
+  <div class="lists">
+    <div><h3>chat</h3><ul>
+      <li>Markdown, tables, and code with colors</li>
+      <li>Pictures, text files and PDFs</li>
+      <li>A search through every message of every chat</li>
+      <li>Branches: go on from any reply in a new chat</li>
+      <li>Web search, off until you switch it on</li>
+    </ul></div>
+    <div><h3>code</h3><ul>
+      <li>Files in tabs, with changes in red and green</li>
+      <li>Notes on a changed line, which go to the model</li>
+      <li>Plans: check the steps first, then let it work</li>
+      <li>Helpers that search the project and report back</li>
+      <li>Your own commands with <code>!</code>, and commits from the window</li>
+    </ul></div>
+    <div><h3>model</h3><ul>
+      <li>Starts, stops and changes the model server</li>
+      <li>Shows the speed, and what fills the context</li>
+      <li>Sums up long chats by itself when the context is full</li>
+      <li>The levels of thinking that your model has</li>
+    </ul></div>
+    <div><h3>yours</h3><ul>
+      <li>17 themes with colors you can change, and 5 layouts</li>
+      <li>Presets: a role, instructions and settings under one name</li>
+      <li>Skills in the <a href="https://agentskills.io">Agent Skills</a> format</li>
+      <li>Extensions in any language, with their own page</li>
+    </ul></div>
+  </div>
+</section>
+
+<section class="wrap" id="player">
+  <div class="two" style="align-items:end;margin-bottom:2rem">
+    <h2>An extension can be a whole app, such as a music player</h2>
+    <p><a href="https://github.com/HungLuuSB/huli-player">Huli player</a> is a small client for YouTube Music. It plays without an account, and leaves a dock with the song below your chats while you work. <a href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md">Write your own</a></p>
+  </div>
+  <div class="shot"><a href="pictures/player.webp"><img src="pictures/player.webp" width="2560" height="1600" loading="lazy" alt="A search in Huli player, with the song that plays below it"></a></div>
+</section>
+
+<section class="wrap" id="install">
+  <h2>Install</h2>
+  <ol>
+    <li><p>Get a model server and a model. Huli is made for <a href="https://github.com/RustingStudio/RustingStrata">RustingStrata</a>, with a model as a GGUF file. Other servers are not supported.</p></li>
+    <li><p>Install Huli for your user. It needs glibc 2.35 or newer, as in Ubuntu 22.04 and Debian 12, and <code>~/.local/bin</code> in your <code>PATH</code>.</p>
+      <div class="command"><code>mkdir -p ~/.local &amp;&amp; curl -L https://github.com/HungLuuSB/huli/releases/latest/download/huli-x86_64-linux.tar.gz | tar -xz -C ~/.local</code><button type="button" data-copy>copy</button></div>
+      <p class="dim">Or <a href="https://github.com/HungLuuSB/huli#install">build it yourself</a>, which takes a minute or two.</p></li>
+    <li><p>For Code mode, add <a href="https://pi.dev">pi</a>, <code>ripgrep</code>, <code>fd</code>, and <code>bubblewrap</code> for the sandbox.</p></li>
+    <li><p>Open Huli, click “start server” and choose your model.</p></li>
+  </ol>
+</section>
+</main>
+
+<footer><div class="wrap"><span>Made by Luu Thai Hung, MIT license</span><a href="https://github.com/HungLuuSB/huli">github</a><a href="https://github.com/HungLuuSB/huli#guide">guide</a><a href="https://github.com/HungLuuSB/huli/issues">report a problem</a><a href="https://github.com/sponsors/HungLuuSB">support</a></div></footer>
+
+<script>
+const THEMES = {"ethereal":["#060b1e","#151727","#0e1123","#2e2a35","#ffcead","#7180b8","#7d82d9","#060b1e","#ffcead","#b99785","#060b1e","dark"],
+  "night":["#0b0d0c","#121514","#101312","#232b27","#d6dbd4","#808b83","#b79cf5","#0b0d0c","#ffcead","#b99785","#060b1e","dark"],
+  "paper":["#f6f4ee","#ebe8de","#f1eee6","#d5d1c4","#292b27","#646860","#6a49b8","#f6f4ee","#060b1e","#4c4246","#ffcead","light"],
+  "mono":["#000000","#111111","#0a0a0a","#292929","#e4e4e4","#8c8c8c","#ffffff","#000000","#ffcead","#b99785","#060b1e","dark"],
+  "tokyo-night":["#1a1b26","#242632","#1f212c","#353747","#c0caf5","#898fac","#7aa2f7","#1a1b26","#ffcead","#b99785","#060b1e","dark"],
+  "catppuccin":["#1e1e2e","#29293a","#242434","#3a3b4e","#cdd6f4","#8c90a6","#cba6f7","#1e1e2e","#ffcead","#b99785","#060b1e","dark"],
+  "catppuccin-latte":["#eff1f5","#e5e7ed","#eaecf1","#d5d7df","#4c4f69","#636676","#8538e9","#eff1f5","#060b1e","#4c4246","#ffcead","light"],
+  "gruvbox":["#282828","#343330","#2e2e2c","#47453e","#ebdbb2","#a5998c","#fabd2f","#282828","#ffcead","#b99785","#060b1e","dark"],
+  "nord":["#2e3440","#383e4a","#333945","#494f5b","#d8dee9","#a3a9b3","#88c0d0","#2e3440","#ffcead","#b99785","#060b1e","dark"],
+  "everforest":["#2d353b","#373e42","#323a3f","#484c4d","#d3c6aa","#a0aba4","#a7c080","#2d353b","#ffcead","#b99785","#060b1e","dark"],
+  "kanagawa":["#1f1f28","#2a2a31","#25252d","#3d3c3f","#dcd7ba","#92918b","#7e9cd8","#1f1f28","#ffcead","#b99785","#060b1e","dark"],
+  "rose-pine":["#191724","#252330","#1f1d2a","#393745","#e0def4","#908caa","#c4a7e7","#191724","#ffcead","#b99785","#060b1e","dark"],
+  "rose-pine-dawn":["#faf4ed","#f0eae6","#f5efea","#e0dada","#575279","#6a6681","#736287","#faf4ed","#060b1e","#4c4246","#ffcead","light"],
+  "dracula":["#282a36","#343641","#2e303c","#494b54","#f8f8f2","#95a0c2","#bd93f9","#282a36","#ffcead","#b99785","#060b1e","dark"],
+  "one-dark":["#282c34","#30343c","#2c3038","#3d414a","#abb2bf","#999ea6","#61afef","#282c34","#ffcead","#b99785","#060b1e","dark"],
+  "solarized":["#002b36","#09323c","#052f39","#183e47","#93a1a1","#8a9a9e","#479cd9","#002b36","#ffcead","#b99785","#060b1e","dark"],
+  "matte-black":["#121212","#1c1c1c","#171717","#2e2e2e","#bebebe","#8a8a8d","#e68e0d","#121212","#ffcead","#b99785","#060b1e","dark"]};
+const VIEWS = {
+  change: ["code", "The model found a bug, and asks before it changes the file.", "A change in red and green, with the buttons allow once, allow for this session and deny"],
+  files: ["files", "Read the files of the project, and see what has changed since the last commit.", "The changes of a file in red and green, next to the files of the project"],
+  plan: ["plan", "For larger work the model writes the steps. You change them, and start.", "A plan with its steps, to change and start"],
+  terminal: ["terminal", "Run your own commands with an exclamation mark, and let the model use the result.", "The output of two commands"],
+  helper: ["helper", "A helper looks through the project and gives back only its answer, so the context stays small.", "A helper found where prices are calculated"],
+  context: ["context", "Undo what the model did, find a word in any chat, and see what fills the context.", "A finished task with an undo button, search results, and the parts of the context"],
+};
+const $ = s => document.querySelector(s), root = document.documentElement;
+const picture = (link, file, alt) => {
+  const img = link.firstElementChild;
+  // The old picture stays until the new one is there.
+  const next = new Image(); next.onload = () => { if (link.dataset.want === file) { img.src = file; if (alt) img.alt = alt; } };
+  link.dataset.want = link.href = file; next.src = file;
+};
+const press = (group, name) => group.querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", b.dataset.name === name));
+function wear(name) {
+  const t = THEMES[name];
+  ["bg", "surface", "raised", "line", "ink", "muted", "accent", "accent-ink", "fox", "cheek", "eye"].forEach((k, i) => root.style.setProperty("--" + k, t[i]));
+  root.style.colorScheme = t[11];
+  $("meta[name=theme-color]").content = t[0];
+  press($("#themes"), name); picture($("#look"), `themes/${name}.webp`);
+  try { localStorage.theme = name; } catch {}
+}
+$("#themes").onclick = e => { const b = e.target.closest("button"); if (b) wear(b.dataset.name); };
+for (const name in VIEWS) {
+  const b = document.createElement("button"); b.type = "button"; b.dataset.name = b.textContent = name; $("#views").append(b);
+}
+press($("#views"), "change");
+$("#views").onclick = e => {
+  const b = e.target.closest("button"); if (!b) return;
+  const [file, about, alt] = VIEWS[b.dataset.name];
+  press($("#views"), b.dataset.name); $("#about").textContent = about; picture($("#view"), `pictures/${file}.webp`, alt);
+};
+document.querySelectorAll("[data-copy]").forEach(b => b.onclick = async () => {
+  try { await navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = "copied"; }
+  catch { getSelection().selectAllChildren(b.previousElementSibling); b.textContent = "selected"; }
+  setTimeout(() => b.textContent = "copy", 1600);
+});
+let kept; try { kept = localStorage.theme; } catch {}
+if (kept in THEMES && kept !== "ethereal") wear(kept);
+</script>
+</body>
+</html>
