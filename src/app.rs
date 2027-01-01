@@ -10,9 +10,11 @@ mod rail;
 mod setup;
 mod tabs;
 mod view;
+mod write;
 
 use crate::agent::{self, Agent, Answer, Question, Task};
 use crate::complete::{self, Found};
+use crate::edit::Unsaved;
 use crate::editor;
 use crate::extensions::{Extensions, Offer, Running};
 use crate::files::{self, File, Source};
@@ -74,7 +76,7 @@ pub enum Event {
     Described(PathBuf, String),
     Committed(PathBuf, Result<(), String>),
     /// A file of a project, to read it.
-    Page(PathBuf, String, Option<PathBuf>, Result<view::Shown, String>),
+    Page(PathBuf, String, Option<PathBuf>, Instant, Result<view::Shown, String>),
     /// How many lines came and went in the files of a turn.
     Counted(String, usize, Vec<Option<(usize, usize)>>),
     /// The virtual environment of a project.
@@ -92,6 +94,10 @@ pub enum Event {
     ChatsLoaded(Vec<Chat>),
     /// What was in the message boxes when Huli closed.
     Unsent(Vec<Unsent>),
+    /// Changes in files that were not saved when Huli closed.
+    Edits(Vec<Unsaved>),
+    /// A file was saved with this text, or it has another text from somebody else.
+    Saved(PathBuf, String, Result<Option<String>, String>),
     Skills(Skills),
     Presets(Presets),
     Extensions(Extensions),
@@ -341,6 +347,9 @@ pub struct App {
     notes: HashMap<Draft, Vec<Note>>,
     /// What the disk has of the drafts, once it was read, and when that was last compared.
     unsent: Option<Vec<Unsent>>,
+    /// The files that the user changes here, and what the disk has of those changes.
+    edits: HashMap<PathBuf, write::Edit>,
+    kept_edits: Option<Vec<Unsaved>>,
     compared: Instant,
     /// Files being read.
     adding: usize,
@@ -416,6 +425,8 @@ impl App {
             attached: HashMap::new(),
             notes: HashMap::new(),
             unsent: None,
+            edits: HashMap::new(),
+            kept_edits: None,
             compared: Instant::now(),
             adding: 0,
             undoing: false,
@@ -518,6 +529,8 @@ impl App {
                     self.resume_tasks();
                 }
                 Event::Unsent(all) => self.restore(all),
+                Event::Edits(all) => self.restore_edits(all),
+                Event::Saved(file, text, result) => self.saved_edit(file, text, result),
                 Event::Shell(chat, tool, output) => self.ran(&chat, &tool, output),
                 Event::Queue(all) => self.saved_queue(all),
                 Event::About(project, can, guess) => self.about_project(project, can, guess),
@@ -578,7 +591,10 @@ impl App {
                 Event::Uncommitted(folder, files) => self.uncommitted(&folder, files),
                 Event::Described(folder, about) => self.described(&folder, &about),
                 Event::Committed(folder, result) => self.committed(&folder, result),
-                Event::Page(folder, path, since, page) => {
+                Event::Page(folder, path, since, read, page) => {
+                    if let Ok(view::Shown::Text(p)) = &page {
+                        self.compare_edit(&folder.join(&path), &p.raw, read);
+                    }
                     let here = self.project() == Some(&folder);
                     if let Some(tab) = self.view.tabs.all.iter_mut().find(|o| here && o.path == path && o.since == since) {
                         tab.page = Some(page);
@@ -651,6 +667,11 @@ impl App {
     fn keep_unsent(&mut self) {
         self.compared = Instant::now();
         self.view.typed = false;
+        let edits = self.unsaved_edits();
+        if self.kept_edits.as_ref().is_some_and(|k| *k != edits) {
+            self.disk.save_edits(edits.clone());
+            self.kept_edits = Some(edits);
+        }
         let Some(saved) = &self.unsent else { return };
         let chats: HashSet<&Draft> = self.drafts.keys().chain(self.attached.keys()).chain(self.notes.keys()).collect();
         // A message that is being changed is in its chat, and not something new.
@@ -796,7 +817,7 @@ impl App {
     fn read_page(&self) {
         let (Some(folder), Some(tab)) = (self.project().cloned(), self.view.tabs.shown()) else { return };
         let (path, since) = (tab.path.clone(), tab.since.clone());
-        let events = self.events.clone();
+        let (events, read) = (self.events.clone(), Instant::now());
         std::thread::spawn(move || {
             let side = events.ctx.input(|i| i.max_texture_side).min(4096);
             let page = tree::read(&folder.join(&path), side as u32).map(|c| match c {
@@ -812,7 +833,7 @@ impl App {
                     view::Shown::Picture { texture, size: look.size, clear: look.clear, bytes }
                 }
             });
-            events.send(Event::Page(folder, path, since, page));
+            events.send(Event::Page(folder, path, since, read, page));
         });
     }
 

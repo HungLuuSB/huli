@@ -15,6 +15,7 @@ pub enum Icon {
     Copy,
     Check,
     Edit,
+    Lock,
     Trash,
     Close,
     Down,
@@ -62,7 +63,7 @@ pub enum Icon {
 }
 
 /// The icons that an extension can use for its buttons.
-const NAMED: [(&str, Icon); 38] = [
+const NAMED: [(&str, Icon); 39] = [
     ("add", Icon::Plus),
     ("back", Icon::Back),
     ("bell", Icon::Bell),
@@ -81,6 +82,7 @@ const NAMED: [(&str, Icon); 38] = [
     ("left", Icon::Left),
     ("link", Icon::Link),
     ("list", Icon::List),
+    ("lock", Icon::Lock),
     ("lyrics", Icon::Lyrics),
     ("next", Icon::Next),
     ("note", Icon::Note),
@@ -167,6 +169,11 @@ impl Icon {
                 &[(20., 10.), (20., 14.)],
             ],
             Icon::Check => &[&[(5., 12.5), (10., 17.5), (19., 7.)]],
+            Icon::Lock => &[
+                &[(5., 11.), (19., 11.), (19., 20.), (5., 20.), (5., 11.)],
+                &[(8., 11.), (8., 7.5), (9.2, 5.2), (12., 4.), (14.8, 5.2), (16., 7.5), (16., 11.)],
+                &[(12., 14.5), (12., 16.5)],
+            ],
             Icon::Edit => &[&[(4., 20.), (5., 15.), (16., 4.), (20., 8.), (9., 19.), (4., 20.)]],
             Icon::Trash => &[
                 &[(4., 7.), (20., 7.)],
@@ -502,6 +509,34 @@ pub fn input(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Respons
                 .response
         })
         .inner
+}
+
+/// Icons in one frame, of which one is chosen. Returns the one that was clicked. All but the first can be
+/// switched off, for a reason.
+pub fn pair(ui: &mut Ui, all: &[(Icon, &str)], now: usize, why_not: Option<&str>) -> Option<usize> {
+    let t = t();
+    let cell = vec2(29.0, 25.0);
+    let (r, _) = ui.allocate_exact_size(vec2(cell.x * all.len() as f32, cell.y), Sense::hover());
+    let mut clicked = None;
+    for (i, (icon, name)) in all.iter().enumerate() {
+        let can = i == 0 || why_not.is_none();
+        let place = Rect::from_min_size(r.min + vec2(cell.x * i as f32, 0.0), cell);
+        let response = ui.interact(place, ui.scope_id().with(("pair", name)), if can { Sense::click() } else { Sense::hover() });
+        response.widget_info(|| WidgetInfo::selected(egui::Role::RadioButton, can, i == now, *name));
+        let hot = can && response.hovered();
+        if i == now {
+            ui.painter().rect_filled(place.shrink(1.0), t.radius * 0.6, t.raised);
+            ui.painter().hline(place.shrink2(vec2(7.0, 0.0)).x_range(), place.bottom() - 2.5, Stroke::new(1.5, t.accent));
+        }
+        let color = if i == now || hot { t.ink } else { t.muted.gamma_multiply(if can { 1.0 } else { 0.45 }) };
+        icon.paint(ui.painter(), Rect::from_center_size(place.center() - vec2(0.0, 1.0), vec2(13.0, 13.0)), color);
+        let response = response.on_hover_text(why_not.filter(|_| !can).unwrap_or(name));
+        if can && response.on_hover_cursor(CursorIcon::PointingHand).clicked() && i != now {
+            clicked = Some(i);
+        }
+    }
+    ui.painter().rect_stroke(r, t.radius * 0.6, Stroke::new(1.0, t.line), StrokeKind::Inside);
+    clicked
 }
 
 /// A few choices next to each other. Returns the clicked one.

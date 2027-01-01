@@ -24,6 +24,10 @@ pub struct Tab {
     pub page: Option<Result<Shown, String>>,
     /// Whether only what has changed is shown.
     pub compared: bool,
+    /// The user wants to close it, and its changes are not saved.
+    pub closing: bool,
+    /// The user changes it, so nothing else closes it.
+    pub held: bool,
     /// The next file that is opened takes its place.
     passing: bool,
     used: Instant,
@@ -55,14 +59,16 @@ impl Tabs {
     /// Opens a file in the place of the last one that was not kept, or shows the tab that has it already.
     fn open(&mut self, path: String, since: Option<PathBuf>) {
         let i = self.all.iter().position(|o| o.path == path).unwrap_or_else(|| {
-            let tab = Tab { path, since: None, page: None, compared: false, passing: true, used: Instant::now() };
+            let tab = Tab { path, since: None, page: None, compared: false, closing: false, held: false, passing: true, used: Instant::now() };
             if let Some(i) = self.all.iter().position(|o| o.passing) {
                 self.all[i] = tab;
                 return i;
             }
             if self.all.len() >= MOST {
-                let oldest = (0..self.all.len()).min_by_key(|i| self.all[*i].used).unwrap_or(0);
-                self.close(oldest);
+                let oldest = (0..self.all.len()).filter(|i| !self.all[*i].held).min_by_key(|i| self.all[*i].used);
+                if let Some(i) = oldest {
+                    self.close(i);
+                }
             }
             self.all.push(tab);
             self.all.len() - 1
@@ -73,6 +79,23 @@ impl Tabs {
             (tab.since, tab.page) = (since, None);
         }
         self.at = Some(i);
+    }
+
+    /// Adds a tab that stays, without showing it.
+    pub fn add(&mut self, path: String) {
+        if self.all.iter().all(|o| o.path != path) {
+            self.all.push(Tab { path, since: None, page: None, compared: false, closing: false, held: true, passing: false, used: Instant::now() });
+        }
+    }
+
+    /// The path of this file, when it waits for being saved to close.
+    pub fn close_asked(&self, project: &std::path::Path, file: &std::path::Path) -> Option<String> {
+        self.all.iter().find(|o| o.closing && project.join(&o.path) == file).map(|o| o.path.clone())
+    }
+
+    /// Nothing is closed any more.
+    pub fn stay(&mut self) {
+        self.all.iter_mut().for_each(|o| o.closing = false);
     }
 
     /// No other file takes the place of this one.
@@ -100,6 +123,8 @@ impl App {
         if self.tasks_open() {
             self.leave_tasks();
         }
+        let held: Vec<bool> = self.view.tabs.all.iter().map(|o| self.edit_of(&o.path).is_some()).collect();
+        self.view.tabs.all.iter_mut().zip(held).for_each(|(o, held)| o.held = held);
         self.view.tabs.open(path, since);
         self.show_tab(self.view.tabs.at);
     }
@@ -112,6 +137,10 @@ impl App {
         self.view.noting = None;
         self.leave_settings();
         self.view.focus_input = true;
+        self.view.tabs.stay();
+        if let Some(path) = self.view.tabs.shown().map(|o| o.path.clone()) {
+            self.focus_edit(&path);
+        }
         if let Some(tab) = self.view.tabs.shown_mut() {
             tab.used = Instant::now();
             self.read_page();
@@ -121,9 +150,37 @@ impl App {
     /// Goes back to the conversation.
     pub fn close_file(&mut self) -> bool {
         let Some(at) = self.view.tabs.at else { return false };
-        self.view.tabs.close(at);
-        self.show_tab(None);
+        // A second Escape leaves it open.
+        if std::mem::take(&mut self.view.tabs.all[at].closing) {
+            return true;
+        }
+        self.close_tab(at);
         true
+    }
+
+    /// Closes a file. When its changes are not saved, it asks first.
+    fn close_tab(&mut self, i: usize) {
+        let path = self.view.tabs.all[i].path.clone();
+        if self.is_unsaved(&path) {
+            self.show_tab(Some(i));
+            self.view.tabs.all[i].closing = true;
+            self.view.focus_input = true;
+            return;
+        }
+        self.forget_edit(&path);
+        let here = self.view.tabs.at == Some(i);
+        self.view.tabs.close(i);
+        if here {
+            self.show_tab(None);
+        } else {
+            self.view.focus_input = true;
+        }
+    }
+
+    pub fn close_path(&mut self, path: &str) {
+        if let Some(i) = self.view.tabs.all.iter().position(|o| o.path == path) {
+            self.close_tab(i);
+        }
     }
 
     /// The conversation, then every file, then the conversation again.
@@ -136,6 +193,7 @@ impl App {
     pub fn check_tabs(&mut self) {
         if self.project().is_some_and(|p| self.view.tabs.folder.as_ref() != Some(p)) {
             self.view.tabs = Tabs { folder: self.project().cloned(), ..Default::default() };
+            self.open_edits();
         }
     }
 
@@ -149,6 +207,7 @@ impl App {
         let edge = ui.max_rect();
         ui.painter().hline(edge.x_range(), edge.bottom() - 0.5, Stroke::new(1.0, t.line));
         let (mut show, mut close, mut keep) = (None, None, None);
+        let unsaved: Vec<bool> = tabs.all.iter().map(|o| self.is_unsaved(&o.path)).collect();
         let most = ((edge.width() - 40.0) / (tabs.all.len() + 1) as f32).min(200.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -170,7 +229,14 @@ impl App {
                     ui.painter().hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, t.accent));
                 }
                 ui.painter().galley(pos2(r.left() + 12.0, r.center().y - galley.size().y / 2.0).round(), galley, color);
-                if let Some(i) = i.filter(|_| on || hot) {
+                let new = i.is_some_and(|i| unsaved[i]);
+                if new && !hot {
+                    let at = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(7.0, 7.0));
+                    let mark = ui.interact(at, ui.scope_id().with(("unsaved", i)), Sense::hover());
+                    mark.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, format!("not saved: {name}")));
+                    ui.painter().circle_filled(at.center(), 3.5, t.accent);
+                }
+                if let Some(i) = i.filter(|_| on && !new || hot) {
                     let at = Rect::from_center_size(pos2(r.right() - 14.0, r.center().y), vec2(23.0, 23.0));
                     let mut side = ui.new_child(UiBuilder::new().id_salt(("close", &tabs.all[i].path)).max_rect(at));
                     let label = if on { "close file".to_owned() } else { format!("close {name}") };
@@ -199,12 +265,7 @@ impl App {
             self.view.tabs.keep(&path);
         }
         if let Some(i) = close {
-            if self.view.tabs.at == Some(i) {
-                self.close_file();
-            } else {
-                self.view.tabs.close(i);
-                self.view.focus_input = true;
-            }
+            self.close_tab(i);
         } else if let Some(i) = show {
             self.show_tab(i);
         }

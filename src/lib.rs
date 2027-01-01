@@ -4,6 +4,7 @@ pub mod agent;
 pub mod app;
 pub mod complete;
 pub mod diff;
+pub mod edit;
 pub mod editor;
 pub mod extensions;
 pub mod files;

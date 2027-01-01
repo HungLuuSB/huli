@@ -4,7 +4,7 @@ use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, 
 use super::jump::Jump;
 use super::rail::Side;
 use super::tabs::{Tab, Tabs, changed_files};
-use super::{App, Choice, Mode, Own, Progress};
+use super::{App, Choice, Mode, Own, Progress, write};
 use crate::agent::{self, ASK, HELPER, installed};
 use crate::complete::Found;
 use crate::diff;
@@ -443,13 +443,14 @@ impl App {
             self.view.thumbs.insert(copy, Some(texture));
         }
         self.check_tabs();
-        let (jump, new, side, files, find, next, escape) = ui.input_mut(|i| {
+        let (jump, new, side, files, find, save, next, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::CTRL, Key::K),
                 i.consume_key(Modifiers::CTRL, Key::N),
                 i.consume_key(Modifiers::CTRL, Key::B),
                 i.consume_key(Modifiers::CTRL, Key::E),
                 i.consume_key(Modifiers::CTRL, Key::F),
+                i.consume_key(Modifiers::CTRL, Key::S),
                 i.consume_key(Modifiers::CTRL, Key::Tab),
                 i.key_pressed(Key::Escape),
             )
@@ -471,6 +472,9 @@ impl App {
             self.view.find.get_or_insert_default().begin = true;
             tab.compared = false;
         }
+        if save && self.view.settings.is_none() {
+            self.save_open_edit();
+        }
         if next && self.has_tabs() {
             self.next_tab();
         }
@@ -488,7 +492,7 @@ impl App {
             self.view.focus_input = true;
         } else if escape && self.view.settings.is_none() && (self.view.completion.take().is_some() || self.view.find.take().is_some() || self.closes_usage() || self.closes_commit()) {
             self.view.focus_input = true;
-        } else if escape && self.view.rename.take().is_none() && !self.leave_settings() && !self.close_file() && !self.cancel_edit() {
+        } else if escape && self.view.rename.take().is_none() && !self.leave_settings() && !self.leave_edit() && !self.close_file() && !self.cancel_edit() {
             self.stop();
         }
 
@@ -985,9 +989,16 @@ impl App {
     fn page(&mut self, ui: &mut Ui) {
         let t = t();
         let Some(at) = self.view.tabs.at else { return };
-        let Some(Tab { path, page, since, compared: was, .. }) = self.view.tabs.all.get(at) else { return };
-        let (mut edit, mut mention, mut full) = (false, false, self.view.full);
         let mut find = self.view.find.take();
+        let Some(Tab { path, page, since, compared: was, .. }) = self.view.tabs.all.get(at) else { return };
+        let (mut edit, mut mention, mut full) = (None, false, self.view.full);
+        let (mut outside, mut save) = (false, false);
+        let own = self.edit_of(path);
+        let (pencil, unsaved) = own.map_or((false, false), |e| (e.on, e.is_unsaved()));
+        let changing = pencil || unsaved;
+        // What the search looks through while the file is being changed.
+        let newest = own.filter(|_| changing).map(|e| (egui::util::hash(&e.text), e.searched));
+        let program = self.config.editor.split_whitespace().next().map(|p| format!("open in {}", p.rsplit('/').next().unwrap_or(p)));
         let (was, mut compared) = (*was, *was);
         // How many further the mark moves, and whether it has to be in sight again.
         let mut step = None;
@@ -1000,13 +1011,28 @@ impl App {
         around.show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(4.0, 6.0);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), |ui| {
-                edit = button("edit").icon(Icon::Edit).kind(Kind::Quiet).show(ui).on_hover_text("open this file in your editor").clicked();
+                if let Some(raw) = write::raw(page) {
+                    edit = write::lock_or_pencil(ui, pencil, self.no_edit(path, raw));
+                    ui.add_space(4.0);
+                }
+                if unsaved {
+                    save = button("save").icon(Icon::Check).kind(Kind::Small).show(ui).on_hover_text("ctrl+s").clicked();
+                }
+                if let Some(name) = &program {
+                    outside = button(name).icon(Icon::Link).kind(Kind::Quiet).show(ui).on_hover_text("your own editor, from the settings").clicked();
+                }
                 mention = button("mention").icon(Icon::Plus).kind(Kind::Quiet).show(ui).on_hover_text("name this file in your message").clicked();
                 let facts = match page {
                     Some(Ok(Shown::Text(p))) => {
                         markdown::copy_button(ui, &p.text);
+                        let text = own.filter(|_| changing).map_or(&p.text, |e| &e.text);
                         match &mut find {
-                            Some(f) => step = find_box(ui, f, p, sight.start),
+                            Some(f) => {
+                                if newest.is_some_and(|(now, known)| known != Some(now)) {
+                                    f.found = None;
+                                }
+                                step = find_box(ui, f, text, sight.start);
+                            }
                             None if button("find").kind(Kind::Quiet).show(ui).on_hover_text("ctrl+f").clicked() => {
                                 find = Some(Find { begin: true, ..Default::default() });
                                 compared = false;
@@ -1014,7 +1040,7 @@ impl App {
                             None => {}
                         }
                         let changed = |sign| p.changes.iter().filter(|l| l.0 == sign).count();
-                        if !p.changes.is_empty() {
+                        if !p.changes.is_empty() && !changing {
                             let label = format!("changes +{} -{}", changed('+'), changed('-'));
                             let b = button(&label).kind(if compared { Kind::On } else { Kind::Quiet });
                             if b.show(ui).on_hover_text(if since.is_some() { "what has changed since your question" } else { "what is different from the last commit" }).clicked() {
@@ -1022,7 +1048,11 @@ impl App {
                                 find = None;
                             }
                         }
-                        if p.lines.len() == 1 { "1 line".into() } else { format!("{} lines", p.lines.len()) }
+                        match if changing { text.split('\n').count() } else { p.lines.len() } {
+                            _ if unsaved => "not saved".into(),
+                            1 => "1 line".into(),
+                            n => format!("{n} lines"),
+                        }
                     }
                     Some(Ok(Shown::Picture { size: (w, h), bytes, .. })) => format!("{w} × {h} · {}", weight(*bytes)),
                     _ => String::new(),
@@ -1047,6 +1077,9 @@ impl App {
                 }
                 None => return,
             };
+            if changing {
+                return;
+            }
             if compared && !p.changes.is_empty() {
                 let height = ui.available_height() - 2.0;
                 ui.scope(|ui| {
@@ -1125,6 +1158,14 @@ impl App {
             });
         });
         self.view.focus_input |= compared != was && find.is_none();
+        let (path, raw) = (path.clone(), write::raw(page).map(str::to_owned).filter(|_| edit.is_some()));
+        if changing {
+            let none = Vec::new();
+            let found = find.as_ref().and_then(|f| f.found.as_ref()).unwrap_or(&none);
+            let chosen = find.as_ref().map_or(0, |f| f.at);
+            around.show(ui, |ui| self.edit_page(ui, &path, found, chosen, step.is_some()));
+            self.searched(&path, newest.map(|(now, _)| now).filter(|_| find.is_some()));
+        }
         self.view.find = find;
         self.view.in_sight = in_sight;
         self.view.marking = marking;
@@ -1132,12 +1173,19 @@ impl App {
             self.view.noting = notes.picked;
         }
         self.view.full = full;
-        let path = path.clone();
-        self.view.tabs.all[at].compared = compared;
+        if let Some(tab) = self.view.tabs.all.get_mut(at) {
+            tab.compared = compared;
+        }
         if mention {
             self.mention(&path);
         }
-        if edit {
+        if save {
+            self.save_edit(&path);
+        }
+        if let (Some(on), Some(raw)) = (edit, raw) {
+            self.set_edit(&path, &raw, on);
+        }
+        if outside {
             self.open_in_editor(path);
         }
     }
@@ -3092,8 +3140,9 @@ fn access_settings(ui: &mut Ui, c: &mut Config, sandbox: bool) {
     });
     divider(ui);
     heading(ui, "editor");
-    field(ui, "program", "opens a file when you click edit, for example code, zed, or foot nvim", &mut |ui, w| {
-        input(ui, &mut c.editor, "the one of $VISUAL or $EDITOR", w);
+    let about = "Huli has a simple editor. name your own one here, for example code, zed, or foot nvim, for a button that opens files there";
+    field(ui, "your own", about, &mut |ui, w| {
+        input(ui, &mut c.editor, "none", w);
     });
 }
 
@@ -4178,7 +4227,7 @@ fn progress_line(ui: &mut Ui, p: &Progress) {
 }
 
 /// Always there, and wide enough to drag.
-fn show_scroll_bars(ui: &mut Ui) {
+pub fn show_scroll_bars(ui: &mut Ui) {
     let t = t();
     let scroll = &mut ui.spacing_mut().scroll;
     *scroll = egui::style::ScrollStyle { bar_width: 10.0, bar_inner_margin: 0.0, handle_min_length: 28.0, ..egui::style::ScrollStyle::solid() };
@@ -4217,7 +4266,7 @@ fn line_job(p: &tree::Page, line: usize, found: &[(std::ops::Range<usize>, bool)
 }
 
 /// The box to find words in a file, drawn from the right. Returns something when the mark has moved.
-fn find_box(ui: &mut Ui, f: &mut Find, p: &tree::Page, top: usize) -> Option<()> {
+fn find_box(ui: &mut Ui, f: &mut Find, text: &str, top: usize) -> Option<()> {
     let t = t();
     let next = icon_button(Icon::Down, "next").show(ui).clicked();
     let count = f.found.as_ref().map_or(0, Vec::len);
@@ -4234,7 +4283,7 @@ fn find_box(ui: &mut Ui, f: &mut Find, p: &tree::Page, top: usize) -> Option<()>
         r.request_focus();
     }
     if r.changed() || f.found.is_none() {
-        let found = p.find(&f.words);
+        let found = tree::find(text, &f.words);
         // The first one from here on, or the same one when only the file has changed.
         f.at = match r.changed() {
             true => found.iter().position(|(line, _)| *line >= top).unwrap_or(0),

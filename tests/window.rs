@@ -1509,6 +1509,108 @@ fn commit_all(den: &Path) -> impl Fn(&[&str]) -> String + use<> {
 }
 
 #[test]
+fn a_file_can_be_changed_by_hand() {
+    use egui::accesskit::Role;
+    let (port, _) = fake_server();
+    let mut w = Window::project("by-hand", port, None);
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
+    let file = den.join("src/den.rs");
+    std::fs::write(&file, "fn paw() {\n    one();\n}\n").unwrap();
+    std::fs::write(den.join("top.txt"), "the top\n").unwrap();
+    let on_disk = || std::fs::read_to_string(&file).unwrap();
+    // The boxes for more than one line: for the message, and for the file.
+    let boxes = |h: &Harness| -> Vec<String> { h.query_all_by_role(Role::MultilineTextInput).filter_map(|n| n.value()).collect() };
+    let key = |w: &mut Window, m: Modifiers, k: Key| {
+        w.h.key_press_modifiers(m, k);
+        w.h.run_steps(3);
+    };
+    let has = |w: &mut Window, text: &str| w.until(&format!("the text {text:?}"), |h| boxes(h).iter().any(|b| b == text));
+    let none = Modifiers::NONE;
+    w.see("ready");
+    w.click("src");
+    w.click("src/den.rs");
+    w.see("one();");
+    assert!(!w.shows("open in"), "only with an editor in the settings");
+
+    // Locked at first: what is typed is a message.
+    w.write("x");
+    has(&mut w, "x");
+    key(&mut w, none, Key::Backspace);
+    w.click("edit");
+    w.write("// hi");
+    key(&mut w, none, Key::Enter);
+    has(&mut w, "// hi\nfn paw() {\n    one();\n}\n");
+    w.see("not saved: den.rs");
+    assert!(!on_disk().contains("hi"));
+    // The next line begins below the last one.
+    for k in [Key::ArrowDown, Key::End, Key::Enter] {
+        key(&mut w, none, k);
+    }
+    w.write("two();");
+    has(&mut w, "// hi\nfn paw() {\n    one();\n    two();\n}\n");
+    key(&mut w, none, Key::Tab);
+    has(&mut w, "// hi\nfn paw() {\n    one();\n    two();    \n}\n");
+    key(&mut w, Modifiers::SHIFT, Key::Tab);
+    has(&mut w, "// hi\nfn paw() {\n    one();\ntwo();    \n}\n");
+    for _ in 0..4 {
+        key(&mut w, none, Key::Backspace);
+    }
+    key(&mut w, none, Key::Home);
+    key(&mut w, none, Key::Tab);
+    let typed = "// hi\nfn paw() {\n    one();\n    two();\n}\n";
+    has(&mut w, typed);
+    key(&mut w, Modifiers::CTRL, Key::S);
+    w.until("the saved file", |_| on_disk() == typed);
+    w.until("the end of the dot", |h| h.query_by_label("not saved: den.rs").is_none());
+
+    // The search finds what was typed.
+    key(&mut w, none, Key::End);
+    w.write(" // fox");
+    key(&mut w, Modifiers::CTRL, Key::F);
+    w.write("fox");
+    w.see("1 of 1");
+    key(&mut w, none, Key::Escape);
+
+    // Somebody else writes it meanwhile. Nothing is lost.
+    std::fs::write(&file, "theirs\n").unwrap();
+    w.click("save");
+    w.see("this file has changed on the disk");
+    assert_eq!(on_disk(), "theirs\n");
+    w.click("keep mine");
+    w.until("mine", |_| on_disk().contains("two(); // fox"));
+    w.until("the saving", |h| h.query_by_label("save").is_none());
+
+    // Without changes here, the new one shows up by itself.
+    std::fs::write(&file, "newer\n").unwrap();
+    w.click("conversation");
+    w.click("den.rs");
+    has(&mut w, "newer\n");
+
+    // The lock keeps what is not saved. Closing asks, and so nothing is lost with Escape.
+    w.h.get_all_by_role(Role::MultilineTextInput).find(|n| n.value().as_deref() == Some("newer\n")).unwrap().focus();
+    w.h.run_steps(2);
+    w.write("my ");
+    w.click("read");
+    w.see("not saved: den.rs");
+    w.h.run_steps(2);
+    key(&mut w, none, Key::Escape);
+    w.see("your changes are not saved");
+    assert_eq!(on_disk(), "newer\n");
+
+    // It is still there after a restart, and after another file.
+    drop(w);
+    let config = Config { port, agent_command: dir.join("pi").display().to_string(), notify: false, ..Default::default() };
+    let mut w = Window::with_config(dir, config);
+    w.see("not saved: den.rs");
+    w.click("den.rs");
+    w.until("the text", |h| boxes(h).iter().any(|b| b.starts_with("my ") || b.contains("my newer") || b.contains("my")));
+    w.click("close file");
+    w.click("throw away");
+    w.until("the tab to go", |h| h.query_by_role_and_label(Role::Tab, "den.rs").is_none());
+    assert_eq!(on_disk(), "newer\n");
+}
+
+#[test]
 fn files_are_tabs_next_to_the_conversation() {
     let (port, _) = fake_server();
     let w = Window::project("tabs", port, None);
@@ -1552,7 +1654,7 @@ fn files_are_tabs_next_to_the_conversation() {
     assert!(tab(&w, "den.rs") && tab(&w, "wall.rs"));
     w.click("close file");
     w.click("wall.rs");
-    w.click("edit");
+    w.click("open in echo");
     w.until("the editor", |_| std::fs::read_to_string(&out).is_ok_and(|t| t.trim().ends_with("den/src/wall.rs")));
     w.click("conversation");
     w.see("it is in the den");

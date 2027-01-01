@@ -67,6 +67,8 @@ pub enum Content {
 #[derive(Debug, Default)]
 pub struct Page {
     pub text: String,
+    /// As it is in the file.
+    pub raw: String,
     pub lines: Vec<Vec<(Range<usize>, Token)>>,
     /// Characters of the longest line.
     pub width: usize,
@@ -99,7 +101,7 @@ pub fn read(file: &Path, side: u32) -> Result<Content, String> {
         false => "This is not a text file or a picture.",
     })?;
     let extension = file.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    Ok(Content::Text(page(&extension, &text)))
+    Ok(Content::Text(page(&extension, text)))
 }
 
 /// More changed lines are not shown.
@@ -123,23 +125,28 @@ impl Page {
 
     /// Where these words are, in small or large letters: the line, and the place in the text.
     pub fn find(&self, words: &str) -> Vec<(usize, Range<usize>)> {
-        let small = |c: char| c.to_lowercase().next().unwrap_or(c);
-        let words: Vec<char> = words.chars().map(small).collect();
-        let mut found = Vec::new();
-        let mut start = 0;
-        for (i, line) in self.text.split('\n').enumerate().filter(|_| !words.is_empty()) {
-            let mut after = 0;
-            for (at, _) in line.char_indices() {
-                let mut rest = line[at..].char_indices();
-                if at >= after && words.iter().all(|w| rest.next().is_some_and(|(_, c)| small(c) == *w)) {
-                    after = at + rest.next().map_or(line.len() - at, |(n, _)| n);
-                    found.push((i, start + at..start + after));
-                }
-            }
-            start += line.len() + 1;
-        }
-        found
+        find(&self.text, words)
     }
+}
+
+/// The same in any text.
+pub fn find(text: &str, words: &str) -> Vec<(usize, Range<usize>)> {
+    let small = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let words: Vec<char> = words.chars().map(small).collect();
+    let mut found = Vec::new();
+    let mut start = 0;
+    for (i, line) in text.split('\n').enumerate().filter(|_| !words.is_empty()) {
+        let mut after = 0;
+        for (at, _) in line.char_indices() {
+            let mut rest = line[at..].char_indices();
+            if at >= after && words.iter().all(|w| rest.next().is_some_and(|(_, c)| small(c) == *w)) {
+                after = at + rest.next().map_or(line.len() - at, |(n, _)| n);
+                found.push((i, start + at..start + after));
+            }
+        }
+        start += line.len() + 1;
+    }
+    found
 }
 
 /// The lines, with signs that could hide something made visible.
@@ -147,8 +154,8 @@ fn clean(text: &str) -> String {
     text.lines().map(visible).collect::<Vec<_>>().join("\n")
 }
 
-fn page(language: &str, text: &str) -> Page {
-    let text = clean(text);
+fn page(language: &str, raw: String) -> Page {
+    let text = clean(&raw);
     let mut lines = vec![Vec::new()];
     for (range, token) in highlight::tokens(language, &text) {
         let mut from = range.start;
@@ -165,7 +172,7 @@ fn page(language: &str, text: &str) -> Page {
         }
     }
     let width = text.lines().map(|l| l.chars().count()).max().unwrap_or(0);
-    Page { text, lines, width, changes: Vec::new() }
+    Page { text, raw, lines, width, changes: Vec::new() }
 }
 
 #[cfg(test)]
@@ -190,7 +197,7 @@ mod tests {
 
     #[test]
     fn a_page_has_every_line() {
-        let p = page("rs", "fn den() {\r\n\n    /* two\n    lines */\n}\n");
+        let p = page("rs", "fn den() {\r\n\n    /* two\n    lines */\n}\n".into());
         let line = |i: usize| p.lines[i].iter().map(|(r, _)| &p.text[r.clone()]).collect::<String>();
         assert_eq!((0..p.lines.len()).map(line).collect::<Vec<_>>(), ["fn den() {", "", "    /* two", "    lines */", "}"]);
         assert_eq!([p.line(0), p.line(1), p.line(4), p.line(9)], ["fn den() {", "", "}", ""]);
@@ -199,7 +206,7 @@ mod tests {
         assert_eq!(found("DEN("), [(0, "den(")]);
         assert_eq!(found("  "), [(2, "  "), (2, "  "), (3, "  "), (3, "  ")]);
         assert!(found("").is_empty() && found("den()x").is_empty());
-        assert_eq!(page("", "Đường ĐƯỜNG").find("đường").len(), 2);
-        assert!(page("", "a\u{202e}b").text.contains("u{202e}"), "nothing hides");
+        assert_eq!(page("", "Đường ĐƯỜNG".into()).find("đường").len(), 2);
+        assert!(page("", "a\u{202e}b".into()).text.contains("u{202e}"), "nothing hides");
     }
 }

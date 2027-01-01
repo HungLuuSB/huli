@@ -1,5 +1,6 @@
 //! Saved chats and settings. One thread does all disk work.
 
+use crate::edit::Unsaved;
 use crate::app::{Event, Events};
 use crate::extensions;
 use crate::files::File;
@@ -699,6 +700,10 @@ impl Paths {
         self.data.join("unsent.json")
     }
 
+    fn edits(&self) -> PathBuf {
+        self.data.join("edits.json")
+    }
+
     fn queue(&self) -> PathBuf {
         self.data.join("queue.json")
     }
@@ -795,6 +800,7 @@ enum Job {
     Config(Box<Config>),
     Mode(Mode),
     Unsent(Vec<Unsent>),
+    Edits(Vec<Unsaved>),
     Queue(Box<Queue>),
     /// Reads the skills and the presets, and tells when something has changed.
     Skills,
@@ -817,6 +823,7 @@ impl Disk {
             let (chats, problems) = load_chats(&paths.chats());
             events.send(Event::ChatsLoaded(chats));
             events.send(Event::Unsent(load_unsent(&paths)));
+            events.send(Event::Edits(fs::read(paths.edits()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()));
             match fs::read(paths.queue()).map(|b| serde_json::from_slice(&b)) {
                 Ok(Ok(queue)) => events.send(Event::Queue(queue)),
                 Ok(Err(e)) => events.send(Event::Problem(format!("the saved tasks cannot be read: {e}"))),
@@ -871,6 +878,8 @@ impl Disk {
                     Job::Unsent(all) => {
                         serde_json::to_vec_pretty(all).map_err(io::Error::other).and_then(|b| write(&paths.unsent(), &b))
                     }
+                    Job::Edits(all) if all.is_empty() => remove(&paths.edits()),
+                    Job::Edits(all) => serde_json::to_vec(all).map_err(io::Error::other).and_then(|b| write(&paths.edits(), &b)),
                     Job::Queue(all) => serde_json::to_vec_pretty(all).map_err(io::Error::other).and_then(|b| write(&paths.queue(), &b)),
                     Job::Mode(m) => write(&paths.mode(), if *m == Mode::Code { b"code\n" } else { b"chat\n" }),
                 };
@@ -878,6 +887,7 @@ impl Disk {
                     let what = match job {
                         Job::Save(_) => "save the chat",
                         Job::Queue(_) => "save the tasks",
+                        Job::Edits(_) => "keep the changes that are not saved",
                         Job::Unsent(_) => "save the text that is not sent",
                         Job::Delete(_) => "delete the chat",
                         Job::Remove(_) => "delete the copy of a file",
@@ -936,6 +946,10 @@ impl Disk {
 
     pub fn save_unsent(&self, all: Vec<Unsent>) {
         self.send(Job::Unsent(all));
+    }
+
+    pub fn save_edits(&self, all: Vec<Unsaved>) {
+        self.send(Job::Edits(all));
     }
 
     pub fn save_queue(&self, queue: &Queue) {
