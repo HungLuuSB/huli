@@ -1563,6 +1563,34 @@ fn a_file_can_be_changed_by_hand() {
     w.until("the saved file", |_| on_disk() == typed);
     w.until("the end of the dot", |h| h.query_by_label("not saved: den.rs").is_none());
 
+    // Undo goes back to what was there, with the cursor at that place, and not at the beginning.
+    key(&mut w, none, Key::End);
+    w.write("three();");
+    key(&mut w, Modifiers::COMMAND, Key::Z);
+    has(&mut w, typed);
+    w.write("X");
+    has(&mut w, &typed.replace("two();", "two();X"));
+    key(&mut w, Modifiers::COMMAND, Key::Z);
+    has(&mut w, typed);
+    key(&mut w, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    has(&mut w, &typed.replace("two();", "two();X"));
+    key(&mut w, none, Key::Backspace);
+
+    // The text begins next to the numbers, and not under them.
+    let at = w.h.get_all_by_role(Role::MultilineTextInput).find(|n| n.value().as_deref() == Some(typed)).unwrap().rect();
+    let pos = at.left_top() + egui::vec2(3.0 * 14.0 * 0.6 + 12.0, 8.0);
+    for pressed in [true, false] {
+        w.h.event(Event::PointerMoved(pos));
+        w.h.event(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: none });
+        w.h.run_steps(2);
+    }
+    w.write("Y");
+    has(&mut w, &format!("Y{typed}"));
+    key(&mut w, none, Key::Backspace);
+    for _ in 0..3 {
+        key(&mut w, none, Key::ArrowDown);
+    }
+
     // The search finds what was typed.
     key(&mut w, none, Key::End);
     w.write(" // fox");
@@ -4059,7 +4087,9 @@ while read -r e; do
     esac
     echo '{"show": [{"type": "text", "text": "foxes: '$n'"}, {"type": "slider", "id": "warm", "value": 2, "max": 10},
         {"type": "row", "items": [{"type": "button", "id": "more", "text": "one more"}, {"type": "button", "id": "bad", "icon": "close"}, {"type": "button", "id": "place", "text": "its place", "pick": "folder"}]},
-        {"type": "markdown", "text": "a **grey** fox"}, {"type": "input", "id": "name", "hint": "name"}, {"type": "list", "id": "all", "items": [{"id": "f1", "text": "red fox"}]}]}' | tr -d '\n'
+        {"type": "markdown", "text": "a **grey** fox"}, {"type": "input", "id": "name", "hint": "name"}, {"type": "list", "id": "all", "items": [{"id": "f1", "text": "red fox"}]},
+        {"type": "choice", "id": "mood", "value": "calm", "items": [{"id": "calm", "icon": "lock", "text": "calm"}, {"id": "wild", "icon": "edit", "text": "wild"}]},
+        {"type": "editor", "id": "tale", "text": "one fox", "file": "tale.md"}]}' | tr -d '\n'
     echo
 done"#;
     std::fs::write(folder.join("den.sh"), script).unwrap();
@@ -4100,11 +4130,23 @@ done"#;
     w.h.key_press(Key::Enter);
     got(&mut w, r#"{"event":"change","id":"name","value":"rusty"}"#);
     got(&mut w, r#"{"event":"submit","id":"name","value":"rusty"}"#);
+    w.click("wild");
+    got(&mut w, r#"{"event":"change","id":"mood","value":"wild"}"#);
+    // Enter as the last key is a change too, and what was just written is told before the panel goes.
+    let tale = |w: &mut Window| {
+        w.h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).find(|n| n.value().is_some_and(|v| v.contains("fox"))).unwrap().focus();
+        w.h.run_steps(3);
+    };
+    tale(&mut w);
+    w.h.key_press(Key::Enter);
+    got(&mut w, r#"{"event":"change","id":"tale","value":"\none fox"}"#);
+    w.write("in a wood");
     let icon = |w: &mut Window| {
         w.h.get_by_role_and_label(egui::accesskit::Role::Button, "den").click();
         w.h.run_steps(3);
     };
     icon(&mut w); // closes it
+    got(&mut w, r#"{"event":"change","id":"tale","value":"\nin a woodone fox"}"#);
     got(&mut w, r#"{"event":"close"}"#);
 
     // Its commands, without the one that Huli has itself.
@@ -4490,18 +4532,20 @@ fn the_real_agent_does_tasks_and_repairs_what_the_check_finds() {
 
     // The user has changed another line of the same file meanwhile.
     std::fs::write(den.join("long.txt"), "1\n2\n3\n4\n5\n6\n7\n8\nnine\n").unwrap();
+    w.h.get_by_label_contains("open turns 4").click();
     w.click("keep");
     w.see("kept: 4 files changed in your project");
     assert_eq!(std::fs::read_to_string(den.join("long.txt")).unwrap(), "one\n2\n3\n4\n5\n6\n7\n8\nnine\n");
     assert!(den.join("paws.txt").exists() && !den.join("made.txt").exists());
 
     // None of this is committed, and the next task has it. Then both change the same line.
+    w.click("new task");
     w.h.get_by_role(egui::accesskit::Role::MultilineTextInput).focus();
     w.write(&format!("use edit {}", json!({"path": "long.txt", "edits": [{"oldText": "one\n", "newText": "uno\n"}]})));
     w.h.key_press(Key::Enter);
     w.click("start tasks");
-    w.see("1 file +1 -1");
-    w.see("check passed");
+    w.until("the second result", |h| h.query_by_label_contains("check passed · 1 file +1 -1").is_some());
+    w.h.get_by_label_contains("open use edit").click();
     let text = std::fs::read_to_string(den.join("long.txt")).unwrap();
     std::fs::write(den.join("long.txt"), text.replace("one", "eins")).unwrap();
     w.click("keep");
@@ -4513,10 +4557,6 @@ fn the_real_agent_does_tasks_and_repairs_what_the_check_finds() {
 
     // The real agent goes on with the session in the project.
     w.click("conversations");
-    w.h.run_steps(2);
-    w.click("conversations");
-    w.h.key_press(Key::Escape);
-    w.h.run_steps(3);
     let id = chat["title"].as_str().unwrap().to_owned();
     w.click(&id);
     w.say("use bash {\"command\":\"pwd\"}");

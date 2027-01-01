@@ -9,16 +9,32 @@ use crate::theme::{regular, t};
 use crate::ui::{Icon, Kind, button, panel, text};
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use eframe::egui::text_edit::TextEditState;
+use eframe::egui::util::undoer::{Settings, Undoer};
 use eframe::egui::{self, Align, Color32, Id, Key, Layout, Margin, Modifiers, Rect, Response, TextBuffer, Ui, Vec2, pos2};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// All states for undo together take about this much at most.
 const UNDO: usize = 24 << 20;
 
-/// A text with its colors, and what they were made for.
-pub type Colored = Option<(u64, LayoutJob)>;
+/// What a text box keeps between two frames.
+pub struct Kept {
+    /// The text with its colors, and what they were made for.
+    colored: Option<(u64, LayoutJob)>,
+    /// For undo. That of egui also counts moves of the cursor, and puts it where it was before the change.
+    steps: Undoer<String>,
+}
+
+impl Kept {
+    fn new(text: &str) -> Self {
+        let most = (UNDO / text.len().max(1)).clamp(20, 200);
+        let mut steps = Undoer::with_settings(Settings { max_undos: most, stable_time: 0.5, auto_save_interval: 5.0 });
+        steps.add_undo(&text.to_owned());
+        Self { colored: None, steps }
+    }
+}
 
 /// A text box that fills its place.
 pub struct Writing<'a> {
@@ -38,23 +54,24 @@ pub struct Writing<'a> {
 
 impl Writing<'_> {
     /// Draws it in a scroll area. Returns the text box.
-    pub fn show(self, ui: &mut Ui, value: &mut String, colored: &mut Colored) -> Response {
+    pub fn show(self, ui: &mut Ui, value: &mut String, kept: &mut Kept) -> Response {
         let t = t();
         let height = (t.text * t.line_height).round();
         let letter = t.text * 0.6;
         let lines = value.bytes().filter(|b| *b == b'\n').count() + 1;
         let digits = lines.to_string().len();
         let left = if self.code { (digits + 2) as f32 * letter + 12.0 } else { 0.0 };
-        if self.on && ui.memory(|m| m.has_focus(self.id)) {
-            self.keys(ui, value);
-        }
         if TextEditState::load(ui.ctx(), self.id).is_none() {
             let mut state = TextEditState::default();
-            let most = (UNDO / value.len().max(1)).clamp(20, 200);
-            state.set_undoer(egui::util::undoer::Undoer::with_settings(egui::util::undoer::Settings { max_undos: most, ..Default::default() }));
+            state.set_undoer(Undoer::with_settings(Settings { max_undos: 1, ..Default::default() }));
             state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(0))));
             state.store(ui.ctx(), self.id);
         }
+        let cursor = |ui: &Ui| TextEditState::load(ui.ctx(), self.id).and_then(|s| s.cursor.char_range()).map(|c| c.primary);
+        let before = cursor(ui);
+        let writes = self.on && ui.memory(|m| m.has_focus(self.id));
+        let changed = writes && self.keys(ui, value, &mut kept.steps);
+        let colored = &mut kept.colored;
         let clip = ui.clip_rect();
         let language = self.file.rsplit('/').next().and_then(|n| n.rsplit_once('.')).map_or("", |(_, e)| e);
         let look = (language, self.found, self.chosen, t.ink, t.bg, markdown::color(highlight::Token::Keyword), t.text.to_bits(), height.to_bits());
@@ -75,12 +92,26 @@ impl Writing<'_> {
             .layouter(&mut layouter)
             .interactive(self.on)
             .lock_focus(true)
-            .frame(egui::Frame::NONE)
-            .margin(Margin { left: left as i8, right: 12, top: 0, bottom: 0 })
-            .desired_width(ui.available_width() - left - 12.0)
-            .desired_rows(((ui.available_height() / height) as usize).max(3))
+            .frame(egui::Frame::NONE.inner_margin(Margin { left: left as i8, right: 12, top: 0, bottom: 0 }))
+            .desired_width(ui.available_width())
+            .desired_rows(((ui.available_height().min(clip.bottom() - ui.cursor().top()) / height) as usize).max(3))
             .show(ui);
-        let (response, origin) = (r.response.response, r.galley_pos);
+        let (mut response, origin) = (r.response.response, r.galley_pos);
+        if changed {
+            response.mark_changed();
+        }
+        if writes {
+            kept.steps.feed_state(ui.input(|i| i.time), value);
+            if kept.steps.is_in_flux() {
+                ui.ctx().request_repaint_after(PAUSE);
+            }
+            // The numbers cover a part of the left side, and egui does not know that.
+            if let Some(now) = cursor(ui).filter(|c| Some(*c) != before || response.changed()) {
+                let mut place = r.galley.pos_from_cursor(now).translate(origin.to_vec2());
+                (place.min.x, place.max.x) = (place.min.x - left - letter, place.max.x + 2.0 * letter);
+                ui.scroll_to_rect(place, None);
+            }
+        }
         if self.code {
             // The numbers stay in sight when the text moves to the side.
             let strip = Rect::from_min_max(pos2(clip.left(), clip.top()), pos2(clip.left() + left - letter, clip.bottom()));
@@ -97,26 +128,109 @@ impl Writing<'_> {
         response
     }
 
-    /// Tab, Shift+Tab and Enter do more than in a message.
-    fn keys(&self, ui: &Ui, value: &mut String) {
-        let Some(mut state) = TextEditState::load(ui.ctx(), self.id) else { return };
-        let Some(range) = state.cursor.char_range() else { return };
+    /// Tab, Shift+Tab and Enter do more than in a message, and undo is our own. Returns whether the text is new.
+    fn keys(&self, ui: &Ui, value: &mut String, steps: &mut Undoer<String>) -> bool {
+        let Some(mut state) = TextEditState::load(ui.ctx(), self.id) else { return false };
+        let Some(range) = state.cursor.char_range() else { return false };
         let marked = range.as_sorted_char_range();
         let marked = (marked.start.0, marked.end.0);
-        let (back, step, enter) = ui.input_mut(|i| {
-            let back = i.consume_key(Modifiers::SHIFT, Key::Tab);
-            (back, i.consume_key(Modifiers::NONE, Key::Tab), i.consume_key(Modifiers::NONE, Key::Enter))
-        });
-        let new = match () {
-            _ if back || step => edit::tab(value, marked, back, &edit::step(value, self.file)),
-            _ if enter => {
-                let at = edit::enter(value, marked);
-                (at, at)
+        let old = value.clone();
+        let mut new = marked;
+        loop {
+            let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
+            // The ones with Shift are first, because the others would take them too.
+            if pressed(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || pressed(Modifiers::COMMAND, Key::Y) {
+                if let Some(next) = steps.redo(value).cloned() {
+                    new = edit::place(value, &next);
+                    *value = next;
+                }
+            } else if pressed(Modifiers::COMMAND, Key::Z) {
+                if let Some(last) = steps.undo(value).cloned() {
+                    new = edit::place(value, &last);
+                    *value = last;
+                }
+            } else if pressed(Modifiers::SHIFT, Key::Tab) {
+                new = edit::tab(value, new, true, &edit::step(value, self.file));
+            } else if pressed(Modifiers::NONE, Key::Tab) {
+                new = edit::tab(value, new, false, &edit::step(value, self.file));
+            } else if pressed(Modifiers::NONE, Key::Enter) {
+                let at = edit::enter(value, new);
+                new = (at, at);
+            } else {
+                break;
             }
-            _ => return,
-        };
-        state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(new.0), CCursor::new(new.1))));
-        state.store(ui.ctx(), self.id);
+        }
+        if new != marked || *value != old {
+            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(new.0), CCursor::new(new.1))));
+            state.store(ui.ctx(), self.id);
+        }
+        *value != old
+    }
+}
+
+/// A text of an extension that the user changes.
+pub struct Written {
+    /// The extension, and its name for this box.
+    of: (String, String),
+    text: String,
+    /// What the extension said last, and what it was told last.
+    given: String,
+    told: String,
+    /// When the user changed something that the extension does not know yet.
+    changed: Option<Instant>,
+    /// Drawn in this frame.
+    seen: bool,
+    kept: Kept,
+}
+
+/// An extension hears of changes after such a pause in the writing.
+const PAUSE: Duration = Duration::from_millis(500);
+
+/// The boxes of the extensions.
+#[derive(Default)]
+pub struct Boxes(HashMap<Id, Written>);
+
+impl Boxes {
+    pub fn show(&mut self, ui: &mut Ui, id: Id, of: (&str, &str), given: &str, file: &str, focus: bool) {
+        let mut begin = false;
+        let w = self.0.entry(id).or_insert_with(|| {
+            begin = focus;
+            let all = || given.to_owned();
+            Written { of: (of.0.into(), of.1.into()), text: all(), given: all(), told: all(), changed: None, seen: true, kept: Kept::new(given) }
+        });
+        w.seen = true;
+        if w.given != given {
+            w.given = given.to_owned();
+            // What comes back after a change is no news, and the user may have written more since then.
+            if given != w.told && w.changed.is_none() {
+                (w.text, w.told, w.changed) = (given.to_owned(), given.to_owned(), None);
+            }
+        }
+        let look = Writing { id, file, code: false, on: true, begin, found: &[], chosen: 0 };
+        if look.show(ui, &mut w.text, &mut w.kept).changed() {
+            w.changed = Some(Instant::now());
+        }
+    }
+
+    /// What the extensions have to hear now: after a pause, and at once when a box is gone or `all` is set.
+    fn news(&mut self, ctx: &egui::Context, all: bool) -> Vec<(String, serde_json::Value)> {
+        let mut news = Vec::new();
+        self.0.retain(|_, w| {
+            let here = std::mem::take(&mut w.seen);
+            if let Some(at) = w.changed {
+                if all || !here || at.elapsed() >= PAUSE {
+                    w.changed = None;
+                    if w.text != w.told {
+                        w.told = w.text.clone();
+                        news.push((w.of.0.clone(), serde_json::json!({"event": "change", "id": w.of.1, "value": w.text})));
+                    }
+                } else {
+                    ctx.request_repaint_after(PAUSE);
+                }
+            }
+            here || all
+        });
+        news
     }
 }
 
@@ -174,7 +288,7 @@ pub struct Edit {
     /// When it was saved. What was read before that is old.
     wrote: Option<Instant>,
     pub begin: bool,
-    colored: Colored,
+    kept: Kept,
     /// For the search: the text it was last done in.
     pub searched: Option<u64>,
 }
@@ -193,6 +307,15 @@ enum Do {
 }
 
 impl App {
+    /// Tells the extensions what the user wrote into their boxes.
+    pub fn tell_boxes(&mut self, all: bool) {
+        for (id, event) in self.view.boxes.news(&self.events.ctx, all) {
+            if let Some(r) = self.running.get(&id) {
+                r.tell(event);
+            }
+        }
+    }
+
     /// The open file with its place on the disk, when it can be changed. Results of tasks stay as they are.
     fn place(&self, path: &str) -> Option<PathBuf> {
         let copy = self.current_chat().is_some_and(|c| c.errand.is_some());
@@ -222,7 +345,7 @@ impl App {
         if on {
             let new = || {
                 let (text, crlf) = edit::normal(raw.to_owned());
-                Edit { saved: text.clone(), text, crlf, theirs: None, on, saving: false, wrote: None, begin: true, colored: None, searched: None }
+                Edit { kept: Kept::new(&text), saved: text.clone(), text, crlf, theirs: None, on, saving: false, wrote: None, begin: true, searched: None }
             };
             let e = self.edits.entry(file).or_insert_with(new);
             (e.on, e.begin) = (true, true);
@@ -276,6 +399,8 @@ impl App {
         let Some(file) = self.place(path) else { return };
         let Some(e) = self.edits.get_mut(&file).filter(|e| !e.saving && e.is_unsaved()) else { return };
         e.saving = true;
+        // Undo can always go back to what was saved.
+        e.kept.steps.add_undo(&e.text);
         let (text, base, crlf, events) = (e.text.clone(), e.saved.clone(), e.crlf, self.events.clone());
         std::thread::spawn(move || {
             let result = edit::save(&file, &base, &text, crlf).map_err(|e| e.to_string());
@@ -371,7 +496,7 @@ impl App {
                 let id = Id::unique(("edit", &file));
                 let begin = std::mem::take(&mut e.begin);
                 let w = Writing { id, file: path, code: true, on: e.on, begin, found, chosen };
-                if w.show(ui, &mut e.text, &mut e.colored).changed() {
+                if w.show(ui, &mut e.text, &mut e.kept).changed() {
                     self.view.typed = true;
                 }
             });
@@ -406,7 +531,7 @@ impl App {
 
     pub fn restore_edits(&mut self, all: Vec<Unsaved>) {
         for u in &all {
-            let e = Edit { text: u.text.clone(), saved: u.base.clone(), crlf: u.crlf, theirs: None, on: true, saving: false, wrote: None, begin: false, colored: None, searched: None };
+            let e = Edit { kept: Kept::new(&u.base), text: u.text.clone(), saved: u.base.clone(), crlf: u.crlf, theirs: None, on: true, saving: false, wrote: None, begin: false, searched: None };
             self.edits.entry(u.file.clone()).or_insert(e);
         }
         self.kept_edits = Some(all);

@@ -515,7 +515,7 @@ pub fn input(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Respons
 /// switched off, for a reason.
 pub fn pair(ui: &mut Ui, all: &[(Icon, &str)], now: usize, why_not: Option<&str>) -> Option<usize> {
     let t = t();
-    let cell = vec2(29.0, 25.0);
+    let cell = vec2(28.0, 23.0);
     let (r, _) = ui.allocate_exact_size(vec2(cell.x * all.len() as f32, cell.y), Sense::hover());
     let mut clicked = None;
     for (i, (icon, name)) in all.iter().enumerate() {

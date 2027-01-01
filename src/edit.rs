@@ -81,6 +81,15 @@ fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Where the cursor goes when undo makes `new` from `old`: behind what is different. In characters.
+pub fn place(old: &str, new: &str) -> (usize, usize) {
+    let begin = old.chars().zip(new.chars()).take_while(|(a, b)| a == b).count();
+    let all = new.chars().count();
+    let room = all.min(old.chars().count()) - begin;
+    let end = all - old.chars().rev().zip(new.chars().rev()).take(room).take_while(|(a, b)| a == b).count();
+    (end, end)
+}
+
 /// What one step to the right is in this text.
 pub fn step(text: &str, file: &str) -> String {
     let name = file.rsplit('/').next().unwrap_or_default();
@@ -158,6 +167,16 @@ pub fn enter(text: &mut String, (from, to): (usize, usize)) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn undo_goes_to_the_place_of_the_change() {
+        assert_eq!(place("one two", "one"), (3, 3));
+        assert_eq!(place("one", "one two"), (7, 7));
+        assert_eq!(place("aé bb c", "aé c"), (3, 3));
+        assert_eq!(place("aa", "aaa"), (3, 3));
+        assert_eq!(place("same", "same"), (4, 4));
+        assert_eq!(place("", "x"), (1, 1));
+    }
 
     #[test]
     fn steps_are_those_of_the_file() {

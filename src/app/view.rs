@@ -222,6 +222,7 @@ pub struct ViewState {
     pub tasks: bool,
     pub task: bool,
     pub pictures: super::extension::Pictures,
+    pub boxes: write::Boxes,
     pub fonts_asked: bool,
     pub preset_name: String,
     /// When the folders of presets and skills were last read, while a list of them is shown.
@@ -297,6 +298,7 @@ impl Default for ViewState {
             page_of: None,
             tasks: false,
             task: false,
+            boxes: Default::default(),
             pictures: Default::default(),
             fonts_asked: false,
             preset_name: String::new(),
@@ -1048,7 +1050,7 @@ impl App {
                                 find = None;
                             }
                         }
-                        match if changing { text.split('\n').count() } else { p.lines.len() } {
+                        match if changing { text.lines().count() } else { p.lines.len() } {
                             _ if unsaved => "not saved".into(),
                             1 => "1 line".into(),
                             n => format!("{n} lines"),

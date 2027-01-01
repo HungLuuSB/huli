@@ -124,10 +124,59 @@ fn lang(name: &str) -> Option<Lang> {
     })
 }
 
+/// Markdown: its headings, quotes, and code.
+fn prose(text: &str) -> Vec<(Range<usize>, Token)> {
+    let (mut out, mut at, mut fence) = (Out(Vec::new()), 0, "");
+    for line in text.split_inclusive('\n') {
+        let inside = line.trim_start();
+        let mark = ["```", "~~~"].into_iter().find(|m| inside.starts_with(m));
+        let hashes = inside.len() - inside.trim_start_matches('#').len();
+        let whole = match (mark, fence) {
+            (Some(m), "") => {
+                fence = m;
+                Some(Token::String)
+            }
+            (m, f) if !f.is_empty() => {
+                if m == Some(f) {
+                    fence = "";
+                }
+                Some(Token::String)
+            }
+            _ if (1..=6).contains(&hashes) && inside[hashes..].starts_with([' ', '\n']) => Some(Token::Keyword),
+            _ if inside.starts_with('>') => Some(Token::Comment),
+            _ => None,
+        };
+        let end = at + line.len();
+        if let Some(token) = whole {
+            out.push(at..end, token);
+        } else {
+            // Every second part between two of these is code, if the last one is closed.
+            let parts: Vec<&str> = line.split('`').collect();
+            let mut from = at;
+            for (i, part) in parts.iter().enumerate() {
+                let code = i % 2 == 1 && i + 1 < parts.len();
+                let to = from + part.len() + usize::from(i + 1 < parts.len());
+                // The first mark belongs to the code.
+                let start = if code { from - 1 } else { from };
+                let stop = if !code && i + 2 < parts.len() { to - 1 } else { to };
+                if start < stop {
+                    out.push(start..stop, if code { Token::String } else { Token::Plain });
+                }
+                from = to;
+            }
+        }
+        at = end;
+    }
+    out.0
+}
+
 /// Splits code into tokens that cover it completely, in order.
 pub fn tokens(language: &str, code: &str) -> Vec<(Range<usize>, Token)> {
     if matches!(language, "diff" | "patch") {
         return diff(code);
+    }
+    if matches!(language, "md" | "markdown") {
+        return prose(code);
     }
     let Some(l) = lang(language) else { return vec![(0..code.len(), Token::Plain)] };
     let markup = l.block_comment.is_some_and(|(open, _)| open == "<!--");
@@ -280,13 +329,17 @@ mod tests {
         assert_eq!(found("bash", "echo $# \"a\nb\" # note", Token::Comment), ["# note"]);
         assert_eq!(found("sql", "SELECT a from b", Token::Keyword), ["SELECT", "from"]);
         assert_eq!(found("html", "<a href=\"x\">it's</a>", Token::String), ["\"x\""]);
+        let note = "# One\n#two `a b` and `c\n> said\n```sh\n# x\n```\n`d``e` f\n";
+        assert_eq!(found("md", note, Token::Keyword), ["# One\n"]);
+        assert_eq!(found("md", note, Token::String), ["`a b`", "```sh\n# x\n```\n`d``e`"]);
+        assert_eq!(found("md", note, Token::Comment), ["> said\n"]);
         assert_eq!(found("diff", "+a\n-b\n c", Token::Added), ["+a\n"]);
     }
 
     #[test]
     fn covers_every_byte_even_when_cut_anywhere() {
-        let code = "/* ü */ let s = \"日本 \\\"\"; 'é' 'a <b c='d'> <!-- x --> `t` # 1.2.x 0x \"\"\"q\"\"\" --[[ ]] $#";
-        for lang in ["rust", "py", "js", "bash", "html", "lua", "css", "json", "toml", "diff", "sql", "c", "nope", ""] {
+        let code = "`ä` /* ü */ let s = \"日本 \\\"\"; 'é' 'a <b c='d'> <!-- x --> `t` # 1.2.x 0x \"\"\"q\"\"\" --[[ ]] $#";
+        for lang in ["rust", "py", "js", "bash", "html", "lua", "css", "json", "toml", "diff", "sql", "c", "nope", "", "md"] {
             for (cut, _) in code.char_indices() {
                 let mut at = 0;
                 for (r, _) in tokens(lang, &code[..cut]) {

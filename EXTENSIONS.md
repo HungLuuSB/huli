@@ -61,7 +61,7 @@ To share an extension, publish its folder. Others put it into `~/.config/huli/ex
 | `run` | the program and its arguments. It starts in the folder of the extension. `./tool` is a file in that folder, `tool` is a program of the system |
 | `page` | `true` opens it in place of the conversation, and not in the panel at the side. Optional |
 | `icon` | lines on a grid of 24 by 24, each a list of `[x, y]` points. Optional |
-| `tools` | what the model can do with it, from Huli 0.7.0 on. See [Tools for the model](#tools-for-the-model). Optional |
+| `tools` | what the model can do with it, from Huli 1.0.0 on. See [Tools for the model](#tools-for-the-model). Optional |
 | `commands` | `name` with small letters, digits and `-`, and `about`. With `"text": true`, the user can write something after it. Optional |
 
 The commands of Huli and the names of skills win over a command with the same name.
@@ -72,7 +72,7 @@ One JSON object in each line of its standard input.
 
 | Line | When |
 |---|---|
-| `{"event": "start", "version": 3}` | first. Huli 0.5.0 says 2, and 0.7.0 says 3. Parts marked with ² need at least this version: an older Huli refuses `lines` and `markdown`, and ignores the other keys |
+| `{"event": "start", "version": 3}` | first. Huli 0.5.0 says 2, and 1.0.0 says 3. Parts marked with ² need at least this version: an older Huli refuses `lines`, `markdown`, `editor` and `choice`, and ignores the other keys |
 | `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
 | `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
 | `{"event": "change", "id": "…", "value": …}` | a slider was moved, or the text of an input has changed |
@@ -111,9 +111,11 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | Part | Keys |
 |---|---|
 | `text` | `text`, and `style`: `heading` for the top of a page, `title` for a section, `dim` or `error`. With an `id`, it can be clicked |
-| `markdown` | `text` with headings, lists, tables, code and links, drawn as in a chat, from Huli 0.7.0 on |
+| `markdown` | `text` with headings, lists, tables, code and links, drawn as in a chat, from Huli 1.0.0 on |
+| `editor` | `id` and `text`, which the user can change. `file` is a name such as `a.md`, for its colors. With `"focus": true`, it has the cursor when it shows up. A moment after the last key, and when it goes away, a `change` has the new text as its `value`. Huli only takes over another `text` when it is not one that it has sent. From Huli 1.0.0 on |
+| `choice` | `id`, `value`, and `items`, each with `id`, `icon` and `text`: icons in one frame, of which the one with this `id` is chosen. A click is told as a `change`. From Huli 1.0.0 on |
 | `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked. A `size` up to 1 is a share of the room that is left ², with `title` and `note` below it. Nothing scrolls around such a picture, and with `"round": true` it is a circle, from Huli 0.6.0 on |
-| `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one. With `"dot": true` ², a dot shows that, and not a border. With `"main": true` ², it is a full circle. With `"pick": "folder"`, from Huli 0.7.0 on, it lets the user choose a folder, and tells that as a `submit` with the path as its `value` |
+| `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one. With `"dot": true` ², a dot shows that, and not a border. With `"main": true` ², it is a full circle. With `"pick": "folder"`, from Huli 1.0.0 on, it lets the user choose a folder, and tells that as a `submit` with the path as its `value` |
 | `row` | `items`: parts next to each other, and `align`: `start`, `center` or `end` |
 | `columns` | `columns`: lists of parts next to each other, and `widths`: the share of each, such as `[3, 1]`. 0 is as wide as the picture at the top of it. In a narrow place, columns without such a picture go below each other |
 | `slider` | `id`, `value`, `max`, and the texts `from` and `to` at its ends. With `start`, the Unix time at which it was at 0, it moves on by itself, a second for each, from Huli 0.6.0 on. With an `icon` ² in front of it, a click on that is told. With a `width` ², a row that is too narrow leaves it out. One without texts at the start of `bar` is the upper edge of the bar ² |

@@ -2847,6 +2847,7 @@ impl Drop for App {
         }
         self.cancel_edit();
         self.keep_unsent();
+        self.tell_boxes(true);
     }
 }
 

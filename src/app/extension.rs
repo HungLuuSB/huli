@@ -2,6 +2,7 @@
 
 use super::rail::{Side, dot, head, note, rail_button};
 use super::view::{divider, heading};
+use super::write::Boxes;
 use super::{App, Event};
 use crate::agent::Question;
 use crate::extensions::{Drawing, Entry, Extension, Item, Offer, Own, Pick, Place, Running, Sound, Style, Timed};
@@ -53,6 +54,7 @@ impl App {
     }
 
     fn end_extension(&mut self, id: &str) {
+        self.tell_boxes(true);
         if let Some(r) = self.running.remove(id) {
             r.end();
         }
@@ -145,6 +147,7 @@ impl App {
 
     /// Tells the extensions whose panel has opened or closed in this frame.
     pub fn tell_panels(&mut self) {
+        self.tell_boxes(false);
         let now = self.view.panel_shown.take();
         if now == self.view.panel_told {
             return;
@@ -268,7 +271,7 @@ impl App {
             let s = r.shown.lock().unwrap();
             (s.items.clone(), s.count)
         };
-        let mut pen = Pen { key: Id::unique(("extension", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false, heard: None };
+        let mut pen = Pen { key: Id::unique(("extension", id)), count, events: Vec::new(), boxes: &mut self.view.boxes, of: id, pictures: &mut self.view.pictures, row: false, heard: None };
         ScrollArea::vertical().id_salt(("extension", id)).auto_shrink(false).show(ui, |ui| {
             Frame::new().inner_margin(Margin { left: 19, right: 14, top: 0, bottom: 12 }).show(ui, |ui| pen.items(ui, &items));
         });
@@ -359,7 +362,7 @@ impl App {
         };
         let t = t();
         let line = egui::Stroke::new(1.0, t.line);
-        let mut pen = Pen { key: Id::unique(("extension", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false, heard: None };
+        let mut pen = Pen { key: Id::unique(("extension", id)), count, events: Vec::new(), boxes: &mut self.view.boxes, of: id, pictures: &mut self.view.pictures, row: false, heard: None };
         pen.heard = pen.pictures.listen(ui, &sound);
         if !backdrop.is_empty() {
             pen.pictures.behind(ui, ui.max_rect(), &backdrop, pen.heard.map_or(0.0, |h| h.beat));
@@ -433,7 +436,7 @@ impl App {
             }
             let margin = if width.is_some() { Margin { left: 0, right: 0, top: 0, bottom: 8 } } else { Margin { left: 20, right: 14, top: 12, bottom: 12 } };
             let frame = Frame::new().inner_margin(margin);
-            let mut pen = Pen { key: Id::unique(("dock", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false, heard: None };
+            let mut pen = Pen { key: Id::unique(("dock", id)), count, events: Vec::new(), boxes: &mut self.view.boxes, of: id, pictures: &mut self.view.pictures, row: false, heard: None };
             Panel::bottom(Id::unique(("dock panel", id))).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| match width {
                 Some(width) => super::view::centered(ui, width, |ui| pen.items(ui, &dock)),
                 None => {
@@ -570,7 +573,7 @@ impl App {
             let s = r.shown.lock().unwrap();
             (s.settings.clone(), s.count)
         };
-        let mut pen = Pen { key: Id::unique(("extension settings", id)), count, events: Vec::new(), pictures: &mut self.view.pictures, row: false, heard: None };
+        let mut pen = Pen { key: Id::unique(("extension settings", id)), count, events: Vec::new(), boxes: &mut self.view.boxes, of: id, pictures: &mut self.view.pictures, row: false, heard: None };
         pen.items(ui, &items);
         let events = pen.events;
         self.pass(id, events);
@@ -859,6 +862,9 @@ fn glow(painter: &Painter, place: egui::Pos2, word: &str, size: f32, light: f32,
 /// Draws the parts of a panel, and keeps what the user does with them.
 struct Pen<'a> {
     key: Id,
+    /// The extension.
+    of: &'a str,
+    boxes: &'a mut Boxes,
     count: u64,
     events: Vec<Value>,
     pictures: &'a mut Pictures,
@@ -909,6 +915,20 @@ impl Pen<'_> {
                     ui.set_width(width);
                     crate::markdown::show(ui, blocks);
                 });
+            }
+            Item::Editor { id, text, file, focus } => {
+                let width = ui.available_width().min(t.column);
+                ui.allocate_ui(vec2(width, 0.0), |ui| {
+                    ui.set_width(width);
+                    self.boxes.show(ui, self.key.with(("box", id)), (self.of, id), text, file, *focus);
+                });
+            }
+            Item::Choice { id, value, items } => {
+                let all: Vec<(Icon, &str)> = items.iter().map(|e| (Icon::named(&e.icon).unwrap_or(Icon::File), e.text.as_str())).collect();
+                let now = items.iter().position(|e| e.id == *value).unwrap_or(0);
+                if let Some(e) = crate::ui::pair(ui, &all, now, None).and_then(|i| items.get(i)) {
+                    self.events.push(json!({"event": "change", "id": id, "value": e.id}));
+                }
             }
             Item::Image { file, size, id, title, note, round } => {
                 // The sound needs a circle. Without it, the picture stays as large, so that nothing jumps when the ring comes.

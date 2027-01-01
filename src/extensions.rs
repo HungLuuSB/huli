@@ -251,6 +251,21 @@ pub enum Item {
         #[serde(rename = "text", deserialize_with = "blocks")]
         blocks: Vec<Block>,
     },
+    /// A longer text that the user can change, with the name of a file for its colors.
+    Editor {
+        id: String,
+        text: String,
+        #[serde(default)]
+        file: String,
+        #[serde(default)]
+        focus: bool,
+    },
+    /// A few icons in one frame, of which one is chosen.
+    Choice {
+        id: String,
+        value: String,
+        items: Vec<Act>,
+    },
     /// A picture file, as a square. A size up to 1 is a share of the room that is left, in the middle of it,
     /// with a title and a note below.
     Image {
