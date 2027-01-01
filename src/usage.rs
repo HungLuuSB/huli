@@ -37,10 +37,23 @@ fn tokens(text: &str) -> f64 {
 }
 
 /// What came before the first question: the first reply knows how much the model has read until then.
-fn instructions(chat: &Chat) -> Option<u64> {
+pub fn instructions(chat: &Chat) -> Option<u64> {
     let first = chat.messages.iter().position(|m| m.role == Role::Assistant && m.context > 0 && m.tokens > 0)?;
     let read = chat.messages[first].context.saturating_sub(chat.messages[first].tokens);
     Some(read.saturating_sub(chat.messages[..first].iter().map(Message::estimate).sum()))
+}
+
+/// About how many tokens the model has to read before it can go on: what came after its last message,
+/// or everything after a summary. `system` is the length of the instructions, for the first question.
+pub fn unread(chat: &Chat, system: Option<u64>) -> Option<u64> {
+    let seen = chat.compact.as_ref().map_or(0, |c| c.seen).min(chat.messages.len());
+    let new = &chat.messages[seen..];
+    let sum = |all: &[Message]| all.iter().map(Message::estimate).sum::<u64>();
+    Some(match (new.iter().rposition(|m| m.context > 0), &chat.compact) {
+        (Some(i), _) => new[i].tools.iter().map(|t| tokens(&t.output) as u64 + 15).sum::<u64>() + sum(&new[i + 1..]),
+        (None, Some(c)) => c.context + sum(new),
+        (None, None) => system? + sum(new),
+    })
 }
 
 /// The tokens of each part, in the order of [`Part::ALL`]. `system` is the length of the instructions
@@ -98,6 +111,13 @@ mod tests {
         // A summary takes the place of what came before it.
         chat.compact = Some(Compact { summary: "e".repeat(400), from: 2, seen: 2, context: 2100 });
         assert_eq!(parts(&chat, 50), [2000, 100, 0, 0, 0, 0, 0]);
+        // The server has to read all of it again, and then only what is new.
+        chat.messages.push(Message::new(Role::User, "f".repeat(80)));
+        assert_eq!(unread(&chat, None), Some(2120));
+        chat.messages.push(Message { context: 2200, tools: vec![Tool { output: "g".repeat(400), ..Default::default() }], ..Message::new(Role::Assistant, "h".repeat(40)) });
+        assert_eq!(unread(&chat, None), Some(115));
+        let first = Chat { messages: vec![Message::new(Role::User, "a".repeat(40))], ..Chat::new("x") };
+        assert_eq!((unread(&first, None), unread(&first, Some(500))), (None, Some(510)));
         chat.messages.clear();
         chat.compact = None;
         chat.messages.push(Message::new(Role::User, "hello".into()));

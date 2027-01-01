@@ -51,6 +51,8 @@ pub struct Snapshot {
     pub reading: (u64, u64),
     /// Prompt tokens per second, while reading.
     pub reading_speed: u64,
+    /// Prompt tokens per second of an earlier request, for a server that does not say how far it is.
+    pub usual_speed: Option<u64>,
     /// Tokens written so far, while writing.
     pub written: u64,
     /// The tokens of the last prompt that the server still knew, and all of them.
@@ -125,6 +127,14 @@ fn snapshot(port: u16, models: &mut Option<Model>) -> Snapshot {
             State::Reading => s["live_prefill_tok_s"].as_f64().unwrap_or(0.0) as u64,
             _ => 0,
         },
+        // A short prompt says little about the speed.
+        usual_speed: s["recent"].as_array().and_then(|all| {
+            all.iter().rev().filter(|r| r["model"] == s["model"]).find_map(|r| {
+                let new = r["prompt_tokens"].as_u64()?.checked_sub(r["cached_tokens"].as_u64()?).filter(|n| *n >= 200)?;
+                let speed = new as f64 * 1000.0 / r["prefill_ms"].as_f64().filter(|ms| *ms > 0.0)?;
+                Some((speed as u64).max(1))
+            })
+        }),
         written: match state {
             State::Generating => s["live_tokens"].as_u64().unwrap_or(0),
             _ => 0,

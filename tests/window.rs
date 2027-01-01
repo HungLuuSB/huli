@@ -73,7 +73,7 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
             "live_prompt_read": 30_000, "live_prompt": 40_000, "live_prefill_tok_s": 500.2, "live_tokens": 0})),
         "/api/stats" => json("200 OK", json!({"state": "idle", "model": seen.model.lock().unwrap().0, "ctx": 65536, "vram": [5e9, 6e9], "experts": [18, 82],
             "loading": false, "unloaded": seen.unloads.load(SeqCst) > 0, "backend": "cuda", "device": "Test GPU",
-            "recent": [{"cached_tokens": 0, "prompt_tokens": 7}, {"cached_tokens": 920, "prompt_tokens": 1000}]})),
+            "recent": [{"cached_tokens": 0, "prompt_tokens": 1000, "prefill_ms": 5000.0, "model": seen.model.lock().unwrap().0}, {"cached_tokens": 920, "prompt_tokens": 1000}]})),
         "/api/models" => json("200 OK", json!({"models": [{"id": "/m/Fox-1B-00001-of-00002.gguf", "bytes": 1u64 << 30, "loaded": true, "image": true}],
             "options": {"mtp": seen.mtp.load(SeqCst)}, "reasoning_effort": seen.model.lock().unwrap().1})),
         "/api/load" => {
@@ -114,6 +114,10 @@ fn answer(mut c: TcpStream, seen: &Seen) -> std::io::Result<()> {
                 seen.reading.store(1, SeqCst);
                 std::thread::sleep(Duration::from_millis(1500));
                 seen.reading.store(0, SeqCst);
+            }
+            // The server does not say that it reads.
+            if last.contains("hidden read") {
+                std::thread::sleep(Duration::from_millis(3500));
             }
             let r = match calls.or(turn.as_deref()) {
                 Some(calls) => use_tools(&mut c, calls.split("\nuse ").filter_map(|l| l.split_once(' '))),
@@ -431,6 +435,11 @@ fn a_line_shows_how_far_the_model_is() {
     w.see("echo: a long read");
     w.see("ready");
     assert!(!w.shows("writing · "), "gone when the reply is complete");
+    // A server that says nothing: 200 tokens each second, as in an earlier request.
+    w.say(&format!("a hidden read {}", "of a den ".repeat(600)));
+    w.see("of 1.4k tokens · about 4 s left");
+    w.see("reading · about ");
+    w.see("thinking · 1 of at most 100 tokens");
 }
 
 #[test]

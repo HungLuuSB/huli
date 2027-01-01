@@ -23,6 +23,7 @@ use crate::store::{Access, Chat, Compact, Config, Corners, Disk, Message, Mode, 
 use crate::theme;
 use crate::tree;
 use crate::undo;
+use crate::usage;
 use crate::web;
 use eframe::egui;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -1469,6 +1470,8 @@ impl App {
             (U::Compacting, _) => a.summary = Some(Summary { text: String::new(), from: 0 }),
             (U::Compacted(result), last) => {
                 a.summary = None;
+                // Now the model reads the summary.
+                a.sent = Instant::now();
                 match result {
                     Ok((summary, context)) => {
                         let started = usize::from(last.is_some_and(|m| unwritten(m)));
@@ -2213,6 +2216,22 @@ impl App {
     }
 
     /// What happens in the open chat now. Nothing while it waits for the user.
+    /// About how much of its text the model has read, and how many seconds are left. Not every model
+    /// server says it, so this goes by the size of the text and the speed of an earlier request.
+    fn guess(&self, a: &Active) -> Option<(u64, u64, u64)> {
+        let speed = self.snapshot.usual_speed?;
+        let chat = self.current_chat()?;
+        let known = match chat.folder.is_some() {
+            // Every session starts with about the same instructions.
+            true => self.chats.iter().filter(|c| c.folder.is_some()).find_map(usage::instructions),
+            false => Some((self.config.system_prompt.chars().count() + self.config.remembered().chars().count()) as u64 / 4),
+        };
+        let all = usage::unread(chat, known)?;
+        let read = (a.sent.elapsed().as_secs_f64() * speed as f64) as u64;
+        // A few tokens are read at once.
+        (all >= 200).then(|| (read, all, all.saturating_sub(read) / speed))
+    }
+
     fn progress(&mut self) -> Option<Progress> {
         let mine = |a: &&Active| Some(&a.chat) == self.current.as_ref() && a.questions.is_empty();
         self.active.as_ref().filter(mine)?;
@@ -2253,6 +2272,14 @@ impl App {
             facts.push(format!("{} of {} tokens", view::count(read), view::count(all)));
             facts.extend(all.saturating_sub(read).checked_div(s.reading_speed).map(view::left));
             part = Some(read as f32 / all as f32);
+        } else if let Some((read, all, left)) = self.guess(a).filter(|_| what == "reading" && s.state == State::Idle && a.sent.elapsed() >= Duration::from_secs(2)) {
+            if read < all {
+                facts.push(format!("about {} of {} tokens", view::count(read), view::count(all)));
+                facts.push(view::left(left));
+            } else {
+                facts.push(format!("about {} tokens", view::count(all)));
+            }
+            part = Some((read as f32 / all as f32).min(0.95));
         } else if a.first.is_some() && tool.is_none() || writes && (a.helper.is_some() || a.summary.is_some()) {
             let n = if a.first.is_some() { self.written(a) } else { s.written.max(a.tokens) };
             match budget.filter(|_| what == "thinking") {
