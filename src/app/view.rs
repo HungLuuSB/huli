@@ -9,7 +9,7 @@ use crate::agent::{self, ASK, HELPER, installed};
 use crate::cmd::{self, CMD};
 use crate::complete::Found;
 use crate::diff;
-use crate::files::{File, Kind as FileKind, Source};
+use crate::files::{File, IMAGES, Kind as FileKind, Source};
 use crate::greeting;
 use crate::git::Git;
 use crate::markdown::{self, Block};
@@ -118,6 +118,8 @@ pub struct Noting {
 struct Notes {
     all: Vec<Note>,
     picked: Option<Noting>,
+    /// The path of a picture that was clicked.
+    picture: Option<String>,
 }
 
 impl Notes {
@@ -758,8 +760,8 @@ impl App {
         let on = self.config.cmd;
         let r = icon_button(Icon::Terminal, if on { "cmd on" } else { "cmd off" }).kind(if on { Kind::Dot } else { Kind::Quiet }).show(ui);
         let about = match on {
-            true => "The model may run commands and Python, and never asks first: they have no internet, none of your files, and little time.",
-            false => "Let the model run commands and Python to calculate, instead of in its head. They have no internet and none of your files, so it never asks first.",
+            true => "The model may run commands and Python, and never asks first: they have no internet, little time, and of your files only the tables in this chat.",
+            false => "Let the model run commands and Python to calculate, instead of in its head. They have no internet, and of your files only the tables in this chat, so it never asks first.",
         };
         if r.on_hover_text(about).clicked() {
             self.set_cmd(!on);
@@ -1026,7 +1028,7 @@ impl App {
         let mut step = None;
         let sight = self.view.in_sight.clone();
         let mut in_sight = 0..0;
-        let mut notes = Notes { all: self.noted().to_vec(), picked: None };
+        let mut notes = Notes { all: self.noted().to_vec(), picked: None, picture: None };
         let mut marking = self.view.marking;
         let writing = self.view.noting.as_ref().map(|n| n.note.clone());
         let around = Frame::new().inner_margin(Margin { left: 20, right: 20, top: 4, bottom: 4 });
@@ -1827,7 +1829,7 @@ impl App {
         let [undo, redo] = [false, true].map(|r| self.chats[index].changed_last(r).filter(|_| self.can_undo(r)));
         let mut share = None;
         let steers = self.active.as_ref().filter(|a| a.chat == id).map_or(Vec::new(), |a| a.steers.iter().cloned().collect());
-        let mut notes = Notes { all: self.noted().to_vec(), picked: None };
+        let mut notes = Notes { all: self.noted().to_vec(), picked: None, picture: None };
         let follow = std::mem::take(&mut self.view.follow);
         let jump = std::mem::take(&mut self.view.jump);
         let shape = self.config.layout.messages;
@@ -1962,6 +1964,9 @@ impl App {
         }
         if notes.picked.is_some() {
             self.view.noting = notes.picked;
+        }
+        if let Some(path) = notes.picture {
+            self.show_file(path, None);
         }
         if let Some(i) = share {
             self.share(i);
@@ -4298,6 +4303,9 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     let name = name_of(tool);
     // What the user ran shows by itself, and closes with a click.
     let open = shown.contains(&tool.id) != (tool.name == RUN);
+    // There is nothing to read in a picture, so a click shows it.
+    let is_picture = |path: &str| path.rsplit_once('.').is_some_and(|(_, e)| IMAGES.iter().any(|i| e.eq_ignore_ascii_case(i)));
+    let picture = tool.args["path"].as_str().map(|p| p.trim_start_matches('@')).filter(|p| tool.name == "read" && tool.done && !tool.failed && is_picture(p));
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, format!("{name} {what}{}", if tool.given { ", in context" } else { "" })));
     let p = ui.painter();
@@ -4332,6 +4340,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
         _ if !changes.is_empty() => (format!("+{} -{}", changed('+'), changed('-')), t.muted),
         _ if tool.name == ASK && !tool.failed => (String::new(), t.muted),
         _ if tool.failed => ("failed".into(), t.error),
+        _ if picture.is_some() => ("picture".into(), t.muted),
         _ => match written.map_or(tool.lines, |w| w.lines().count()) {
             1 => ("1 line".into(), t.muted),
             n => (format!("{n} lines"), t.muted),
@@ -4363,6 +4372,12 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
         put(what.lines().next().unwrap_or_default(), regular(t.small), t.ink, x, room);
     }
     let mut clicked = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
+    if let Some(path) = picture {
+        if clicked {
+            notes.picture = Some(folder.and_then(|f| Path::new(path).strip_prefix(f).ok()).map_or_else(|| path.to_owned(), |p| p.display().to_string()));
+        }
+        return;
+    }
     if answered {
         clicked |= answer_box(ui, tool, &what, open).clicked();
     }

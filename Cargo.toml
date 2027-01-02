@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 base64 = "0.22"
+calamine = { version = "0.41", features = ["chrono"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.38", default-features = false, features = ["glow", "wayland", "clipboard", "default_fonts", "system_fonts"] }
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }

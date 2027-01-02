@@ -113,6 +113,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - A question of the model stays there with your answer, and a click shows the other choices
 - Markdown, tables, and code blocks with highlighting and a copy button
 - Write with `**bold**`, `*italic*`, `` `code` `` and blocks of code between ```` ``` ````. The message box shows them while you type
+- Add an Excel or CSV file: Huli counts every column by itself, and the model calculates with all rows instead of guessing
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
 - Exact numbers: with the command icon on, the model calculates with commands and Python instead of in its head. They run in a sandbox, without internet and without your files
 - Web search, off until you switch it on, with [Exa](https://exa.ai) or your own [SearXNG](https://docs.searxng.org)
@@ -122,7 +123,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - Reads, searches and edits files, and runs commands, with every change shown as a red and green diff
 - The files of the project at the side: read one or look at a picture with a click, mention it to the model, and see what has changed since
   the last commit in red and green
-- A list below a reply of the files it changed, with the number of new and removed lines. A click shows the changes
+- A list below a reply of the files it changed, with the number of new and removed lines. A click shows the changes, and a click on a picture that the model has read shows the picture
 - Open files are tabs next to the conversation: a click shows a file, a double click keeps its tab
 - A simple editor for them: the lock only shows a file, and the pencil lets you change it, with colors, undo and Ctrl+S. When the file has changed on the disk meanwhile, Huli asks which one stays
 - New errors are found right after a change of the model, for example with `cargo check`, and it gets them before it goes on
@@ -378,7 +379,7 @@ uses the closest one, and goes back to your choice with a model that has it.
 
 | Icon | What it does |
 |---|---|
-| `+` | adds files: images, videos, text, code and PDFs. Ctrl+V adds an image you copied |
+| `+` | adds files: images, videos, text, code, PDFs and tables (Excel, OpenDocument, CSV). Ctrl+V adds an image you copied |
 | light bulb | how much the model thinks |
 | globe | web search on or off |
 | `>_` | in Chat: commands on or off |
@@ -389,7 +390,7 @@ A dot below an icon means that it is on. Hold the mouse on one to read what it d
 
 Language models guess numbers. Click `>_` at the message box, or type `/cmd`, and the model of a chat runs a command or a small Python program for a
 calculation, a date or a list, and answers with what it printed. A click on the line shows all of it. It never asks first, because it can't reach anything: no
-internet, none of your files, at most 20 seconds and 2 GB of memory, and nothing of it stays. It needs `bubblewrap`, and `python` for the programs.
+internet, of your files only the tables in this chat, at most 20 seconds and 2 GB of memory, and nothing of it stays. It needs `bubblewrap`, and `python` for the programs.
 
 ### Web search
 

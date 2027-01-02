@@ -2,6 +2,7 @@
 //! complete when the original changes or goes away.
 
 use crate::store::write;
+use crate::table;
 use base64::Engine;
 use eframe::egui::ColorImage;
 use image::metadata::Orientation;
@@ -47,6 +48,22 @@ pub struct File {
     /// About how much of the context a text takes.
     #[serde(default)]
     pub tokens: u64,
+    /// The rows of its tables, as the names of CSV files. They lie in a folder next to the copy.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tables: Vec<String>,
+}
+
+impl File {
+    /// Each table of it: where it is, and how the commands of a chat find it.
+    pub fn tables<'a>(&'a self, folder: &Path) -> impl Iterator<Item = (PathBuf, String)> + use<'a> {
+        let folder = folder.join(tables_of(&self.copy));
+        self.tables.iter().map(move |t| (folder.join(t), format!("{}{t}", table::PLACE)))
+    }
+}
+
+/// The folder for the tables of a copy.
+pub fn tables_of(copy: &str) -> String {
+    format!("{}.tables", copy.rsplit_once('.').map_or(copy, |c| c.0))
 }
 
 pub enum Source {
@@ -56,7 +73,22 @@ pub enum Source {
 
 /// Reads a file, prepares it for the model and keeps a copy in `folder`.
 pub fn add(source: Source, folder: &Path) -> Result<File, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let (now, number) = (chrono::Local::now(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let copy = format!("{}-{number}", now.format("%Y%m%d-%H%M%S-%6f"));
+    let mut tables = Vec::new();
     let (name, kind, bytes, extension, size) = match source {
+        Source::Path(path) if is_table(&path) => {
+            let (name, extension, bytes) = open_table(&path)?;
+            // Two files with the same name are two files for the commands of the model.
+            let mark = format!("{:x}", (now.timestamp_micros() as u64 / 1000 + number) % 4096);
+            let all = table::read(&name, &extension, bytes, &mark).map_err(|e| format!("cannot add {name}: {e}"))?;
+            for (table, text) in all.files {
+                write(&folder.join(tables_of(&copy)).join(&table), text.as_bytes()).map_err(|e| format!("cannot keep a copy of {name}: {e}"))?;
+                tables.push(table);
+            }
+            (name, Kind::Text, all.text.into_bytes(), "txt", (0, 0))
+        }
         Source::Path(path) => read(&path)?,
         Source::Pixels(p) => {
             let raw = p.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
@@ -65,12 +97,27 @@ pub fn add(source: Source, folder: &Path) -> Result<File, String> {
             ("picture".into(), Kind::Image, b, extension, size)
         }
     };
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let now = chrono::Local::now().format("%Y%m%d-%H%M%S-%6f");
-    let copy = format!("{now}-{}.{extension}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let copy = format!("{copy}.{extension}");
     write(&folder.join(&copy), &bytes).map_err(|e| format!("cannot keep a copy of {name}: {e}"))?;
     let tokens = if kind == Kind::Text { bytes.len() as u64 / 4 } else { 0 };
-    Ok(File { name, kind, copy, size, tokens })
+    Ok(File { name, kind, copy, size, tokens, tables })
+}
+
+fn is_table(path: &Path) -> bool {
+    path.extension().is_some_and(|e| table::TABLES.iter().any(|t| e.eq_ignore_ascii_case(t)))
+}
+
+/// The name, the ending and the content of a file with tables.
+fn open_table(path: &Path) -> Result<(String, String, Vec<u8>), String> {
+    let part = |p: Option<&std::ffi::OsStr>| p.unwrap_or_default().to_string_lossy().into_owned();
+    let name = part(path.file_name());
+    let bad = |e: &dyn std::fmt::Display| format!("cannot add {name}: {e}");
+    let info = fs::metadata(path).map_err(|e| bad(&e))?;
+    if !info.is_file() || info.len() > LARGEST_FILE {
+        return Err(bad(&if info.is_file() { format!("it is larger than {} MB", LARGEST_FILE >> 20) } else { "it is not a file".into() }));
+    }
+    let bytes = fs::read(path).map_err(|e| bad(&e))?;
+    Ok((name, part(path.extension()).to_lowercase(), bytes))
 }
 
 type Prepared = (String, Kind, Vec<u8>, &'static str, (u32, u32));
@@ -102,7 +149,7 @@ fn read(path: &Path) -> Result<Prepared, String> {
     }
     match String::from_utf8(bytes) {
         Ok(text) if !text.contains('\0') => text_file(name.clone(), text).map_err(|e| bad(&e)),
-        _ => Err(bad(&"only text, PDF, pictures and videos can be added")),
+        _ => Err(bad(&"only text, tables, PDF, pictures and videos can be added")),
     }
 }
 

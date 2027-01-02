@@ -1,14 +1,15 @@
 //! Runs commands of the model in a chat, so that it does not have to calculate in its head.
 //!
-//! They run in a sandbox of their own: without internet, and without any file of the user. Only the
-//! programs of the system are there, Python among them, and nothing stays after the end.
+//! They run in a sandbox of their own: without internet, and without any file of the user, except the tables
+//! that were added to this chat, which can only be read. Only the programs of the system are there, Python
+//! among them, and nothing stays after the end.
 
 use crate::app::{Event, Events};
 use crate::web::{self, Running, Slot};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -34,33 +35,47 @@ pub fn is_here(sandbox: bool) -> bool {
     sandbox && Path::new(SHELL).exists()
 }
 
-/// The tool for a chat request.
-pub fn tool() -> Value {
+/// A table of the chat: where it is, and where the commands find it.
+pub type Table = (PathBuf, String);
+
+/// The tool for a chat request, with the tables that were added to the chat.
+pub fn tool(tables: &[Table]) -> Value {
     let python = if Path::new(PYTHON).exists() { "python3 is there: python3 - <<'EOF' takes a longer program, which has to print its result. " } else { "" };
     let about = format!(
         "Run a bash command on Linux and get what it prints. Use it for every calculation, and for dates, counting, sorting and \
          converting, instead of doing that in your head. {python}Each run starts fresh, has no internet and none of the user's \
          files, so put the data into the command."
     );
+    let about = match tables.len() {
+        0 => about,
+        n => {
+            let some: Vec<&str> = tables.iter().rev().take(20).map(|t| t.1.as_str()).collect();
+            format!("{about} Only the tables of this chat are there, as CSV: {}{}", some.join(", "), if n > 20 { " and more in /data" } else { "" })
+        }
+    };
     json!({"type": "function", "function": {"name": CMD, "description": about, "parameters": {
         "type": "object", "properties": {"command": {"type": "string", "description": "the command"}}, "required": ["command"]}}})
 }
 
 /// Runs the command, and reports what it printed as [`Event::Web`] with these two numbers.
-pub fn start(id: u64, question: String, args: &Value, events: Events) -> Running {
+pub fn start(id: u64, question: String, args: &Value, tables: Vec<Table>, events: Events) -> Running {
     let slot = Slot::default();
     let (running, command) = (Running::of(&slot), args["command"].as_str().unwrap_or_default().to_owned());
-    std::thread::spawn(move || events.send(Event::Web(id, question, run(&slot, &command, LONGEST))));
+    std::thread::spawn(move || events.send(Event::Web(id, question, run(&slot, &command, &tables, LONGEST))));
     running
 }
 
-fn sandbox() -> Command {
+fn sandbox(tables: &[Table]) -> Command {
     let mut c = Command::new("bwrap");
     // Where these are links into /usr, the same folder is there twice.
     for place in ["/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/localtime", "/etc/alternatives"] {
         c.args(["--ro-bind-try", place, place]);
     }
-    c.args(["--proc", "/proc", "--dev", "/dev", "--size", ROOM, "--tmpfs", "/tmp", "--remount-ro", "/", "--chdir", "/tmp"]);
+    c.args(["--proc", "/proc", "--dev", "/dev", "--size", ROOM, "--tmpfs", "/tmp"]);
+    for (from, to) in tables {
+        c.arg("--ro-bind-try").args([from.as_os_str(), to.as_ref()]);
+    }
+    c.args(["--remount-ro", "/", "--chdir", "/tmp"]);
     c.args(["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]);
     for (name, value) in [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp"), ("LANG", "C.UTF-8"), ("OPENBLAS_NUM_THREADS", "1")] {
         c.args(["--setenv", name, value]);
@@ -69,12 +84,12 @@ fn sandbox() -> Command {
     c
 }
 
-fn run(slot: &Slot, command: &str, longest: Duration) -> Result<String, String> {
+fn run(slot: &Slot, command: &str, tables: &[Table], longest: Duration) -> Result<String, String> {
     if command.trim().is_empty() {
         return Err("“command” is missing".into());
     }
     let (mut out, input) = std::io::pipe().map_err(|e| e.to_string())?;
-    let mut c = sandbox();
+    let mut c = sandbox(tables);
     // Until the sandbox is almost complete, all of it is in this group.
     c.process_group(0).stdin(Stdio::piped()).stdout(input.try_clone().map_err(|e| e.to_string())?).stderr(input);
     unsafe {
@@ -153,7 +168,7 @@ mod tests {
     use super::*;
 
     fn sh(command: &str) -> Result<String, String> {
-        run(&Slot::default(), command, Duration::from_secs(5))
+        run(&Slot::default(), command, &[], Duration::from_secs(5))
     }
 
     fn py(code: &str) -> Result<String, String> {
@@ -162,7 +177,8 @@ mod tests {
 
     #[test]
     fn it_is_described_in_few_words() {
-        assert!(tool().to_string().len() < 800);
+        assert!(tool(&[]).to_string().len() < 800);
+        assert!(tool(&[("/x/a.csv".into(), "/data/a.csv".into())]).to_string().contains("as CSV: /data/a.csv"));
     }
 
     #[test]
@@ -206,21 +222,36 @@ mod tests {
 
     #[test]
     #[ignore = "needs bubblewrap"]
+    fn commands_read_the_tables_of_the_chat() {
+        let file = std::env::temp_dir().join(format!("huli-cmd-table-{}.csv", std::process::id()));
+        std::fs::write(&file, "shop,n\nnorth,2\nsouth,40\n").unwrap();
+        let tables = [(file.clone(), "/data/Đơn-hàng.csv".to_owned()), ("/gone.csv".into(), "/data/gone.csv".into())];
+        let see = |command: &str| run(&Slot::default(), command, &tables, Duration::from_secs(5));
+        let sum = "python3 -c 'import csv; print(sum(int(r[\"n\"]) for r in csv.DictReader(open(\"/data/Đơn-hàng.csv\"))))'";
+        assert_eq!(see(sum).unwrap(), "42");
+        assert_eq!(see("ls /data").unwrap(), "Đơn-hàng.csv", "one that is gone does not stop the others");
+        assert!(see("echo x >> /data/Đơn-hàng.csv").is_err() && see("rm /data/Đơn-hàng.csv").is_err() && see("touch /data/x").is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 3);
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs bubblewrap"]
     fn commands_have_limits() {
         let began = Instant::now();
-        let e = run(&Slot::default(), "echo begin; while :; do :; done", Duration::from_secs(1)).unwrap_err();
+        let e = run(&Slot::default(), "echo begin; while :; do :; done", &[], Duration::from_secs(1)).unwrap_err();
         assert!(e.starts_with("begin\n[ended after 1 second"), "{e}");
         assert!(began.elapsed() < Duration::from_secs(3));
         assert!(py("x = bytearray(3 << 30)").unwrap_err().contains("MemoryError"));
         assert!(sh("head -c 300M /dev/zero > big").unwrap_err().contains("No space left"));
         // One that starts others ends with all of them, and it can't start very many.
-        let e = run(&Slot::default(), "sleep 61 & while :; do :; done", Duration::from_secs(1)).unwrap_err();
+        let e = run(&Slot::default(), "sleep 61 & while :; do :; done", &[], Duration::from_secs(1)).unwrap_err();
         assert!(e.contains("[ended after"), "{e}");
         let many = py("import subprocess\ntry:\n    for i in range(400): subprocess.Popen(['sleep', '61'])\nexcept BlockingIOError: print(i > 50)").unwrap();
         assert_eq!(many, "True");
         let slot = Slot::default();
         let (running, other) = (Running::of(&slot), slot.clone());
-        let t = std::thread::spawn(move || run(&other, "while :; do :; done", Duration::from_secs(9)));
+        let t = std::thread::spawn(move || run(&other, "while :; do :; done", &[], Duration::from_secs(9)));
         std::thread::sleep(Duration::from_millis(300));
         drop(running);
         assert_eq!(t.join().unwrap().unwrap_err(), "stopped");
@@ -233,7 +264,7 @@ mod tests {
         for ms in (0..8).chain(0..8).chain(0..8) {
             let slot = Slot::default();
             let (running, other, command) = (Running::of(&slot), slot.clone(), format!("sleep {name}"));
-            let t = std::thread::spawn(move || run(&other, &command, Duration::from_secs(9)));
+            let t = std::thread::spawn(move || run(&other, &command, &[], Duration::from_secs(9)));
             while slot.lock().unwrap().1.is_none() {
                 std::thread::yield_now();
             }

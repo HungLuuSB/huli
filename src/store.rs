@@ -868,7 +868,10 @@ impl Disk {
                         events.send(Event::Listed(folder.clone(), list(folder)));
                         Ok(())
                     }
-                    Job::Remove(copies) => copies.iter().try_for_each(|c| remove(&paths.files().join(c))),
+                    Job::Remove(copies) => copies.iter().try_for_each(|c| {
+                        let _ = fs::remove_dir_all(paths.files().join(crate::files::tables_of(c)));
+                        remove(&paths.files().join(c))
+                    }),
                     Job::Config(c) => {
                         let now = paths.folders(c);
                         if now != folders {

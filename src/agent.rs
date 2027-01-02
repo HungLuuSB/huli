@@ -630,7 +630,11 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
 }
 
 fn message(kind: &str, text: &str, files: &[File], more: &str, job: &Job) -> Value {
-    let (text, media) = files::read_all(text, files, &job.files);
+    let (mut text, media) = files::read_all(text, files, &job.files);
+    // Its commands run in the project, so they find the tables where Huli has them.
+    for (place, name) in files.iter().flat_map(|f| f.tables(&job.files)) {
+        text = text.replace(&name, &place.display().to_string());
+    }
     let images: Vec<Value> =
         media.into_iter().map(|(mime, data)| json!({"type": "image", "data": data, "mimeType": mime})).collect();
     json!({"type": kind, "message": text + more, "images": images})

@@ -227,6 +227,9 @@ while read -r line; do
         say '{"type":"tool_execution_start","toolCallId":"t0","toolName":"bash","args":{"command":"dig"}}'
         say '{"type":"tool_execution_update","toolCallId":"t0","toolName":"bash","partialResult":{"content":[{"type":"text","text":"1 m\n2 m\n3 m\n4 m\n5 m\n6 m\n7 m\n8 m\n9 m"}]}}'
         continue ;; esac
+      case "$line" in *'look at the photo'*)
+        say '{"type":"tool_execution_start","toolCallId":"t9","toolName":"read","args":{"path":"fox.JPG"}}'
+        say '{"type":"tool_execution_end","toolCallId":"t9","toolName":"read","result":{"content":[{"type":"text","text":"Read image file [image/jpeg]"}]},"isError":false}' ;; esac
       say '{"type":"tool_execution_start","toolCallId":"t1","toolName":"read","args":{"path":"src/den.rs","limit":2}}'
       case "$line" in *slow*) continue ;; esac
       say '{"type":"tool_execution_end","toolCallId":"t1","toolName":"read","result":{"content":[{"type":"text","text":"fn den() {}\nfn paw() {}"}]},"isError":false}'
@@ -4129,7 +4132,7 @@ done"#;
     w.write("/dig a hole\n```html\n<b>fox</b>\n```\n");
     w.h.key_press(Key::Enter);
     w.see("show in den");
-    assert!(seen.chats.lock().unwrap().iter().any(|c| c.to_string().contains("Dig deep.")));
+    w.until("the skill", |_| seen.chats.lock().unwrap().iter().any(|c| c.to_string().contains("Dig deep.")));
     w.h.get_all_by_label("show in den").next().unwrap().click();
     got(&mut w, r#"{"event":"code","language":"html","text":"<b>fox</b>"}"#);
 
@@ -4533,6 +4536,52 @@ fn the_model_of_a_chat_runs_commands() {
     w.say("use cmd {\"command\": \"while :; do :; done\"}");
     w.click("stop");
     w.until("the end", |h| h.query_by_label("stop").is_none());
+}
+
+#[test]
+#[ignore = "needs bubblewrap"]
+fn the_model_of_a_chat_calculates_with_an_excel_file() {
+    let (port, seen) = fake_server();
+    // It lies in a message that was not sent before Huli was closed.
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("excel");
+    let _ = std::fs::remove_dir_all(&dir);
+    let source = huli::files::Source::Path(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/orders.xlsx"));
+    let file = huli::files::add(source, &dir.join("data/files")).unwrap();
+    std::fs::write(dir.join("data/unsent.json"), json!([{"chat": null, "text": "", "files": [file]}]).to_string()).unwrap();
+    let mut w = Window::reopen(dir, port, "none");
+    w.see("ready");
+    w.see("orders.xlsx");
+    w.click("cmd off");
+    w.say("what is important here?");
+    w.see("echo: ");
+    let sent = seen.chats.lock().unwrap().last().unwrap().clone();
+    let (text, tool) = (sent["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_owned(), sent["tools"].to_string());
+    assert!(text.contains("- Đơn: numbers, sum 240.5") && text.ends_with("what is important here?"), "{text}");
+    let table = text.split("all of them in ").nth(1).unwrap().lines().next().unwrap();
+    assert!(table.starts_with("/data/orders-Đơn-hàng-") && tool.contains(table), "{table} {tool}");
+    // The rows are there in every later answer too.
+    w.say(&format!("use cmd {}", json!({"command": format!("cat {table} | awk -F, '{{s += $3}} END {{print \"sum\", s}}'")})));
+    w.see("echo: sum 240.5");
+    assert_eq!(copies(&w), 2, "what the model read, and the rows");
+    let files = w.dir.join("data/files");
+    in_row(&mut w, "what is important here?", "delete chat");
+    w.click("delete");
+    w.until("nothing is kept", |_| std::fs::read_dir(&files).unwrap().count() == 0);
+}
+
+#[test]
+fn a_picture_that_the_model_has_read_opens_with_a_click() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("photo", port, None);
+    image::RgbImage::from_pixel(64, 40, image::Rgb([200, 90, 20])).save_with_format(w.dir.join("den/fox.JPG"), image::ImageFormat::Jpeg).unwrap();
+    w.see("ready");
+    w.say("look at the photo");
+    w.see("it is in the den");
+    w.click("read fox.JPG");
+    w.until("the picture", |h| h.query_by_role_and_label(egui::accesskit::Role::Image, "fox.JPG").is_some());
+    w.see("64 × 40");
+    w.h.key_press(Key::Escape);
+    w.see("it is in the den");
 }
 
 #[test]

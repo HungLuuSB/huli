@@ -514,7 +514,12 @@ impl App {
                     let gone = draft.as_ref().is_some_and(|id| !id.is_empty() && self.chats.iter().all(|c| c.id != *id));
                     match file {
                         Ok(f) if gone => self.disk.remove(&[f]),
-                        Ok(f) => self.attached.entry(draft).or_default().push(f),
+                        Ok(f) => {
+                            if !f.tables.is_empty() && !self.config.cmd && self.mode() == Mode::Chat {
+                                self.said = Some(("turn on >_ so that the model can calculate with all rows".into(), Instant::now()));
+                            }
+                            self.attached.entry(draft).or_default().push(f);
+                        }
                         Err(e) => self.problem = Some(e),
                     }
                 }
@@ -2015,7 +2020,8 @@ impl App {
         }
         if q.tool == CMD && answer != Answer::Deny {
             a.sent = Instant::now();
-            a.web.push(cmd::start(a.id, q.id, &q.input, self.events.clone()));
+            let tables = self.chats.iter().find(|c| c.id == a.chat).map(|c| tables(c, &self.paths.files())).unwrap_or_default();
+            a.web.push(cmd::start(a.id, q.id, &q.input, tables, self.events.clone()));
             return;
         }
         if !agent::is_own(&q.tool) && answer != Answer::Deny {
@@ -2734,7 +2740,7 @@ fn options(config: &Config, offered: &[Offer], server: &Snapshot, paths: &Paths,
     }
     let mut tools = if config.web { web::tools() } else { Vec::new() };
     if config.cmd {
-        tools.push(cmd::tool());
+        tools.push(cmd::tool(&tables(chat, &paths.files())));
     }
     tools.extend(offered.iter().map(Offer::function));
     Options {
@@ -2748,6 +2754,11 @@ fn options(config: &Config, offered: &[Offer], server: &Snapshot, paths: &Paths,
         tools,
         files: paths.files(),
     }
+}
+
+/// The tables that were added to a chat, also those of messages that are only in the summary by now.
+fn tables(chat: &Chat, folder: &std::path::Path) -> Vec<cmd::Table> {
+    chat.messages.iter().flat_map(|m| &m.files).flat_map(|f| f.tables(folder)).collect()
 }
 
 /// Uses of the web for one question of a chat.
