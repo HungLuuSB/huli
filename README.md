@@ -162,6 +162,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - [Huli player](https://github.com/HungLuuSB/huli-player) is one of them: music from YouTube Music that starts at once, with lyrics that follow the song, and a small dock below the list of chats
 - [Huli notes](https://github.com/HungLuuSB/huli-notes) is another: read, write and search your own notes, and let the model answer from them
 - [Huli preview](https://github.com/HungLuuSB/huli-preview) shows the dashboards, infographics and small apps that the model writes next to your chat, and saves them as PNG or HTML
+- [Huli github](https://github.com/HungLuuSB/huli-github) shows the open project on GitHub: push and pull, issues that become tasks, pull requests and builds
 
 ## Benchmarks
 
@@ -511,14 +512,16 @@ An extension can also have tools for the model, such as "play" or "what plays no
 because the model then writes to the extension, and because every tool takes some of the context. Huli asks you before the model uses
 one, except in Code mode with the access "full". Tasks and helpers don't get them.
 
-Three that are ready to use: [Huli player](https://github.com/HungLuuSB/huli-player) plays music from YouTube Music.
+Four that are ready to use: [Huli player](https://github.com/HungLuuSB/huli-player) plays music from YouTube Music.
 [Huli notes](https://github.com/HungLuuSB/huli-notes) is for your own notes: you read, write and search them, and the model finds an answer in them.
-[Huli preview](https://github.com/HungLuuSB/huli-preview) shows web pages that the model writes, with a skill for business reports:
+[Huli preview](https://github.com/HungLuuSB/huli-preview) shows web pages that the model writes, with a skill for business reports.
+[Huli github](https://github.com/HungLuuSB/huli-github) is for projects on GitHub, and uses the program `gh`:
 
 ```sh
 git clone https://github.com/HungLuuSB/huli-player ~/.config/huli/extensions/huli-player
 git clone https://github.com/HungLuuSB/huli-notes ~/.config/huli/extensions/huli-notes
 git clone https://github.com/HungLuuSB/huli-preview ~/.config/huli/extensions/huli-preview
+git clone https://github.com/HungLuuSB/huli-github ~/.config/huli/extensions/huli-github
 ```
 
 [EXTENSIONS.md](EXTENSIONS.md) shows how to write your own.
