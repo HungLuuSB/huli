@@ -16,6 +16,7 @@ use crate::markdown::{self, Block};
 use crate::notes::Note;
 use crate::process;
 use crate::rules;
+use crate::said::{self, Part as Said};
 use crate::search::Search;
 use crate::server::State;
 use crate::shell::RUN;
@@ -238,6 +239,8 @@ pub struct ViewState {
     recolored: bool,
     /// Whether the files of the project have room in the window.
     room: bool,
+    /// What is written in the message box with its look, and what that was made for.
+    draft_look: Option<(u64, egui::text::LayoutJob)>,
     /// Whether commands can run in a sandbox.
     pub sandbox: bool,
     /// Whether the model of a chat can run commands.
@@ -307,6 +310,7 @@ impl Default for ViewState {
             code: None,
             recolored: false,
             room: false,
+            draft_look: None,
             sandbox: installed("bwrap"),
             cmd: cmd::is_here(installed("bwrap")),
         }
@@ -2109,8 +2113,21 @@ impl App {
                             state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
                             state.store(ui.ctx(), key);
                         }
+                        let kept = &mut self.view.draft_look;
+                        let mut look = |ui: &Ui, text: &dyn egui::TextBuffer, width: f32| {
+                            let text = text.as_str();
+                            let key = egui::util::hash((text, terminal, t.ink, t.bg, t.muted, t.text.to_bits()));
+                            if kept.as_ref().is_none_or(|(k, _)| *k != key) {
+                                let plain = || egui::text::LayoutJob::simple(text.to_owned(), regular(t.text), t.ink, width);
+                                *kept = Some((key, if terminal { plain() } else { said::draft(text) }));
+                            }
+                            let mut job = kept.as_ref().map(|(_, j)| j.clone()).unwrap_or_default();
+                            job.wrap.max_width = width;
+                            ui.fonts_mut(|f| f.layout_job(job))
+                        };
                         let r = egui::TextEdit::multiline(draft)
                             .id(key)
+                            .layouter(&mut look)
                             .hint_text(RichText::new(hint).color(t.muted))
                             // Tab completes a command while the list is open.
                             .lock_focus(!commands.is_empty() || terminal)
@@ -2134,8 +2151,7 @@ impl App {
                     if terminal {
                         self.terminal_place(ui);
                     } else {
-                        self.add_buttons(ui);
-                        ui.add_space(6.0);
+                        self.add_menu(ui);
                         self.thinking_menu(ui);
                         self.web_switch(ui);
                         if self.view.mode == Mode::Chat && self.view.cmd {
@@ -2567,15 +2583,19 @@ impl App {
         }
     }
 
-    fn add_buttons(&mut self, ui: &mut Ui) {
-        let files = icon_button(Icon::File, "add files").enabled(!self.choosing).show(ui);
-        if files.on_hover_text("pictures, videos, text, code, pdf").clicked() {
-            self.choose_files();
-        }
-        let picture = icon_button(Icon::Picture, "add the copied picture").show(ui);
-        if picture.on_hover_text("the last picture you copied, like ctrl+v").clicked() {
-            self.add_clipboard();
-        }
+    fn add_menu(&mut self, ui: &mut Ui) {
+        let t = t();
+        let r = icon_button(Icon::Plus, "add").show(ui);
+        egui::Popup::menu(&r).gap(4.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (name, icon) in [("files", Icon::File), ("images", Icon::Picture)] {
+                if button(name).icon(icon).kind(Kind::Row).width(120.0).enabled(!self.choosing).show(ui).clicked() {
+                    self.choose_files(icon == Icon::Picture);
+                    self.view.focus_input = true;
+                    ui.close();
+                }
+            }
+        });
     }
 
     fn thinking_menu(&mut self, ui: &mut Ui) {
@@ -3761,10 +3781,16 @@ fn user_message(
     };
     let room = ui.available_width();
     let edges = frame.total_margin().sum().x;
+    let parts = said::parts(&m.text);
     let width = match dense {
         false => {
             let most = (room * 0.8 - edges).floor();
-            let longest = m.text.lines().map(|l| elided(ui, l, regular(t.text), t.ink, most).size().x).fold(0.0, f32::max);
+            let wide = |p: &Said| match p {
+                Said::Text(job) => ui.fonts_mut(|f| f.layout_job(job.clone())).size().x,
+                // With its edges, and room for its name and the button.
+                Said::Code { text, .. } => text.lines().map(|l| elided(ui, l, regular(t.text), t.ink, most).size().x + 28.0).fold(180.0, f32::max),
+            };
+            let longest = parts.iter().map(wide).fold(0.0, f32::max);
             if m.files.is_empty() { (longest + 2.0).ceil().clamp(20.0, most) } else { most }
         }
         true => room,
@@ -3801,7 +3827,15 @@ fn user_message(
                         };
                         ui.add(Label::new(egui::text::LayoutJob::single_section(">".into(), prompt)).selectable(false));
                     }
-                    text(ui, m.text.as_str(), t.text, t.ink);
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        for (i, part) in parts.into_iter().enumerate() {
+                            match part {
+                                Said::Text(job) => _ = ui.add(Label::new(job).wrap()),
+                                Said::Code { lang, text } => markdown::code(ui, i, &lang, &text),
+                            }
+                        }
+                    });
                 });
             });
         })

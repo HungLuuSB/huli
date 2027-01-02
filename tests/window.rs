@@ -4367,6 +4367,22 @@ fn tasks_work_in_copies_until_their_results_are_kept() {
 }
 
 #[test]
+fn a_message_can_have_bold_words_and_code() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("marks", port, "none");
+    w.see("ready");
+    let typed = "is **this** `2*3*4`?\n```sh\nls *.rs\n```";
+    w.write(typed);
+    assert_eq!(w.h.get_by_role(egui::accesskit::Role::MultilineTextInput).accesskit_node().value().as_deref(), Some(typed), "it stays as it was typed");
+    w.h.key_press(Key::Enter);
+    w.see("is this 2*3*4?");
+    w.see("ls *.rs");
+    w.until("the question", |_| !seen.chats.lock().unwrap().is_empty());
+    let asked = seen.chats.lock().unwrap().last().unwrap()["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+    assert_eq!(asked, typed, "the model gets the marks");
+}
+
+#[test]
 #[ignore = "needs bubblewrap"]
 fn the_model_of_a_chat_runs_commands() {
     let (port, seen) = fake_server();
@@ -4377,7 +4393,10 @@ fn the_model_of_a_chat_runs_commands() {
     w.say(&format!("use cmd {command}"));
     w.see("echo: there is no such tool");
     assert_eq!(offered(), 0, "off until the user wants it");
-    assert!(w.shows("add files") && w.shows("add the copied picture") && !w.shows("access ask"));
+    w.click("add");
+    assert!(w.shows("files") && w.shows("images") && !w.shows("screenshot"));
+    w.h.key_press(Key::Escape);
+    w.h.run_steps(3);
     w.click("cmd off");
     w.see("cmd on");
     w.say(&format!("use cmd {command}"));

@@ -249,7 +249,8 @@ fn open(url: String) {
     });
 }
 
-fn code(ui: &mut Ui, i: usize, lang: &str, text: &str) {
+/// A block of code with its name, and a button that copies it.
+pub fn code(ui: &mut Ui, i: usize, lang: &str, text: &str) {
     let t = t();
     panel(t.surface, t.line, Margin::same(1)).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;

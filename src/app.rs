@@ -1327,28 +1327,18 @@ impl App {
         });
     }
 
-    fn choose_files(&mut self) {
+    fn choose_files(&mut self, images: bool) {
         if std::mem::replace(&mut self.choosing, true) {
             return;
         }
         let (draft, events) = (self.current.clone(), self.events.clone());
         std::thread::spawn(move || {
-            let paths = rfd::FileDialog::new().set_title("add files").pick_files().unwrap_or_default();
-            events.send(Event::Chosen(draft, paths));
-        });
-    }
-
-    /// Adds the picture that was copied last.
-    fn add_clipboard(&mut self) {
-        self.adding += 1;
-        let (draft, folder, events) = (self.current.clone(), self.paths.files(), self.events.clone());
-        std::thread::spawn(move || {
-            let get = || {
-                let p = arboard::Clipboard::new().ok()?.get_image().ok()?;
-                Some(egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.bytes))
+            let dialog = match images {
+                true => rfd::FileDialog::new().set_title("add images").add_filter("images", &files::IMAGES),
+                false => rfd::FileDialog::new().set_title("add files"),
             };
-            let image = get().ok_or_else(|| "there is no picture in the clipboard".to_owned());
-            events.send(Event::Added(draft, image.and_then(|i| files::add(Source::Pixels(i.into()), &folder))));
+            let paths = dialog.pick_files().unwrap_or_default();
+            events.send(Event::Chosen(draft, paths));
         });
     }
 

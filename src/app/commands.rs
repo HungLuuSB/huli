@@ -363,7 +363,7 @@ impl App {
                 self.set_config(config);
             }
             Action::Extension(id, name, _) => self.command_extension(&id, &name, ""),
-            Action::Add => self.choose_files(),
+            Action::Add => self.choose_files(false),
             Action::Retry => self.retry(),
             Action::Undo(redo) => self.undo(redo, false),
             Action::Copy => {

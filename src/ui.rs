@@ -454,7 +454,7 @@ impl<'a> Button<'a> {
                 Kind::Quiet if hot => (t.surface, t.line, t.ink),
                 Kind::Quiet => (Color32::TRANSPARENT, Color32::TRANSPARENT, t.muted),
             };
-            let (line, ink) = self.color.map_or((line, ink), |c| (c, c));
+            let (line, ink) = self.color.map_or((line, ink), |c| (if self.kind == Kind::Dot { line } else { c }, c));
             let fade = |c: Color32| if self.enabled { c } else { c.gamma_multiply(0.45) };
             let p = ui.painter();
             let round = if self.kind == Kind::Main { rect.height() / 2.0 } else { t.radius * 0.6 };

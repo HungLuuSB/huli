@@ -109,6 +109,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - The first start shows one page with the model, the look, the folders and your name. You can skip all of it, and find it again on the "about" page of the settings
 - A new chat greets you with a line that fits the time of day, with your name when you set it on the "look" page of the settings
 - Markdown, tables, and code blocks with highlighting and a copy button
+- Write with `**bold**`, `*italic*`, `` `code` `` and blocks of code between ```` ``` ````. The message box shows them while you type
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
 - Exact numbers: with the command icon on, the model calculates with commands and Python instead of in its head. They run in a sandbox, without internet and without your files
 - Web search, off until you switch it on, with [Exa](https://exa.ai) or your own [SearXNG](https://docs.searxng.org)
@@ -372,8 +373,7 @@ uses the closest one, and goes back to your choice with a model that has it.
 
 | Icon | What it does |
 |---|---|
-| file | adds pictures, videos, text, code and PDFs |
-| picture | adds the picture you copied last |
+| `+` | adds files: images, videos, text, code and PDFs. Ctrl+V adds an image you copied |
 | light bulb | how much the model thinks |
 | globe | web search on or off |
 | `>_` | in Chat: commands on or off |

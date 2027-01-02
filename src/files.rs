@@ -130,6 +130,9 @@ fn pdf_text(path: &Path) -> Result<String, String> {
     Ok(text)
 }
 
+/// The endings of pictures that can be added.
+pub const IMAGES: [&str; 6] = ["png", "jpg", "jpeg", "webp", "gif", "bmp"];
+
 type Picture = (Vec<u8>, &'static str, (u32, u32));
 
 /// Keeps a picture as it is when the server can take it, and packs it again otherwise.
