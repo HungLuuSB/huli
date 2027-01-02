@@ -241,6 +241,8 @@ pub struct ViewState {
     room: bool,
     /// What is written in the message box with its look, and what that was made for.
     draft_look: Option<(u64, egui::text::LayoutJob)>,
+    /// The next message of a session asks for a plan.
+    pub planning: bool,
     /// Whether commands can run in a sandbox.
     pub sandbox: bool,
     /// Whether the model of a chat can run commands.
@@ -311,6 +313,7 @@ impl Default for ViewState {
             recolored: false,
             room: false,
             draft_look: None,
+            planning: false,
             sandbox: installed("bwrap"),
             cmd: cmd::is_here(installed("bwrap")),
         }
@@ -2056,6 +2059,10 @@ impl App {
         let [tab, mut run] = self.command_keys(ui, commands.len(), focused);
         let keys = if focused { self.terminal_keys(ui) } else { [false; 4] };
         let terminal = self.terminal().is_some();
+        let ways = self.view.mode == Mode::Code && !terminal && commands.is_empty();
+        if focused && ways {
+            self.way_keys(ui);
+        }
         let options = self.options();
         let mut option = None;
         let progress = self.progress();
@@ -2130,7 +2137,7 @@ impl App {
                             .layouter(&mut look)
                             .hint_text(RichText::new(hint).color(t.muted))
                             // Tab completes a command while the list is open.
-                            .lock_focus(!commands.is_empty() || terminal)
+                            .lock_focus(!commands.is_empty() || terminal || ways)
                             .desired_rows(1)
                             .desired_width(f32::INFINITY)
                             .return_key(egui::KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
@@ -2157,9 +2164,6 @@ impl App {
                         if self.view.mode == Mode::Chat && self.view.cmd {
                             self.cmd_switch(ui);
                         }
-                        if self.view.mode == Mode::Code {
-                            self.access_switch(ui);
-                        }
                         ui.add_space(4.0);
                         self.preset_menu(ui);
                     }
@@ -2179,6 +2183,10 @@ impl App {
                             send |= b.show(ui).clicked();
                         }
                         ui.add_space(6.0);
+                        if self.view.mode == Mode::Code && !terminal {
+                            self.way_menu(ui);
+                            ui.add_space(6.0);
+                        }
                         let hint = match (online, self.active.is_some() && !busy) {
                             _ if self.adding > 0 => "reading the file…",
                             _ if self.editing.is_some_and(|i| self.is_older(i)) => "editing: this goes on in a new chat, esc cancels",
@@ -2619,18 +2627,57 @@ impl App {
         }
     }
 
-    /// Between "ask" and "auto". Full access is only given in the settings, next to its warning, and ends here.
-    fn access_switch(&mut self, ui: &mut Ui) {
-        let now = self.config.access;
-        let kind = if now == Access::Ask { Kind::Quiet } else { Kind::Dot };
-        let r = icon_button(Icon::Shield, &format!("access {}", now.name())).kind(kind).color((now == Access::Full).then_some(t().warning)).show(ui);
-        let (about, next) = match now {
-            Access::Ask => ("The model asks before every change and command. Click to let it work alone in the project, by your rules.", Access::Auto),
-            Access::Auto => ("The model works alone in the project, by your rules. Click to let it ask before every change and command.", Access::Ask),
-            Access::Full => ("The model has complete power and asks nothing. Click to let it ask again.", Access::Ask),
-        };
-        if r.on_hover_text(about).clicked() {
-            self.set_access(next);
+    /// How free the model is in Code mode, with a menu. "plan" is for the next message.
+    fn way_menu(&mut self, ui: &mut Ui) {
+        let t = t();
+        let now = self.way();
+        let kind = if now == Way::Access(Access::Ask) { Kind::Quiet } else { Kind::On };
+        let name = now.name();
+        let r = button(&name).named(&format!("mode {name}")).icon(now.icon()).kind(kind).color((now == Way::Access(Access::Full)).then_some(t.warning)).show(ui);
+        let mut picked = None;
+        egui::Popup::menu(&r).align(egui::RectAlign::TOP_END).gap(6.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let width = 440.0;
+            let (head, _) = ui.allocate_exact_size(vec2(width, 24.0), Sense::hover());
+            let put = |text, align: egui::Align2, at| ui.painter().text(at, align, text, regular(t.small), t.muted);
+            put("mode", egui::Align2::LEFT_CENTER, head.left_center() + vec2(10.0, 0.0));
+            put("shift+tab to switch", egui::Align2::RIGHT_CENTER, head.right_center() - vec2(10.0, 0.0));
+            for way in Way::ALL {
+                if way_row(ui, way, way.about(self.view.sandbox), width, way == now).clicked() {
+                    picked = Some(way);
+                    ui.close();
+                }
+            }
+        });
+        if let Some(way) = picked {
+            self.set_way(way);
+        }
+    }
+
+    fn way(&self) -> Way {
+        if self.view.planning { Way::Plan } else { Way::Access(self.config.access) }
+    }
+
+    fn set_way(&mut self, way: Way) {
+        self.view.planning = way == Way::Plan;
+        self.view.focus_input = true;
+        if let Way::Access(access) = way {
+            self.set_access(access);
+        }
+    }
+
+    /// Shift+Tab in the message box takes the next way. Full access has to be picked in the menu.
+    fn way_keys(&mut self, ui: &mut Ui) {
+        // Shift+Tab first, because a plain Tab also matches it.
+        let [back, tab] = ui.input_mut(|i| [Modifiers::SHIFT, Modifiers::NONE].map(|m| i.consume_key(m, Key::Tab)));
+        if back {
+            self.set_way(match self.way() {
+                Way::Access(Access::Ask) => Way::Plan,
+                Way::Plan => Way::Access(Access::Auto),
+                Way::Access(_) => Way::Access(Access::Ask),
+            });
+        } else if tab {
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::Next));
         }
     }
 
@@ -3327,6 +3374,65 @@ pub fn line(ui: &mut Ui, [name, about, note]: [&str; 3], names: f32, width: f32,
     let end = note.chars().count() as f32 * t.small * 0.6 + 10.0;
     put(about, t.small, t.muted, start, width - start - end - 16.0);
     put(note, t.small, t.muted, width - end, end);
+    response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// How free the model is with the next message of a session.
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Access(Access),
+    Plan,
+}
+
+impl Way {
+    const ALL: [Self; 4] = [Self::Access(Access::Ask), Self::Plan, Self::Access(Access::Auto), Self::Access(Access::Full)];
+
+    fn name(self) -> String {
+        match self {
+            Self::Access(a) => a.name(),
+            Self::Plan => "plan".into(),
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Access(Access::Ask) => Icon::Hand,
+            Self::Plan => Icon::Plan,
+            Self::Access(Access::Auto) => Icon::Shield,
+            Self::Access(Access::Full) => Icon::Warning,
+        }
+    }
+
+    fn about(self, sandbox: bool) -> &'static str {
+        match self {
+            Self::Access(Access::Ask) => "asks before every change and command",
+            Self::Plan => "writes the steps first, and you can change them",
+            Self::Access(Access::Auto) if sandbox => "works alone in the project, commands in a sandbox",
+            Self::Access(Access::Auto) => "changes files alone, commands still ask",
+            Self::Access(Access::Full) => "asks nothing. a mistake can cost you your files",
+        }
+    }
+}
+
+fn way_row(ui: &mut Ui, way: Way, about: &str, width: f32, on: bool) -> egui::Response {
+    let t = t();
+    let (r, response) = ui.allocate_exact_size(vec2(width, 44.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(egui::Role::MenuItem, true, on, way.name()));
+    let p = ui.painter();
+    if response.hovered() {
+        p.rect_filled(r, t.radius * 0.6, t.line);
+    }
+    let full = way == Way::Access(Access::Full);
+    let (ink, dim) = if full { (t.warning, t.warning) } else { (t.ink, t.muted) };
+    let icon = |icon: Icon, x: f32, color| icon.paint(p, Rect::from_center_size(pos2(x, r.center().y), vec2(15.0, 15.0)), color);
+    icon(way.icon(), r.left() + 18.0, if on || full { ink } else { t.muted });
+    if on {
+        icon(Icon::Check, r.right() - 16.0, ink);
+    }
+    for (text, size, color, y) in [(way.name().as_str(), t.text, ink, -9.0), (about, t.small, dim, 9.0)] {
+        let galley = elided(ui, text, regular(size), color, width - 70.0);
+        p.galley(pos2(r.left() + 38.0, r.center().y + y - galley.size().y / 2.0).round(), galley, color);
+    }
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 

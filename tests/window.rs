@@ -1216,7 +1216,7 @@ fn a_session_shows_what_the_agent_does() {
     assert!(!w.shows("fn paw"), "results start closed");
     w.click("read src/den.rs:1-2");
     w.see("fn paw");
-    w.see("access ask");
+    w.see("mode ask");
     assert!(seen.chats.lock().unwrap().is_empty(), "only the agent asks the model");
     let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
     let start = log.lines().next().unwrap();
@@ -1347,6 +1347,32 @@ fn a_running_command_shows_its_output() {
     w.until("the saved output", |_| {
         Window::saved_in(&dir).iter().any(|c| c["messages"][1]["tools"][0]["output"].as_str().is_some_and(|o| o.starts_with("1 m\n2 m")))
     });
+}
+
+#[test]
+fn shift_and_tab_switch_the_mode() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("modes", port, None);
+    w.see("mode ask");
+    let switch = |w: &mut Window| {
+        w.h.key_press_modifiers(Modifiers::SHIFT, Key::Tab);
+        w.h.run_steps(3);
+    };
+    w.write("where to live");
+    switch(&mut w);
+    w.see("mode plan");
+    switch(&mut w);
+    w.see("mode auto");
+    switch(&mut w);
+    w.see("mode ask");
+    w.click("mode ask");
+    w.click("plan");
+    w.see("mode plan");
+    w.h.key_press(Key::Enter);
+    w.see("Which den do you mean?");
+    w.see("mode ask");
+    let log = std::fs::read_to_string(w.dir.join("pi.log")).unwrap();
+    assert!(log.contains("Only make a plan") && log.contains("where to live"), "{log}");
 }
 
 #[test]
@@ -2503,7 +2529,7 @@ fn planning_changes_nothing_even_with_full_access() {
     let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Full, ..Default::default() };
     w = Window::with_config(dir, config);
     let den = w.dir.join("den");
-    w.see("access full");
+    w.see("mode full");
     for (tool, args) in [
         ("bash", json!({"command": "touch made.txt"})),
         ("write", json!({"path": "made.txt", "content": "x"})),
@@ -2850,7 +2876,8 @@ fn the_agent_searches_only_through_huli() {
     attempt(&mut w, "web_read", json!({"url": "https://fox.example/red"}), Some("deny"));
 
     // In auto, pages that a search has named open by themselves.
-    w.click("access ask");
+    w.click("mode ask");
+    w.click("auto");
     let t = attempt(&mut w, "web_read", json!({"url": "https://fox.example/red"}), None);
     assert!(t["failed"] == true && t["output"].as_str().unwrap().contains("fox.example was not found"), "{t}");
     // But not an address that the model made up. The user did not write this one, because of the escape.
@@ -3017,8 +3044,9 @@ fn auto_works_alone_inside_its_rules() {
     std::fs::write(w.dir.join("outside.txt"), "safe").unwrap();
     let read = |name: &str| std::fs::read_to_string(den.join(name)).unwrap();
     let bash = |command: &str| json!({"command": command});
-    w.click("access ask");
-    w.see("access auto");
+    w.click("mode ask");
+    w.click("auto");
+    w.see("mode auto");
 
     // Edits and commands in the project go through.
     attempt(&mut w, "edit", json!({"path": "src/den.rs", "edits": [{"oldText": "paw", "newText": "tail"}]}), None);
@@ -3057,19 +3085,16 @@ fn auto_works_alone_inside_its_rules() {
     attempt(&mut w, "write", json!({"path": ".git/config", "content": "x"}), Some("deny"));
     attempt(&mut w, "read", json!({"path": "../outside.txt"}), Some("deny"));
 
-    // Full is only given in the settings, next to its warning.
-    w.click("settings");
-    w.click("code settings");
-    w.see("complete power over your account");
-    w.h.get_by_label_contains("full: complete power").click();
-    w.h.run_steps(3);
-    w.click("save");
-    w.click("close");
-    w.see("access full");
+    // Full has its warning in the menu too.
+    w.click("mode auto");
+    w.see("auto");
+    w.click("full");
+    w.see("mode full");
     attempt(&mut w, "bash", bash("rm made.txt && echo gone > ../outside.txt"), None);
     assert_eq!(std::fs::read_to_string(w.dir.join("outside.txt")).unwrap(), "gone\n");
-    w.click("access full");
-    w.see("access ask");
+    w.click("mode full");
+    w.click("ask");
+    w.see("mode ask");
     attempt(&mut w, "bash", bash("ls"), Some("deny"));
 }
 
@@ -3079,7 +3104,8 @@ fn output_shows_while_a_command_runs() {
     let (port, _) = fake_server();
     let mut w = Window::project("live-output", port, Some("pi"));
     let den = w.dir.join("den");
-    w.click("access ask");
+    w.click("mode ask");
+    w.click("auto");
     w.say(&format!("use bash {}", json!({"command": "echo dig; until [ -e found ]; do sleep 0.1; done; echo bone"})));
     let line = |h: &Harness<'static>, s: &str| h.query_all_by_label(s).next().is_some();
     w.until("the first line", |h| line(h, "dig"));
@@ -3090,7 +3116,8 @@ fn output_shows_while_a_command_runs() {
     w.until("the whole output on the disk", |_| Window::saved_in(&dir).first().is_some_and(|c| c["messages"][1]["tools"][0]["output"].as_str().is_some_and(|o| o.trim() == "dig\nbone")));
 
     // An edit shows its lines with numbers, before and after.
-    w.click("access auto");
+    w.click("mode auto");
+    w.click("ask");
     let edit = json!({"path": "src/den.rs", "edits": [{"oldText": "fn paw() {}", "newText": "fn tail() {}\nfn ear() {}"}]});
     w.say(&format!("use edit {edit}"));
     w.see("- fn paw() {}\n2 + fn tail() {}\n3 + fn ear() {}");

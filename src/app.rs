@@ -1116,14 +1116,19 @@ impl App {
             return;
         }
         let code = self.mode() == Mode::Code;
-        let text = notes::message(&text, self.noted());
+        let mut text = notes::message(&text, self.noted());
+        let drafted = self.current_chat().and_then(|c| c.plan.as_ref()).is_some_and(Plan::is_draft);
+        if code && self.view.planning && !drafted && !text.is_empty() && !text.starts_with("/plan ") {
+            text.insert_str(0, "/plan ");
+        }
         let task = text.strip_prefix("/plan").filter(|t| code && t.starts_with(char::is_whitespace)).map(str::trim_start);
         // An answer to a plan that has not started goes on with it.
-        let planning = task.is_some() || self.current_chat().and_then(|c| c.plan.as_ref()).is_some_and(Plan::is_draft);
+        let planning = task.is_some() || drafted;
         if code && attached.iter().any(|f| f.kind == files::Kind::Video) {
             self.problem = Some("videos work only in chats".into());
             return;
         }
+        self.view.planning &= !code;
         self.drafts.remove(&self.current);
         self.attached.remove(&self.current);
         self.notes.remove(&self.current);

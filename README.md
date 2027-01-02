@@ -266,11 +266,12 @@ your next message, so that you can go on with "fix this", click "context off" be
 `!!`. A program that needs a terminal does not work there, such as `vim`, or `sudo` when it asks for the password. Each command starts in the project folder, so
 `cd` only counts within one command: `!cd web && npm test`.
 
-The model reads the project freely. Its access sets the rest. The shield at the message box changes between ask and auto, and full is in the settings:
+The model reads the project freely. The mode sets the rest. Its menu is next to the send button, and Shift+Tab goes from one to the next, but never to full:
 
-| Access | What the model may do |
+| Mode | What the model may do |
 |---|---|
 | ask | asks before every edit, every command, and before reading outside of the project |
+| plan | for the next message: writes a plan first, which you can change and start |
 | auto | edits files in the project, and runs commands in a sandbox: no internet, and write access only to the project. Searches when the web is on. Anything else asks |
 | full | **everything, without asking.** It can delete your files, run any command and send anything to the internet. A mistake, or a trick in a text it reads, can cost you your data |
 
@@ -284,7 +285,7 @@ also name commands that never need the sandbox, such as `npm install`. The list 
 convenience and the sandbox is the protection: a program can still delete files inside the
 project, so commit your work first.
 
-For larger work, type `/plan` and the task. The model then only reads, also with full access, and writes
+For larger work, choose the mode "plan", or type `/plan` and the task. The model then only reads, also with full access, and writes
 a list of steps. Change, remove or add steps, or write what should be different. After "start" the model
 gets one step after the other, with the same questions as always, and checks the result at the end. The plan
 pauses when you stop or deny something, or when the model is stuck.
@@ -377,7 +378,6 @@ uses the closest one, and goes back to your choice with a model that has it.
 | light bulb | how much the model thinks |
 | globe | web search on or off |
 | `>_` | in Chat: commands on or off |
-| shield | in Code mode: let the model work alone, or ask you first |
 
 A dot below an icon means that it is on. Hold the mouse on one to read what it does now.
 
@@ -418,6 +418,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | Ctrl+N | new chat or session |
 | Ctrl+B | show the sidebar, or only its icons |
 | Ctrl+E | in Code mode: show or hide the files |
+| Shift+Tab | in Code mode: switch between ask, plan and auto |
 | Ctrl+Tab | go to the next open file, and back to the conversation |
 | Ctrl+F | find words in the open file, Enter and Shift+Enter go to the next and the previous one |
 
