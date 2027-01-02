@@ -1173,6 +1173,8 @@ impl Pen<'_> {
                 };
                 let b = if let Some(icon) = icon { b.icon(icon) } else { b };
                 let b = if *on { b.kind(if *dot { Kind::Dot } else { Kind::On }) } else { b };
+                // Without a word, only the color tells that it is on.
+                let b = if *on && !*dot && !*main && !*large && text.is_empty() && icon.is_some() { b.color(Some(t.ink)) } else { b };
                 let b = if *main { b.kind(Kind::Main) } else { b };
                 let b = if *large { b.kind(Kind::Large) } else { b };
                 if b.enabled(*enabled).show(ui).clicked() {
