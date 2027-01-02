@@ -139,7 +139,7 @@ impl App {
                 (c.writing, c.begin) = (None, true);
             }
             Update::Failed(e) => (c.writing, c.problem) = (None, Some(e)),
-            Update::Thinking(_) | Update::Tools(_) => {}
+            Update::Thinking(_) | Update::Calling(_) | Update::Tools(_) => {}
         }
     }
 

@@ -352,6 +352,8 @@ pub fn parameters(temperature: f32, thinking: Thinking, budget: u32, s: &Samplin
 pub enum Update {
     Thinking(String),
     Text(String),
+    /// The model writes what this tool gets, which can be a whole page.
+    Calling(String),
     /// The model wants to use these tools, before it goes on.
     Tools(Vec<Tool>),
     Done(Stats),
@@ -476,6 +478,8 @@ fn read_stream(mut body: impl BufRead, send: &dyn Fn(Update)) -> Result<Stats, S
             calls[i].0 += &piece(&c["id"]);
             calls[i].1 += &piece(&c["function"]["name"]);
             calls[i].2 += &piece(&c["function"]["arguments"]);
+            first.get_or_insert_with(Instant::now);
+            send(Update::Calling(calls[i].1.clone()));
         }
         if let Some(reason) = choice["finish_reason"].as_str() {
             finished = true;
@@ -615,7 +619,8 @@ mod tests {
             "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"fox\\\"}\"}}]}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
         ));
-        let [Update::Tools(tools)] = &seen[..] else { panic!("{seen:?}") };
+        let [Update::Calling(name), Update::Calling(_), Update::Tools(tools)] = &seen[..] else { panic!("{seen:?}") };
+        assert_eq!(name, "web_search");
         assert_eq!((tools[0].id.as_str(), tools[0].name.as_str(), &tools[0].args), ("c1", "web_search", &json!({"query": "fox"})));
         let mut m = Message::new(Role::Assistant, String::new());
         m.tools = tools.clone();

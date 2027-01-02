@@ -137,7 +137,7 @@ impl Events {
         // Tokens come faster than anyone reads: 20 redraws a second are enough.
         let soon = matches!(
             e,
-            Event::Chat(_, Update::Text(_) | Update::Thinking(_))
+            Event::Chat(_, Update::Text(_) | Update::Thinking(_) | Update::Calling(_))
                 | Event::Shell(_, _, shell::Output { failed: None, .. })
                 | Event::Checked(_, _, shell::Output { failed: None, .. })
                 | Event::Agent(_, agent::Update::Text(_) | agent::Update::Thinking(_) | agent::Update::Piece | agent::Update::Output(..))
@@ -163,6 +163,8 @@ struct Active {
     /// When the model got something to answer: the question, or what a tool returned.
     sent: Instant,
     first: Option<Instant>,
+    /// When the last piece of the reply came.
+    heard: Instant,
     /// Pieces received so far, for the live speed.
     tokens: u64,
     /// The tool the model writes a task for.
@@ -223,12 +225,18 @@ impl Active {
     /// How long it has been thinking. Never 0, which means that nobody measured it: the thoughts and
     /// the answer can arrive together.
     fn thought(&self) -> u64 {
-        self.first.map_or(0, |t| (t.elapsed().as_millis() as u64).max(1))
+        self.first.map_or(0, |t| (self.heard.saturating_duration_since(t).as_millis() as u64).max(1))
+    }
+
+    /// Whether the thoughts have ended without a word: some servers send a tool only when all of it is written.
+    fn is_silent(&self) -> bool {
+        self.first.is_some() && self.heard.elapsed() > Duration::from_secs(2)
     }
 
     /// Another piece of the reply came.
     fn count(&mut self, m: &mut Message) {
         self.tokens += 1;
+        self.heard = Instant::now();
         if self.first.is_none() {
             self.first = Some(Instant::now());
             m.ttft_ms = self.sent.elapsed().as_millis() as u64;
@@ -1460,6 +1468,7 @@ impl App {
                 counted: Instant::now(),
                 sent: Instant::now(),
                 first: None,
+                heard: Instant::now(),
                 tokens: 0,
                 calling: String::new(),
                 used: 0,
@@ -1515,6 +1524,7 @@ impl App {
             counted: Instant::now(),
             sent: Instant::now(),
             first: None,
+            heard: Instant::now(),
             tokens: 0,
             calling: String::new(),
             used: 0,
@@ -1650,11 +1660,11 @@ impl App {
             }
             (U::Paragraph, Some(m)) if !m.text.is_empty() => m.text += "\n\n",
             (U::Calling(tool), Some(m)) => {
-                a.count(m);
-                a.calling = tool;
                 if m.think_ms == 0 && !m.thinking.is_empty() {
                     m.think_ms = a.thought();
                 }
+                a.count(m);
+                a.calling = tool;
             }
             (U::Piece, Some(m)) => a.count(m),
             (U::Thinking(s), Some(m)) => {
@@ -2210,7 +2220,7 @@ impl App {
                 a.tokens += 1;
                 return;
             }
-            Update::Thinking(_) | Update::Tools(_) => return,
+            Update::Thinking(_) | Update::Calling(_) | Update::Tools(_) => return,
             Update::Failed(e) => Some(e),
             Update::Done(_) if s.text.trim().is_empty() => Some("the summary is empty".into()),
             Update::Done(_) => None,
@@ -2260,7 +2270,15 @@ impl App {
                 }
                 m.text += &s;
             }
+            Update::Calling(tool) => {
+                if m.think_ms == 0 && !m.thinking.is_empty() {
+                    m.think_ms = a.thought();
+                }
+                a.count(m);
+                a.calling = tool;
+            }
             Update::Tools(tools) => {
+                a.calling.clear();
                 a.used += tools.len();
                 if m.think_ms == 0 && !m.thinking.is_empty() {
                     m.think_ms = a.thought();
@@ -2332,7 +2350,7 @@ impl App {
             _ if a.summary.is_some() => "summarizing",
             _ if a.helper.is_some() => "helpers",
             Some(m) if m.tools.iter().any(|t| !t.done) => "tools",
-            Some(m) if a.first.is_some() && a.calling.is_empty() && m.text.is_empty() => "thinking",
+            Some(m) if a.first.is_some() && a.calling.is_empty() && m.text.is_empty() && !a.is_silent() => "thinking",
             _ if a.first.is_some() => "writing",
             _ => "reading",
         }
@@ -2660,12 +2678,14 @@ impl App {
             _ if a.helper.is_some() => "the helper works".into(),
             Some(t) => format!("running {}", view::name_of(t)),
             _ if a.first.is_some() => match a.calling.as_str() {
-                "" if m.text.is_empty() => "thinking".into(),
+                "" if m.text.is_empty() && !a.is_silent() => "thinking".into(),
                 "" => "writing".into(),
                 "write" => "writing a file".into(),
                 "edit" => "writing a change".into(),
-                "bash" => "writing a command".into(),
+                "bash" | CMD => "writing a command".into(),
                 agent::ASK => "writing a question".into(),
+                // Of an extension, or of the web.
+                name if matches!(a.work, Work::Chat { .. }) && !web::is_web(name) => format!("writing for {name}"),
                 name => format!("asking for {name}"),
             },
             _ if writes && a.sent.elapsed() >= Duration::from_secs(2) => match a.work {

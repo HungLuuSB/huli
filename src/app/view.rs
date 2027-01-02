@@ -3317,12 +3317,65 @@ pub fn parameters(ui: &mut Ui, c: &mut Config) {
     share(ui, "frequency penalty", frequency_penalty, 2.0, "avoids words more, the more often they were used");
     share(ui, "dry", dry_multiplier, 2.0, "avoids repeating whole passages, 0.8 is usual");
     number(ui, "longest reply", max_tokens, 65_536, 16.0, "in tokens, with the thinking");
-    number(ui, "longest thinking", &mut c.thinking_budget, 32_768, 16.0, "in tokens");
+    setting(ui, "thinking budget", &mut |ui| {
+        notches(ui, "thinking budget", 200.0, &mut c.thinking_budget, &BUDGETS);
+        ui.add_space(6.0);
+        ui.add_sized(size, auto(egui::DragValue::new(&mut c.thinking_budget).range(0..=1_000_000).speed(16.0), 0));
+        about(ui, "tokens to think with");
+    });
     let width = ui.available_width();
     setting_in(ui, vec2(width, 32.0), "stop at", &mut |ui| {
         input(ui, stop, "none", 90.0 + 60.0);
         about(ui, "ends the reply before this text");
     });
+}
+
+/// The usual limits for thinking. The number next to the slider takes every other one.
+const BUDGETS: [u32; 9] = [0, 512, 1024, 2048, 4096, 8192, 16_384, 32_768, 65_536];
+
+/// A slider that stops only at these values. One between two of them is shown between their marks.
+fn notches(ui: &mut Ui, name: &str, width: f32, value: &mut u32, all: &[u32]) {
+    let t = t();
+    let (r, response) = ui.allocate_exact_size(vec2(width, 24.0), Sense::click_and_drag());
+    let last = all.len() - 1;
+    let line = Rect::from_center_size(r.center(), vec2(r.width() - 12.0, 3.0));
+    let x = |at: f32| line.left() + line.width() * at / last as f32;
+    if let Some(p) = response.interact_pointer_pos().filter(|_| response.dragged() || response.clicked()) {
+        *value = all[((p.x - line.left()) / line.width() * last as f32).round().clamp(0.0, last as f32) as usize];
+        response.request_focus();
+    }
+    if response.has_focus() {
+        let keys = egui::EventFilter { horizontal_arrows: true, ..Default::default() };
+        ui.memory_mut(|m| m.set_focus_lock_filter(response.id, keys));
+        let (less, more) = ui.input(|i| (i.key_pressed(Key::ArrowLeft), i.key_pressed(Key::ArrowRight)));
+        if more {
+            *value = all.iter().copied().find(|a| *a > *value).unwrap_or(*value);
+        } else if less {
+            *value = all.iter().rev().copied().find(|a| *a < *value).unwrap_or(*value);
+        }
+    }
+    let now = between(*value, all);
+    response.widget_info(|| WidgetInfo::slider(true, (*value).into(), name));
+    let painter = ui.painter();
+    painter.rect_filled(line, 1.5, t.muted.gamma_multiply(0.3));
+    painter.rect_filled(Rect::from_min_max(line.min, pos2(x(now), line.bottom())), 1.5, t.accent);
+    for at in 0..=last {
+        let color = if at as f32 <= now { t.accent } else { t.muted.gamma_multiply(0.6) };
+        painter.circle_filled(pos2(x(at as f32), line.center().y), 2.5, color);
+    }
+    painter.circle_filled(pos2(x(now), line.center().y), if response.hovered() || response.has_focus() { 6.5 } else { 5.5 }, t.accent);
+    let p = ui.input(|i| i.pointer.hover_pos()).unwrap_or(r.center());
+    let near = all[((p.x - line.left()) / line.width() * last as f32).round().clamp(0.0, last as f32) as usize];
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(if near == 0 { "auto".to_owned() } else { near.to_string() });
+}
+
+/// The place of a value among these, 1.5 in the middle of the second and the third.
+fn between(value: u32, all: &[u32]) -> f32 {
+    match all.iter().position(|a| *a >= value) {
+        Some(at) if all[at] == value || at == 0 => at as f32,
+        Some(at) => at as f32 - (all[at] - value) as f32 / (all[at] - all[at - 1]) as f32,
+        None => all.len() as f32 - 1.0,
+    }
 }
 
 /// Shows 0 as "auto".
@@ -4695,5 +4748,17 @@ fn thinking(ui: &mut Ui, m: &Message, open: &mut bool, live: bool, trail: Option
                 text(ui, m.thinking.trim(), t.small, t.muted);
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_between_two_marks_is_shown_between_them() {
+        for (value, at) in [(0, 0.0), (256, 0.5), (512, 1.0), (3072, 3.5), (65_536, 8.0), (1_000_000, 8.0)] {
+            assert_eq!(between(value, &BUDGETS), at, "{value}");
+        }
     }
 }

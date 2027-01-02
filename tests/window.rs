@@ -144,6 +144,22 @@ fn use_tools<'a>(c: &mut TcpStream, calls: impl Iterator<Item = (&'a str, &'a st
         .map(|(i, (tool, args))| json!({"index": i, "id": format!("call_{}", i + 1), "type": "function", "function": {"name": tool, "arguments": args}}))
         .collect();
     write!(c, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")?;
+    // A long command: one server sends it piece by piece, and another one only when it is complete.
+    let long = calls.iter().map(|c| c["function"]["arguments"].to_string()).collect::<String>();
+    if long.contains("in pieces") || long.contains("in silence") {
+        let mut delta = |d: Value| write!(c, "data: {}\n\n", json!({"choices": [{"index": 0, "delta": d, "finish_reason": null}]}));
+        delta(json!({"reasoning_content": "let me see"}))?;
+        if long.contains("in pieces") {
+            delta(json!({"tool_calls": [{"index": 0, "id": "call_1", "function": {"name": "cmd", "arguments": ""}}]}))?;
+            for _ in 0..30 {
+                std::thread::sleep(Duration::from_millis(50));
+                delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": " "}}]}))?;
+            }
+            delta(json!({"tool_calls": [{"index": 0, "function": {"arguments": "{\"command\": \"true\"}"}}]}))?;
+            return write!(c, "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}));
+        }
+        std::thread::sleep(Duration::from_millis(3200));
+    }
     write!(c, "data: {}\n\n", json!({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": calls}, "finish_reason": null}]}))?;
     write!(c, "data: {}\n\ndata: [DONE]\n\n", json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
         "usage": {"prompt_tokens": 90, "completion_tokens": 9, "total_tokens": 99}}))
@@ -4591,6 +4607,57 @@ fn the_model_of_a_chat_calculates_with_an_excel_file() {
     in_row(&mut w, "what is important here?", "delete chat");
     w.click("delete");
     w.until("nothing is kept", |_| std::fs::read_dir(&files).unwrap().count() == 0);
+}
+
+#[test]
+fn writing_for_a_tool_is_not_thinking() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("calling", port, "none");
+    w.see("ready");
+    w.say("use cmd {\"command\": \"in pieces\"}");
+    w.see("writing a command · ");
+    w.see("echo: there is no such tool");
+    w.say("use cmd {\"command\": \"in silence\"}");
+    w.see("thinking · ");
+    w.see("writing · ");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    let chats = w.saved();
+    let thoughts: Vec<u64> = chats[0]["messages"].as_array().unwrap().iter().filter(|m| m["tools"].is_array()).map(|m| m["think_ms"].as_u64().unwrap()).collect();
+    assert!(thoughts.len() == 2 && thoughts.iter().all(|ms| *ms < 1000), "only the time of the thoughts: {thoughts:?}");
+}
+
+#[test]
+fn the_thinking_budget_has_a_slider_and_takes_any_number() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("budget", port, "none");
+    w.see("ready");
+    let file = w.dir.join("config/config.toml");
+    let saved = |n: u32| std::fs::read_to_string(&file).is_ok_and(|s| s.contains(&format!("thinking_budget = {n}\n")));
+    w.click("settings");
+    w.click("replies settings");
+    let shows = |w: &mut Window, n: f64| w.until(&format!("{n}"), |h| h.get_by_role_and_label(egui::accesskit::Role::Slider, "thinking budget").accesskit_node().numeric_value() == Some(n));
+    w.see("thinking budget");
+    w.h.get_by_role_and_label(egui::accesskit::Role::Slider, "thinking budget").scroll_to_me();
+    w.h.run_steps(10);
+    // The middle of auto to 64k.
+    w.h.get_by_role_and_label(egui::accesskit::Role::Slider, "thinking budget").click();
+    shows(&mut w, 4096.0);
+    w.h.key_press(Key::ArrowRight);
+    shows(&mut w, 8192.0);
+    // Any other number next to it.
+    let y = w.h.get_by_role_and_label(egui::accesskit::Role::Slider, "thinking budget").rect().center().y;
+    w.h.get_all_by_role(egui::accesskit::Role::SpinButton).find(|n| (n.rect().center().y - y).abs() < 8.0).unwrap().focus();
+    w.h.run_steps(3);
+    w.h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    w.write("5000");
+    w.h.key_press(Key::Enter);
+    shows(&mut w, 5000.0);
+    w.click("save");
+    w.until("the own number in the file", |_| saved(5000));
+    w.h.get_by_role_and_label(egui::accesskit::Role::Slider, "thinking budget").focus();
+    w.h.run_steps(2);
+    w.h.key_press(Key::ArrowLeft);
+    shows(&mut w, 4096.0);
 }
 
 #[test]
