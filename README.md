@@ -26,7 +26,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 - **Private.** Your chats stay on your computer. Huli has no account and no telemetry, and itself only connects
   to `127.0.0.1` until you switch web search on.
-- **Light.** It opens in 0.09 seconds and needs 56 MB of memory and 24 MB of video memory, so the rest is left
+- **Light.** It opens in 0.09 seconds and needs 60 MB of memory and 24 MB of video memory, so the rest is left
   for the model. When nothing happens, it draws nothing.
 - **You stay in control.** In Code mode you see the exact change or command before it happens. Allow it once,
   allow it for the session, or deny it.
@@ -37,7 +37,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
   copy of the project, and Huli runs your tests on the result. Your files only change when you keep it.
 - **Careful with context.** Short instructions, helpers for side tasks and automatic summaries leave more
   room for your work, which matters with a local model.
-- **Native.** One program of 17 MB, made with [egui](https://github.com/emilk/egui). No Electron and no web view.
+- **Native.** One program of 19 MB, made with [egui](https://github.com/emilk/egui). No Electron and no web view.
 - **Yours.** 17 themes with colors you can change, 5 layouts, presets for the model, and extensions that you can write
   in any language.
 - **Open.** MIT license, settings in plain TOML, and every chat in its own JSON file.
@@ -87,6 +87,10 @@ project folder: it reads files, edits them and runs commands, and you decide how
 | ![A note with a table and code, next to the list of all notes](screenshots/notes.png) | ![A search in Huli player, with the song that plays below it](screenshots/player.png) |
 | An [extension](EXTENSIONS.md) for your own notes, which the model can search too | Another one: a small client for YouTube Music |
 
+**Huli preview**, one more extension: the model makes a dashboard, and you see it next to your chat
+
+![A dashboard with four large numbers, charts and a table, next to the chat in which the model made it](screenshots/preview.png)
+
 ## Features
 
 **Chat**
@@ -113,7 +117,8 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - A question of the model stays there with your answer, and a click shows the other choices
 - Markdown, tables, and code blocks with highlighting and a copy button
 - Write with `**bold**`, `*italic*`, `` `code` `` and blocks of code between ```` ``` ````. The message box shows them while you type
-- Add an Excel or CSV file: Huli counts every column by itself, and the model calculates with all rows instead of guessing
+- Add an Excel or CSV file: Huli counts every column by itself, and the model calculates with all rows instead of guessing. Where Excel took
+  the dot for thousands as a decimal point, and the totals prove it, Huli corrects the numbers and says so
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
 - Exact numbers: with the command icon on, the model calculates with commands and Python instead of in its head. They run in a sandbox, without internet and without your files
 - Web search, off until you switch it on, with [Exa](https://exa.ai) or your own [SearXNG](https://docs.searxng.org)
@@ -141,7 +146,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 
 **Model**
 
-- The levels of thinking that your model has, temperature and other sampling settings, and MTP
+- The levels of thinking that your model has, a limit for the thinking, temperature and other sampling settings, and MTP
 - Shows the speed and how full the context is, and summarizes long chats by itself
 - Shows what a reply spent its time on: reading, thinking, writing, tools, or waiting for you. Hold the mouse on the clock, or on the numbers below the reply
 - A click on the context shows what fills it: instructions, questions, thinking, replies, files and the results of tools. It also says how much of the
@@ -164,12 +169,12 @@ Measured with Huli 1.0.0 at 1920×1080, on a 16-thread computer with a GTX 1660 
 | | Result |
 |---|---|
 | Start until the window shows | **0.09 s**, also with 1,000 saved chats |
-| Memory | **56 MB**, or 100 MB with a chat of 2,000 messages open |
+| Memory | **60 MB**, or 105 MB with a chat of 2,000 messages open |
 | Video memory | **24 MB** |
 | CPU when idle | **0%**: too little to measure |
-| CPU while a reply is written at 40 tokens/s | **1.4%** of one core |
-| CPU while a reply is written at 200 tokens/s | **2.6%** of one core |
-| CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **15%** of one core |
+| CPU while a reply is written at 40 tokens/s | **1.2%** of one core |
+| CPU while a reply is written at 200 tokens/s | **2.4%** of one core |
+| CPU at the end of one very long reply (12,000 tokens, 400 tokens/s) | **17%** of one core |
 
 Code mode uses the [pi](https://pi.dev) coding agent. Compared with running pi 1.12.0 directly:
 
@@ -375,6 +380,9 @@ The levels of thinking depend on the model: one has `medium`, another `xhigh` or
 levels that the server reports for the loaded model. When a model does not have the level you chose, Huli
 uses the closest one, and goes back to your choice with a model that has it.
 
+"thinking budget" on the "replies" page of the settings is the most tokens that the model thinks with before it answers. The slider has the usual
+limits, and the number next to it takes any other one. "auto" leaves it to the options that the server was started with.
+
 ### The icons at the message box
 
 | Icon | What it does |
@@ -389,7 +397,7 @@ A dot below an icon means that it is on. Hold the mouse on one to read what it d
 ### Commands in a chat
 
 Language models guess numbers. Click `>_` at the message box, or type `/cmd`, and the model of a chat runs a command or a small Python program for a
-calculation, a date or a list, and answers with what it printed. A click on the line shows all of it. It never asks first, because it can't reach anything: no
+calculation, a date or a list, and answers with what it printed. For one question it can use up to 40 tools, 12 of them for the web. A click on the line shows all of it. It never asks first, because it can't reach anything: no
 internet, of your files only the tables in this chat, at most 20 seconds and 2 GB of memory, and nothing of it stays. It needs `bubblewrap`, and `python` for the programs.
 
 ### Web search
