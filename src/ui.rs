@@ -376,6 +376,8 @@ pub enum Kind {
     Dot,
     /// The one that matters most, as a full circle.
     Main,
+    /// A large icon that is easy to find, such as the one that closes a panel.
+    Large,
 }
 
 pub struct Button<'a> {
@@ -437,12 +439,13 @@ impl<'a> Button<'a> {
         let size = if small { t.small } else { t.text };
         let font = if self.kind == Kind::Primary { bold(size) } else { regular(size) };
         let pad = match (small, self.text.is_empty()) {
+            _ if self.kind == Kind::Large => vec2(4.0, 4.0),
             _ if self.kind == Kind::Main => vec2(10.0, 10.0),
             (_, true) => vec2(5.0, 5.0),
             (true, _) => vec2(9.0, 3.0),
             _ => vec2(10.0, 5.0),
         };
-        let icon = if small { 13.0 } else { 14.0 };
+        let icon = if self.kind == Kind::Large { 20.0 } else if small { 13.0 } else { 14.0 };
         let gap = 6.0;
         let icons = [self.icon, self.trailing].iter().flatten().count() as f32;
         let gaps = if self.text.is_empty() { 0.0 } else { gap * icons };
@@ -471,6 +474,7 @@ impl<'a> Button<'a> {
                 Kind::Row => {
                     (if hot { t.surface } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hot { t.ink } else { t.muted })
                 }
+                Kind::Large => (if hot { t.surface } else { Color32::TRANSPARENT }, if hot { t.muted } else { Color32::TRANSPARENT }, t.ink),
                 Kind::Quiet if hot => (t.surface, t.line, t.ink),
                 Kind::Quiet => (Color32::TRANSPARENT, Color32::TRANSPARENT, t.muted),
             };

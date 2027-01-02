@@ -1165,7 +1165,7 @@ impl Pen<'_> {
                     }
                 }
             }
-            Item::Button { id, text, icon, enabled, on, dot, main, pick } => {
+            Item::Button { id, text, icon, enabled, on, dot, main, large, pick } => {
                 let icon = Icon::named(icon);
                 let b = match icon {
                     Some(icon) if text.is_empty() => icon_button(icon, id),
@@ -1174,6 +1174,7 @@ impl Pen<'_> {
                 let b = if let Some(icon) = icon { b.icon(icon) } else { b };
                 let b = if *on { b.kind(if *dot { Kind::Dot } else { Kind::On }) } else { b };
                 let b = if *main { b.kind(Kind::Main) } else { b };
+                let b = if *large { b.kind(Kind::Large) } else { b };
                 if b.enabled(*enabled).show(ui).clicked() {
                     match pick {
                         Some(Pick::Folder) => self.events.push(json!({"event": PICK, "id": id})),
@@ -1199,7 +1200,12 @@ impl Pen<'_> {
                 let free = (ui.available_width() - was.unwrap_or(0.0)).max(0.0);
                 let before = std::mem::replace(&mut self.row, true);
                 // All of them stand in the middle of the highest one.
-                let height = if items.iter().any(|i| matches!(i, Item::Button { main: true, .. })) { 34.0 } else { ui.spacing().interact_size.y };
+                let highest = |i: &Item| match i {
+                    Item::Button { main: true, .. } => 34.0,
+                    Item::Button { large: true, .. } => 28.0,
+                    _ => 0.0,
+                };
+                let height = items.iter().map(highest).fold(ui.spacing().interact_size.y, f32::max);
                 let room = vec2(ui.available_width(), height);
                 let now = ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;

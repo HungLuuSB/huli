@@ -304,6 +304,9 @@ pub enum Item {
         /// The one that matters most, as a full circle.
         #[serde(default)]
         main: bool,
+        /// With a large icon.
+        #[serde(default)]
+        large: bool,
         /// It lets the user choose something, and only tells what that was.
         #[serde(default)]
         pick: Option<Pick>,
