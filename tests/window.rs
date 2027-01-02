@@ -4430,6 +4430,12 @@ fn the_model_of_a_chat_runs_commands() {
     w.see("echo: 63");
     assert_eq!(offered(), 1);
     assert!(!w.shows("wants to"), "it asks nothing");
+    // A longer one has a box, which opens with a click.
+    w.say(&format!("use cmd {}", json!({"command": "python3 - <<'EOF'\nden = 4\nfor fox in range(den):\n    print('fox', fox)\nEOF"})));
+    w.see("show the whole command");
+    w.click("show the whole command");
+    w.see("fox 2\nfox 3");
+    assert!(!w.shows("show the whole command"));
     w.say("use cmd {\"command\": \"python3 -c '1 / 0'\"}");
     w.see("ZeroDivisionError");
     w.say("use cmd {\"command\": \"while :; do :; done\"}");

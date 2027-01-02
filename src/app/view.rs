@@ -186,6 +186,8 @@ pub struct ViewState {
     pub follow: bool,
     /// Measured messages of the open chat: width and height by index.
     heights: Vec<(f32, f32)>,
+    /// Where the first and the last dot of each message are, from its top.
+    dots: Vec<Option<(f32, f32)>>,
     /// Parsed replies of the open chat, with the text length they were made from.
     parsed: HashMap<usize, (usize, Vec<Block>)>,
     thinking_open: HashMap<usize, bool>,
@@ -281,6 +283,7 @@ impl Default for ViewState {
             focus_input: true,
             follow: false,
             heights: Vec::new(),
+            dots: Vec::new(),
             parsed: HashMap::new(),
             thinking_open: HashMap::new(),
             tools_open: HashSet::new(),
@@ -1819,6 +1822,10 @@ impl App {
                 ui.spacing_mut().item_spacing.y = gap;
                 ui.add_space(6.0);
                 view.heights.resize(messages.len(), (0.0, 0.0));
+                view.dots.resize(messages.len(), None);
+                let steps = with_steps(messages);
+                let mut trail = Trail::default();
+                let mut from: Option<f32> = None;
                 let width = ui.available_width();
                 for (i, m) in messages.iter().enumerate() {
                     if let Some(c) = compact.filter(|c| c.from == i) {
@@ -1831,7 +1838,14 @@ impl App {
                     let (w, h) = view.heights[i];
                     let place = Rect::from_min_size(ui.cursor().min, vec2(width, h));
                     let last = i + 1 == messages.len();
+                    if m.role == Role::User {
+                        from = None;
+                    }
                     if w == width && !last && !ui.is_rect_visible(place.expand(100.0)) {
+                        if let Some((first, end)) = view.dots[i] {
+                            trail.line(ui, from, place.top() + first);
+                            from = Some(place.top() + end);
+                        }
                         ui.allocate_space(vec2(width, h));
                         continue;
                     }
@@ -1845,7 +1859,7 @@ impl App {
                         Role::User if !m.tools.is_empty() => {
                             ui.spacing_mut().item_spacing.y = 6.0;
                             for tool in &m.tools {
-                                tool_card(ui, tool, folder, running, &mut view.tools_open, &mut notes);
+                                tool_card(ui, tool, folder, running, &mut view.tools_open, &mut notes, None);
                                 if !tool.given && !view.tools_open.contains(&tool.id) && share_switch(ui, tool.share).clicked() {
                                     share = Some(i);
                                 }
@@ -1863,7 +1877,7 @@ impl App {
                                 *blocks = (m.text.len(), markdown::parse(&m.text));
                             }
                             let style = Style { folder, shape, last, live, since: since.filter(|_| last), retry: last && can_retry, answers: if last && !waiting { answers } else { (0, 1) }, branch: folder.is_none() && !m.text.is_empty(), undo: undo == Some(i), redo: redo == Some(i) };
-                            let clicked = reply(ui, m, &blocks.1, (open, &mut view.tools_open, &mut notes), style);
+                            let clicked = reply(ui, m, &blocks.1, (open, &mut view.tools_open, &mut notes), steps[i].then_some(&mut trail), style);
                             asked = asked.take().or(clicked.map(|a| (i, a)));
                             let turn = m.changed.as_ref().map(|c| (c.turn, c.undone));
                             if let Some((_, files)) = view.replaces.as_ref().filter(|(of, _)| turn.is_some_and(|(t, _)| t == *of)) {
@@ -1876,6 +1890,12 @@ impl App {
                     });
                     let place = r.response.rect;
                     view.heights[i] = (width, place.height());
+                    let dots = std::mem::take(&mut trail.dots);
+                    for y in &dots {
+                        trail.line(ui, from, *y);
+                        from = Some(*y);
+                    }
+                    view.dots[i] = dots.first().zip(dots.last()).map(|(a, b)| (a - place.top(), b - place.top()));
                     if let Some((_, down)) = view.found.filter(|(of, _)| *of == i) {
                         ui.painter().vline(place.left() - 9.0, place.y_range(), Stroke::new(2.0, t.accent));
                         if jump {
@@ -4025,6 +4045,7 @@ fn reply(
     m: &Message,
     blocks: &[Block],
     (open, tools_open, notes): (&mut bool, &mut HashSet<String>, &mut Notes),
+    mut trail: Option<&mut Trail>,
     style: Style<'_>,
 ) -> Option<Asked> {
     let t = t();
@@ -4034,24 +4055,31 @@ fn reply(
         Messages::Boxes => panel(t.raised, t.line, Margin::symmetric(14, 9)),
         Messages::Bubbles => panel(t.raised, t.raised, Margin::symmetric(14, 9)),
         Messages::Plain => Frame::new().inner_margin(Margin::symmetric(15, 0)),
-        Messages::Compact => Frame::new(),
+        Messages::Compact => Frame::new().inner_margin(Margin { left: 15, ..Margin::ZERO }),
     };
     // Actions and numbers show on the last reply, and on others under the pointer.
     let hot = last || undo || redo || ui.rect_contains_pointer(ui.available_rect_before_wrap());
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
+        if let Some(t) = &mut trail {
+            t.x = ui.max_rect().left() - 9.0;
+        }
         if !m.thinking.is_empty() {
-            thinking(ui, m, open, live && m.text.is_empty() && m.tools.is_empty() && m.think_ms == 0);
+            thinking(ui, m, open, live && m.text.is_empty() && m.tools.is_empty() && m.think_ms == 0, trail.as_deref_mut());
         }
         if !blocks.is_empty() {
+            if let Some(trail) = &mut trail {
+                let y = ui.cursor().top() + (t.text * t.line_height / 2.0).round();
+                trail.dot(ui, y, t.muted, true);
+            }
             ui.scope(|ui| markdown::show(ui, blocks));
         }
         if !m.tools.is_empty() {
             ui.scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 for tool in &m.tools {
-                    ui.push_id(&tool.id, |ui| tool_card(ui, tool, folder, since, tools_open, notes));
+                    ui.push_id(&tool.id, |ui| tool_card(ui, tool, folder, since, tools_open, notes, trail.as_deref_mut()));
                 }
             });
         }
@@ -4133,6 +4161,55 @@ fn reply(
     asked
 }
 
+/// The dots next to the steps of an answer, with a line between them.
+#[derive(Default)]
+struct Trail {
+    x: f32,
+    /// The places of the dots in the message that is drawn now.
+    dots: Vec<f32>,
+}
+
+impl Trail {
+    /// A step that is not done yet is only a ring.
+    fn dot(&mut self, ui: &Ui, y: f32, color: Color32, done: bool) {
+        let at = pos2(self.x, y);
+        match done {
+            true => ui.painter().circle_filled(at, 3.0, color),
+            false => ui.painter().circle_stroke(at, 3.0, Stroke::new(1.5, color)),
+        };
+        self.dots.push(y);
+    }
+
+    /// The same for a line that opens: under the pointer, the dot says which way.
+    fn handle(&mut self, ui: &Ui, row: &egui::Response, open: bool, color: Color32, done: bool) {
+        let y = row.rect.center().y;
+        if row.hovered() {
+            let icon = if open { Icon::Down } else { Icon::Right };
+            icon.paint(ui.painter(), Rect::from_center_size(pos2(self.x, y), vec2(11.0, 11.0)), t().ink);
+            self.dots.push(y);
+        } else {
+            self.dot(ui, y, color, done);
+        }
+    }
+
+    fn line(&self, ui: &Ui, from: Option<f32>, to: f32) {
+        if let Some(from) = from.filter(|f| to - f > 14.0) {
+            let t = t();
+            ui.painter().vline(self.x, from + 7.0..=to - 7.0, Stroke::new(1.0, t.line.lerp_to_gamma(t.muted, 0.4)));
+        }
+    }
+}
+
+/// Whether the answer that a message belongs to has more than its text.
+fn with_steps(messages: &[Message]) -> Vec<bool> {
+    let mut out = Vec::with_capacity(messages.len());
+    for turn in messages.chunk_by(|_, b| b.role != Role::User) {
+        let has = turn.iter().any(|m| m.role == Role::Assistant && !(m.tools.is_empty() && m.thinking.is_empty()));
+        out.extend(turn.iter().map(|m| has && m.role == Role::Assistant));
+    }
+    out
+}
+
 /// What a tool was asked to do, in a few words, and the language of its output.
 fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
     let get = |key: &str| tool.args[key].as_str().unwrap_or_default();
@@ -4192,7 +4269,7 @@ const LIVE: usize = 8;
 const RESIZED: &str = "resized ";
 
 /// One use of a tool: a line that opens to show what came back.
-fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Instant>, shown: &mut HashSet<String>, notes: &mut Notes) {
+fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Instant>, shown: &mut HashSet<String>, notes: &mut Notes, trail: Option<&mut Trail>) {
     let t = t();
     let (what, language) = describe(tool, folder);
     let name = name_of(tool);
@@ -4201,11 +4278,22 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
     response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, format!("{name} {what}{}", if tool.given { ", in context" } else { "" })));
     let p = ui.painter();
-    if response.hovered() || open {
-        p.rect_filled(r, t.radius * 0.6, t.surface);
-    }
-    let icon = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), vec2(11.0, 11.0));
-    (if open { Icon::Down } else { Icon::Right }).paint(p, icon, t.muted);
+    let start = if let Some(trail) = trail {
+        let color = match () {
+            _ if tool.failed && !tool.output.ends_with("stopped") || tool.denied => t.error,
+            _ if tool.errors > 0 => t.warning,
+            _ => t.lit(),
+        };
+        trail.handle(ui, &response, open, color, tool.done);
+        0.0
+    } else {
+        if response.hovered() || open {
+            p.rect_filled(r, t.radius * 0.6, t.surface);
+        }
+        let icon = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), vec2(11.0, 11.0));
+        (if open { Icon::Down } else { Icon::Right }).paint(p, icon, t.muted);
+        26.0
+    };
     let ran = since.filter(|_| !tool.done && matches!(tool.name.as_str(), "bash" | RUN | HELPER | CMD)).map_or(0, |s| s.elapsed().as_secs());
     if ran > 0 {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -4245,11 +4333,25 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     };
     let end = note.chars().count() as f32 * t.small * 0.62;
     put(&note, regular(t.small), color, r.right() - end - 10.0, end + 4.0);
-    let x = r.left() + 26.0;
+    let x = r.left() + start;
     let x = x + put(name, regular(t.small), t.accent, x, 260.0) + 9.0;
-    put(what.lines().next().unwrap_or_default(), regular(t.small), t.ink, x, r.right() - end - 24.0 - x);
-    if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !shown.remove(&tool.id) {
-        shown.insert(tool.id.clone());
+    let room = r.right() - end - 24.0 - x;
+    // A command that does not fit here has a box of its own.
+    let command = what.trim();
+    let long = matches!(tool.name.as_str(), "bash" | CMD) && (command.contains('\n') || elided(ui, command, regular(t.small), t.ink, room).elided);
+    if !long {
+        put(what.lines().next().unwrap_or_default(), regular(t.small), t.ink, x, room);
+    }
+    let mut clicked = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
+    if long && !open {
+        clicked |= markdown::first_lines(ui, "bash", command, "show the whole command").clicked();
+        ui.add_space(4.0);
+    }
+    if clicked {
+        if !shown.remove(&tool.id) {
+            shown.insert(tool.id.clone());
+        }
+        ui.memory_mut(|m| m.request_focus(Id::unique("message")));
     }
     let output = if tool.output.is_empty() { "nothing" } else { tool.output.trim_end() };
     let resized = format!("{RESIZED}{}", tool.id);
@@ -4266,8 +4368,8 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
             text(ui, found, t.small, if tool.errors > 0 { t.warning } else { t.muted });
         });
     }
-    if open && tool.name == CMD {
-        ui.push_id("program", |ui| markdown::code_box(ui, "bash", &what, height, false));
+    if open && long {
+        ui.push_id("program", |ui| markdown::code_box(ui, "bash", command, height, false));
         ui.add_space(4.0);
     }
     // The box, and what its button copies.
@@ -4493,15 +4595,21 @@ fn summary(ui: &mut Ui, s: &str, open: &mut bool) {
     }
 }
 
-fn thinking(ui: &mut Ui, m: &Message, open: &mut bool, live: bool) {
+fn thinking(ui: &mut Ui, m: &Message, open: &mut bool, live: bool, trail: Option<&mut Trail>) {
     let t = t();
     let label = match (live, m.think_ms) {
         (true, _) => "thinking…".to_owned(),
         (_, 0) => "thinking".to_owned(),
         (_, ms) => format!("thought for {}", duration(ms)),
     };
-    let icon = if *open { Icon::Down } else { Icon::Right };
-    if button(&label).icon(icon).kind(Kind::Quiet).show(ui).clicked() {
+    let (r, row) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+    row.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, *open, label.as_str()));
+    let color = if row.hovered() { t.ink } else { t.muted };
+    ui.painter().text(r.left_center(), egui::Align2::LEFT_CENTER, &label, regular(t.small), color);
+    if let Some(trail) = trail {
+        trail.handle(ui, &row, *open, t.muted, !live);
+    }
+    if row.on_hover_cursor(CursorIcon::PointingHand).clicked() {
         *open = !*open;
     }
     if *open {

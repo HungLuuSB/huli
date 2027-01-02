@@ -294,6 +294,30 @@ pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32, live: bool) ->
     (shown.response.rect, shown.inner)
 }
 
+/// The first two lines of some code, in a box to click on. `name` is for screen readers.
+pub fn first_lines(ui: &mut Ui, lang: &str, text: &str, name: &str) -> egui::Response {
+    let t = t();
+    let mut job = code_job(lang, text);
+    job.wrap = egui::text::TextWrapping { max_width: ui.available_width() - 26.0, max_rows: 2, break_anywhere: true, overflow_character: None };
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let more = match text.lines().count().saturating_sub(2) {
+        0 => "…".to_owned(),
+        1 => "… 1 more line".to_owned(),
+        n => format!("… {n} more lines"),
+    };
+    let under = if galley.elided { (t.small * t.line_height).round() } else { 0.0 };
+    let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), galley.size().y + under + 18.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    let line = if response.hovered() { t.muted } else { t.line };
+    ui.painter().rect(r, t.radius, t.surface, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    let at = (r.min + vec2(13.0, 9.0)).round();
+    if galley.elided {
+        ui.painter().text(at + vec2(0.0, galley.size().y + under / 2.0), egui::Align2::LEFT_CENTER, more, regular(t.small), t.muted);
+    }
+    ui.painter().galley(at, galley, t.ink);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 fn hides(area: &egui::scroll_area::ScrollAreaOutput<()>) -> bool {
     let (all, seen) = (area.content_size, area.inner_rect.size());
     all.y > seen.y + 1.0 || all.x > seen.x + 1.0
