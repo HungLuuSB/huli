@@ -32,7 +32,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
   allow it for the session, or deny it.
 - **Undo.** One click puts the files back as they were before the model changed them.
 - **Works alone, within limits.** In "auto" the model edits the project without asking, and its commands run in a
-  sandbox: no internet, and write access only to the project.
+  sandbox: no internet, no view of your other files, and write access only to the project.
 - **A queue for your tasks.** Write down what has to be done and go away. The model does one after the other, each in its own
   copy of the project, and Huli runs your tests on the result. Your files only change when you keep it.
 - **Careful with context.** Short instructions, helpers for side tasks and automatic summaries leave more
@@ -242,8 +242,8 @@ Your settings and chats stay in `~/.config/huli` and `~/.local/share/huli` until
 
 - Huli is made for RustingStrata and uses its own pages for the state and the models. Other servers are not supported.
 - The server answers one request at a time, so a second chat waits for the first.
-- A command that you allow can do what you can do, also use the internet. In "auto" the sandbox prevents that, but a
-  command can still read your files, and change or delete those of the project.
+- A command that you allow can do what you can do, also use the internet and read your files. In "auto" the sandbox prevents
+  that, but a command can still change or delete the files of the project.
 - A local model makes mistakes. Commit your work before you let it change files.
 
 ## Guide
@@ -282,7 +282,7 @@ The model reads the project freely. The mode sets the rest. Its menu is next to 
 |---|---|
 | ask | asks before every edit, every command, and before reading outside of the project |
 | plan | for the next message: writes a plan first, which you can change and start |
-| auto | edits files in the project, and runs commands in a sandbox: no internet, and write access only to the project. Searches when the web is on. Anything else asks |
+| auto | edits files in the project, and runs commands in a sandbox: no internet, no view of your other files, and write access only to the project. Searches when the web is on. Anything else asks |
 | full | **everything, without asking.** It can delete your files, run any command and send anything to the internet. A mistake, or a trick in a text it reads, can cost you your data |
 
 A question shows the exact change or command. "Allow for this session" covers all edits in
@@ -294,6 +294,10 @@ example. A command that fails in the sandbox and is tried again asks to run with
 also name commands that never need the sandbox, such as `npm install`. The list is a
 convenience and the sandbox is the protection: a program can still delete files inside the
 project, so commit your work first.
+
+In the sandbox your home folder, `/mnt` and `/media` are empty, except for the project, the repository it belongs to, and the folders of
+common tools, such as those of Rust, Python, Node and Go. Their files with passwords stay hidden too. A tool in another place is
+found when its folder is in your `PATH`.
 
 For larger work, choose the mode "plan", or type `/plan` and the task. The model then only reads, also with full access, and writes
 a list of steps. Change, remove or add steps, or write what should be different. After "start" the model
@@ -308,7 +312,7 @@ there, which changes nothing in your chats and sessions. Write a task and press 
 
 - **Each task has its own copy of the project**, made from your files as they are now, so you don't have to commit first. Files that git
   ignores come along when the disk can share them (btrfs, XFS), otherwise only `.venv`, `venv` and `node_modules`.
-- **Nobody is asked.** The model may change everything in its copy. Commands run in the sandbox, without internet. What it may not do is
+- **Nobody is asked.** The model may change everything in its copy. Commands run in the sandbox, without internet and without your other files. What it may not do is
   refused, and it says so in its report. It can only search the web when that is switched on.
 - **The check** is a command such as `cargo test`. Huli guesses it, and you can change it. It runs before the model starts and after
   it is done. If the task broke it, the model gets the output and up to two more tries.

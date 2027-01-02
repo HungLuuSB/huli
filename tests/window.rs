@@ -232,7 +232,7 @@ while read -r line; do
         *'First only find out'*) answer='I read it.\n\n1. a fox is there\n2. it is red' ;;
         *'Now do it. All tools'*) echo fox > fox.txt; case "$line" in *shy*) echo shy >> fox.txt ;; esac ;;
         *'not true yet'*) grep -q shy fox.txt || echo red >> fox.txt ;;
-        *'Another agent worked'*) answer='1: yes | fox.txt:1\n2: no | the fox has no color\n3: yes | fox.txt'
+        *'Another agent worked'*) answer='1: yes | fox.txt:1\n2: no | the fox in `fox.txt` has no color\n3: yes | fox.txt'
           grep -q red fox.txt && answer='1: yes | fox.txt:1\n2: yes | fox.txt:2\n3: yes | fox.txt'
           case "$line" in *'fetch a fox'*) answer='1: yes | fox.txt:1\n2: yes | fox.txt:2\n3: blocked | there is no internet to fetch it' ;; esac ;;
       esac
@@ -479,7 +479,8 @@ fn a_line_shows_how_far_the_model_is() {
     w.h.get_by_label_contains("echo: a long read").hover();
     w.h.run_steps(3);
     w.h.get_by_label_contains(" in all").hover();
-    w.see("thinking 8");
+    // 800 ms, and more when the computer is busy. The exact times are checked below.
+    w.until("the time it was thinking", |h| ["thinking 8", "thinking 9", "thinking 1."].iter().any(|s| h.query_all_by_label_contains(s).next().is_some()));
     let dir = w.dir.clone();
     w.until("the times on the disk", |_| Window::saved_in(&dir).first().is_some_and(|c| c["messages"][1]["times"].is_array()));
     let times = w.saved()[0]["messages"][1]["times"].clone();
@@ -4782,7 +4783,7 @@ fn a_task_goes_on_until_it_is_done() {
 
     // The user sees what is missing.
     w.h.get_by_label_contains("open paint a shy fox").click();
-    w.see("the fox has no color");
+    w.see("the fox in fox.txt has no color");
     w.click("tasks");
     w.h.get_by_label_contains("open fetch a fox").click();
     w.see("there is no internet to fetch it");
@@ -4894,6 +4895,47 @@ fn only_the_work_of_a_task_can_change_files() {
     assert_eq!(tools, ["find", "grep", "ls", "read"]);
     let sent = judge["messages"].to_string();
     assert!(sent.contains("New files, not shown here:\\ntail.txt") && !sent.contains("Nothing is changed or run now"), "{sent}");
+}
+
+#[test]
+#[ignore = "needs the pi coding agent and bubblewrap"]
+fn a_command_in_the_sandbox_sees_no_other_files_of_the_user() {
+    let (port, _) = fake_server();
+    let w = Window::project("hidden", port, Some("pi"));
+    let dir = w.dir.clone();
+    drop(w);
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap());
+    assert!(dir.starts_with(&home), "this test needs its files in the home folder");
+    let (den, secret) = (dir.join("den"), dir.join("secret.txt"));
+    std::fs::write(&secret, "the honey is in the oak").unwrap();
+    let _ = commit_all(&den);
+
+    // The check of a task, also in a copy, where git keeps its data in the project.
+    let run = |folder: &Path, command: &str| {
+        let out = std::process::Command::new("sh").args(["-c", &huli::tasks::sandboxed(folder, command)]).current_dir(folder).output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    };
+    let (copy, _) = huli::tasks::copy(&den, &dir.join("copy")).unwrap();
+    for folder in [&den, &copy] {
+        let (read, said) = run(folder, &format!("cat '{}'", secret.display()));
+        assert!(!read && !said.contains("honey"), "{said}");
+        let (git, said) = run(folder, "echo x > made.txt && git status --short && git log --oneline && cat src/den.rs");
+        assert!(git && said.contains("?? made.txt") && said.contains("fn paw"), "{said}");
+        let (wrote, said) = run(folder, "echo x > ~/huli-test-made.txt");
+        assert!(!wrote && said.contains("Read-only file system") && !home.join("huli-test-made.txt").exists(), "{said}");
+        let (_, all) = run(folder, "ls -A ~");
+        assert!(![".ssh", ".bash_history", ".gnupg", "Documents"].iter().any(|n| all.lines().any(|l| l == *n)), "{all}");
+    }
+
+    // The commands of the model.
+    let config = Config { port, agent_command: "pi".into(), notify: false, access: huli::store::Access::Auto, ..Default::default() };
+    let mut w = Window::with_config(dir, config);
+    w.patience = Duration::from_secs(25);
+    w.say(&format!("use bash {}", json!({"command": format!("cat '{}'; cat src/den.rs; false", secret.display())})));
+    w.see("saw no other files of the user");
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    let said = w.saved()[0]["messages"].to_string();
+    assert!(said.contains("fn paw") && !said.contains("the honey is"), "{said}");
 }
 
 #[test]

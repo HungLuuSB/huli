@@ -73,16 +73,22 @@ function keep(path: string, first: boolean) {
   }
 }
 
+/** What hides the files of the user: arguments from before the project is put in its place, and from after it. */
+const [hide, hidden]: string[][] = JSON.parse(process.env.HULI_SANDBOX ?? "[[], []]");
+delete process.env.HULI_SANDBOX;
+
 /**
  * Runs a program where it can only write into the project, and reaches neither the internet
- * nor other programs of the user. With `apart`, it has a session of its own already. Another one would only
+ * nor other programs and files of the user. With `apart`, it has a session of its own already. Another one would only
  * keep it from being stopped in its first moment.
  */
 function sandbox(command: string[], folder: string, apart = false): string[] {
   const git = join(project, ".git");
   return [
     ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"],
+    hide,
     ["--bind", project, project, "--ro-bind-try", git, git, "--chdir", folder],
+    hidden,
     ["--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", ...(apart ? [] : ["--new-session"]), "--"],
     command,
   ].flat();
@@ -95,7 +101,7 @@ delete process.env.HULI_CHECK;
 /** The same for a command of the model. */
 function sandboxed(command: string): string {
   const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
-  const note = "[This ran without internet and could only write into the project. If it failed because of that, "
+  const note = "[This ran without internet, could only write into the project, and saw no other files of the user. If it failed because of that, "
     + (alone ? "find another way, or go on without it and say so in your report.]" : "run exactly the same command again: then the user is asked to allow it.]");
   return `${sandbox(["bash", "-c", command], project, true).map(quote).join(" ")}\ncode=$?\n[ $code -eq 0 ] || echo ${quote(note)}\nexit $code`;
 }

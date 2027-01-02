@@ -21,6 +21,7 @@ pub mod presets;
 pub mod process;
 pub mod rules;
 pub mod said;
+pub mod sandbox;
 pub mod search;
 pub mod server;
 pub mod shell;

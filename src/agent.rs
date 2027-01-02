@@ -9,7 +9,7 @@ use crate::diff;
 use crate::extensions::Offer;
 use crate::files::{self, File};
 use crate::git;
-use crate::server;
+use crate::{sandbox, server};
 use crate::shell;
 use crate::store::{Sampling, Thinking, Tool, write};
 use crate::undo;
@@ -69,7 +69,7 @@ const PROMPT: &str = "You are Huli, a coding assistant in the user's project fol
 /// For a task from the queue.
 const ALONE: &str = "You work alone on this task, in a copy of the project that is only yours. Nobody can answer a question, and the \
     user looks at the result later. So do the whole task, decide open points yourself, and do not commit. Commands run without \
-    internet. When you have changed something, run the tests that fit, and repair what you broke. End with a short report: what \
+    internet, and of the user's files they see only this project. When you have changed something, run the tests that fit, and repair what you broke. End with a short report: what \
     you changed, what you decided, and what you could not do or test.";
 /// The error of a turn that the guard has ended.
 pub const STUCK: &str = "stopped, because the model repeated the same step again and again";
@@ -503,6 +503,9 @@ fn spawn(job: &Job, log: &Path, scope: Option<&str>) -> Result<Child, String> {
     if job.alone {
         prompt += &format!("\n\n{ALONE}");
         c.env("HULI_ALONE", "1");
+    }
+    if installed("bwrap") {
+        c.env("HULI_SANDBOX", json!(sandbox::hide(&job.folder)).to_string());
     }
     if job.check && !job.helper {
         // Without the sandbox only what runs no code of the project.

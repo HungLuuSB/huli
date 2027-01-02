@@ -4,7 +4,7 @@
 use crate::git::{self, run as git};
 use crate::undo::{self, Outcome};
 use crate::goal::Goal;
-use crate::{agent, diff};
+use crate::{agent, diff, sandbox};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -139,15 +139,19 @@ pub fn guess_check(project: &Path) -> String {
     }
 }
 
-/// The same command where it can only write into this folder, has no internet, and ends after a while.
+/// The same command where it can only write into this folder, sees no other files of the user, has no internet, and ends after a while.
 /// The guard of the agent does the same for the commands of the model.
 pub fn sandboxed(folder: &Path, command: &str) -> String {
     let (here, git) = (folder.display().to_string(), folder.join(".git").display().to_string());
     let most = LONGEST_CHECK.to_string();
+    let hide = sandbox::hide(folder);
+    let [before, after] = hide.each_ref().map(|all| all.iter().map(String::as_str).collect::<Vec<_>>());
     let args = [
         &["timeout", "--foreground", "-k", "5", &most, "bwrap"][..],
         &["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"],
+        &before,
         &["--bind", &here, &here, "--ro-bind-try", &git, &git, "--chdir", &here],
+        &after,
         &["--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent"],
         &["--", "bash", "-c", command],
     ]
