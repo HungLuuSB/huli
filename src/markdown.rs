@@ -215,6 +215,21 @@ fn job(line: &[Span], size: f32, color: egui::Color32, strong: bool) -> LayoutJo
     job
 }
 
+/// One line of text where only `code` looks different.
+pub fn line(ui: &mut Ui, text: &str, size: f32, color: egui::Color32) -> egui::Response {
+    ui.add(Label::new(job(&codes(text), size, color, false)).wrap())
+}
+
+/// Takes the text between two backticks as code. One that is alone stays as it is.
+fn codes(text: &str) -> Line {
+    let parts: Vec<&str> = text.split('`').collect();
+    let span = |text: String, code| Span { text, code, ..Default::default() };
+    if parts.len().is_multiple_of(2) {
+        return vec![span(text.to_owned(), false)];
+    }
+    parts.iter().enumerate().filter(|(_, p)| !p.is_empty()).map(|(i, p)| span((*p).to_owned(), i % 2 == 1)).collect()
+}
+
 fn inline(ui: &mut Ui, line: &[Span], size: f32, color: egui::Color32, strong: bool) {
     let job = job(line, size, color, strong);
     if line.iter().all(|s| s.link.is_none()) {
@@ -679,5 +694,12 @@ mod tests {
             parse(&full[..i]);
         }
         assert_eq!(parse("```py\nprint(1)"), [Block::Code { lang: "py".into(), text: "print(1)".into() }]);
+    }
+
+    #[test]
+    fn only_pairs_of_backticks_are_code() {
+        let all = |s: &str| codes(s).into_iter().map(|s| (s.text, s.code)).collect::<Vec<_>>();
+        assert_eq!(all("run `make test` now"), [("run ".to_owned(), false), ("make test".into(), true), (" now".into(), false)]);
+        assert_eq!(all("a ` alone"), [("a ` alone".to_owned(), false)]);
     }
 }

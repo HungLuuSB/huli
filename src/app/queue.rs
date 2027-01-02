@@ -3,7 +3,7 @@
 
 use super::view::{centered, heading, short, time};
 use super::{Active, App, Draft, Event, Mode, Part, Waiting, Work, announce, title};
-use crate::agent;
+use crate::{agent, markdown};
 use crate::goal::{self, Goal, ROUNDS, State};
 use crate::shell::{Output, Shell};
 use crate::store::{Changed, Chat, Message, Role};
@@ -929,11 +929,11 @@ impl App {
                     });
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 2.0;
-                        let r = text(ui, p.text.as_str(), t.small, t.ink);
+                        let r = markdown::line(ui, &p.text, t.small, t.ink);
                         match p.state {
                             _ if p.why.is_empty() => {}
-                            Some(State::True) => drop(r.on_hover_text(&p.why)),
-                            _ => drop(text(ui, p.why.as_str(), t.small, t.muted)),
+                            Some(State::True) => drop(r.on_hover_text(p.why.replace('`', ""))),
+                            _ => drop(markdown::line(ui, &p.why, t.small, t.muted)),
                         }
                     });
                 });

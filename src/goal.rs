@@ -78,7 +78,8 @@ pub fn judge(task: &str, goal: &Goal, check: &str, report: &str) -> String {
          what only the user can decide or do, the rule of the project that forbids it, or that it needs the internet, which commands \
          do not have here\nSay no only when you can name what is wrong.\nThe last point is about the words of the user, and not about the other \
          points: look whether the result itself is there. When it is not, and it cannot be reached here, say blocked and what the user has to do, \
-         also when everything is prepared for it.",
+         also when everything is prepared for it. Any other point that is not true for the same reason is blocked too, \
+         and not a no: a no sends the agent back to work, so it is only for what the agent can repair here.",
         goal.list(),
         agent::cut_to(report.trim().to_owned(), LONGEST_REPORT, true)
     )
