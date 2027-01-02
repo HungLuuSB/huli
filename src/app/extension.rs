@@ -5,7 +5,7 @@ use super::view::{divider, heading};
 use super::write::Boxes;
 use super::{App, Event};
 use crate::agent::Question;
-use crate::extensions::{Drawing, Entry, Extension, Item, Offer, Own, Pick, Place, Running, Sound, Style, Timed};
+use crate::extensions::{Drawing, Entry, Extension, Graph, Item, Offer, Own, Pick, Place, Running, Sound, Style, Timed};
 use crate::store::{Access, Chat};
 use crate::tasks::Planned;
 use crate::theme::{bold, regular, t};
@@ -871,6 +871,55 @@ fn since(start: f64) -> f64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) - start
 }
 
+/// How far the tracks of a graph are from each other.
+const TRACK: f32 = 15.0;
+
+/// Each track has its color, from those of the theme.
+fn track(n: u8) -> egui::Color32 {
+    let t = t();
+    [t.accent, t.code_string, t.code_number, t.code_function, t.code_keyword, t.warning][usize::from(n) % 6]
+}
+
+/// The part of a graph that belongs to one line of a list. Its lines meet those of the lines above and below.
+fn graph(painter: &Painter, r: Rect, g: &Graph, on: bool) {
+    let x = |n: u8| r.left() + (f32::from(n) + 0.5) * TRACK;
+    let dot = pos2(x(g.dot), r.center().y);
+    let stroke = |n: u8| egui::Stroke::new(1.8, track(n));
+    // A single segment would be moved to whole pixels, and stand a bit beside the curves.
+    let straight = |n: u8, from: f32, to: f32| _ = painter.add(egui::Shape::line(vec![pos2(x(n), from), pos2(x(n), to)], stroke(n)));
+    for &n in &g.past {
+        straight(n, r.top(), r.bottom());
+    }
+    for (all, end) in [(&g.from, r.top()), (&g.to, r.bottom())] {
+        for &n in all.iter().filter(|n| **n != g.dot) {
+            // Out of the dot to the side, and around a corner onto the track.
+            let (side, way) = ((x(n) - dot.x).signum(), (end - dot.y).signum());
+            let round = TRACK * 0.55;
+            let corner = pos2(x(n), dot.y);
+            let (a, b) = (corner - vec2(side * round, 0.0), corner + vec2(0.0, way * round));
+            let mut line = vec![dot];
+            line.extend((0..=8).map(|i| {
+                let k = i as f32 / 8.0;
+                a.lerp(corner, k).lerp(corner.lerp(b, k), k)
+            }));
+            line.push(pos2(x(n), end));
+            painter.add(egui::Shape::line(line, stroke(n)));
+        }
+    }
+    for (all, end) in [(&g.from, r.top()), (&g.to, r.bottom())] {
+        if all.contains(&g.dot) {
+            straight(g.dot, dot.y, end);
+        }
+    }
+    let t = t();
+    if on {
+        painter.circle(dot, 5.5, t.bg, stroke(g.dot));
+        painter.circle_filled(dot, 2.5, t.ink);
+    } else {
+        painter.circle_filled(dot, 4.0, track(g.dot));
+    }
+}
+
 /// The bars of what is heard, around a round picture. The bass is at the bottom, and both halves are the same.
 fn ring(painter: &Painter, middle: egui::Pos2, from: f32, to: f32, heard: &Heard) {
     let t = t();
@@ -1311,8 +1360,9 @@ impl Pen<'_> {
                 ui.scope(|ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     let tall = items.iter().any(|e| !e.image.is_empty());
+                    let tracks = items.iter().filter_map(|e| e.graph.as_ref()).map(Graph::tracks).max().unwrap_or(0);
                     for (i, e) in items.iter().enumerate() {
-                        ui.push_id(i, |ui| self.entry(ui, id, e, tall));
+                        ui.push_id(i, |ui| self.entry(ui, id, e, tall, tracks));
                     }
                 });
             }
@@ -1382,11 +1432,11 @@ impl Pen<'_> {
         }
     }
 
-    /// A line of a list.
-    fn entry(&mut self, ui: &mut Ui, list: &str, e: &Entry, tall: bool) {
+    /// A line of a list, in which the graph has so many tracks.
+    fn entry(&mut self, ui: &mut Ui, list: &str, e: &Entry, tall: bool, tracks: usize) {
         let t = t();
         let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), if tall { 48.0 } else { 26.0 }), Sense::click());
-        response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, e.on, &e.text));
+        response.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, e.on, e.tags.iter().chain([&e.text]).map(String::as_str).collect::<Vec<_>>().join(" ")));
         if !ui.is_rect_visible(r) {
             return;
         }
@@ -1399,6 +1449,31 @@ impl Pen<'_> {
         if tall {
             self.pictures.paint(ui, Rect::from_center_size(pos2(left + 18.0, r.center().y), vec2(36.0, 36.0)), &e.image);
             left += 48.0;
+        }
+        if tracks > 0 {
+            // A wide graph is cut, so that the texts still have room.
+            let place = r.with_min_x(left).with_max_x(left + (tracks as f32 * TRACK).min(r.width() * 0.4));
+            if let Some(g) = &e.graph {
+                graph(&ui.painter().with_clip_rect(place.expand2(vec2(3.0, 0.0)).intersect(ui.clip_rect())), place, g, e.on);
+            }
+            left = place.right() + 10.0;
+        }
+        let color = e.graph.as_ref().map_or(t.accent, |g| track(g.dot));
+        let most = left + r.width() * 0.35;
+        for (i, tag) in e.tags.iter().enumerate() {
+            let g = elided(ui, tag, regular(t.label), t.ink, 170.0);
+            let more = elided(ui, &format!("+{}", e.tags.len() - i), regular(t.label), t.muted, 40.0);
+            let fits = i == 0 || left + g.size().x + 12.0 <= most;
+            let g = if fits { g } else { more };
+            let place = Rect::from_center_size(pos2(left + g.size().x / 2.0 + 5.0, r.center().y), vec2(g.size().x + 10.0, 18.0)).round();
+            if fits {
+                ui.painter().rect(place, t.radius * 0.6, color.gamma_multiply(0.14), egui::Stroke::new(1.0, color.gamma_multiply(0.7)), egui::StrokeKind::Inside);
+            }
+            ui.painter().galley((place.center() - g.size() / 2.0).round(), g, t.ink);
+            left = place.right() + if i + 1 == e.tags.len() || !fits { 8.0 } else { 5.0 };
+            if !fits {
+                break;
+            }
         }
         let mut right = r.right();
         let mut put = |ui: &Ui, what: &str, room: f32| {

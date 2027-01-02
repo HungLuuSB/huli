@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 /// What Huli can do. 2 has lines with times, and pictures that fill the page. 3 has tools for the model, and Markdown.
 /// 4 tells which project is open, if the extension asks for that.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// So many tools are enough for one extension. Each takes room in the context.
 const MOST_TOOLS: usize = 16;
 /// The model gets no more of an answer.
@@ -474,6 +474,29 @@ pub struct Entry {
     pub slide: bool,
     /// The buttons stand right behind the text, and not at the end.
     pub near: bool,
+    /// Its part of a graph that runs through the whole list.
+    pub graph: Option<Graph>,
+    /// Short names in front of the text, such as branches.
+    pub tags: Vec<String>,
+}
+
+/// A dot and the lines around it, each on a track. The first track is 0.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct Graph {
+    pub dot: u8,
+    /// Tracks that come from the entry above and end in the dot.
+    pub from: Vec<u8>,
+    /// Tracks that begin in the dot and go to the entry below.
+    pub to: Vec<u8>,
+    /// Tracks that only pass.
+    pub past: Vec<u8>,
+}
+
+impl Graph {
+    pub fn tracks(&self) -> usize {
+        self.from.iter().chain(&self.to).chain(&self.past).chain([&self.dot]).max().map_or(0, |n| usize::from(*n) + 1)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

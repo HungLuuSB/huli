@@ -71,11 +71,12 @@ pub enum Icon {
 }
 
 /// The icons that an extension can use for its buttons.
-const NAMED: [(&str, Icon); 43] = [
+const NAMED: [(&str, Icon); 44] = [
     ("add", Icon::Plus),
     ("back", Icon::Back),
     ("bell", Icon::Bell),
     ("bolt", Icon::Bolt),
+    ("branch", Icon::Branch),
     ("check", Icon::Check),
     ("close", Icon::Close),
     ("copy", Icon::Copy),

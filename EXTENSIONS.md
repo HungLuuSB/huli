@@ -78,7 +78,7 @@ One JSON object in each line of its standard input.
 
 | Line | When |
 |---|---|
-| `{"event": "start", "version": 4}` | first. Huli 0.5.0 says 2, 1.0.0 says 3, and 1.0.1 says 4. Parts marked with ² need at least this version: an older Huli refuses `lines`, `markdown`, `editor`, `choice` and `screen`, and ignores the other keys |
+| `{"event": "start", "version": 5}` | first. Huli 0.5.0 says 2, 1.0.0 says 3, 1.0.1 says 4, and 1.0.2 says 5. Parts marked with ² need at least this version: an older Huli refuses `lines`, `markdown`, `editor`, `choice` and `screen`, and ignores the other keys |
 | `{"event": "project", "folder": "/…"}` | another project was opened, or the first one. Only with `project` |
 | `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
 | `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
@@ -133,15 +133,19 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | `columns` | `columns`: lists of parts next to each other, and `widths`: the share of each, such as `[3, 1]`. 0 is as wide as the picture at the top of it. In a narrow place, columns without such a picture go below each other |
 | `slider` | `id`, `value`, `max`, and the texts `from` and `to` at its ends. With `start`, the Unix time at which it was at 0, it moves on by itself, a second for each, from Huli 0.6.0 on. With an `icon` ² in front of it, a click on that is told. With a `width` ², a row that is too narrow leaves it out. One without texts at the start of `bar` is the upper edge of the bar ² |
 | `input` | `id` and `hint`. With `"clear": true`, Enter empties it. With `"focus": true`, it has the cursor when it shows up |
-| `list` | `id` and `items`, each with `id`, `text`, `note`, and `on` for the chosen one. Also `image`, `end` for a text at the right, and `actions`: buttons under the pointer, each with `id`, `icon` and `text`. One with `"on": true` stays without the pointer. With `"near": true` ², they stand right behind the text. With `"slide": true`, a `text` that is too long slides by when the pointer is on it |
+| `list` | `id` and `items`, each with `id`, `text`, `note`, and `on` for the chosen one. Also `image`, `end` for a text at the right, and `actions`: buttons under the pointer, each with `id`, `icon` and `text`. One with `"on": true` stays without the pointer. With `"near": true` ², they stand right behind the text. With `"slide": true`, a `text` that is too long slides by when the pointer is on it. `tags`, from Huli 1.0.2 on, are short names in front of the text. `graph`, from Huli 1.0.2 on, draws a graph through the list, see below |
 | `grid` | `id` and `items` like in a list, as cards with a picture. `rows` is the most rows to show |
 | `lines` ² | `id` and `items`, such as the lyrics of a song, each with `text`, and `at` and `end` in seconds. `start` is the Unix time at which the song was at 0. Without it, the song stands still at `place`. Huli keeps the line of now in the middle until the user scrolls. With `words`, each with `at`, `end` and `text`, the words light up one after the other. Without them, their time is estimated. A click on a line is told with its number as `value`. `below` is a list of parts after the last line |
 | `line` | none, it divides the parts |
 
-Icons for buttons: `add`, `back`, `bell`, `bolt`, `check`, `close`, `copy`, `down`, `edit`, `expand`, `file`, `folder`, `heart`,
+Icons for buttons: `add`, `back`, `bell`, `bolt`, `branch`, `check`, `close`, `copy`, `down`, `edit`, `expand`, `file`, `folder`, `heart`,
 `heart-full`, `home`, `left`, `link`, `list`, `lyrics`, `next`, `note`, `pause`, `picture`, `play`, `power`, `radio`, `repeat`,
 `repeat-one`, `retry`, `right`, `search`, `send`, `settings`, `shrink`, `shuffle`, `stop`, `trash`, `up`, `volume`, `volume-off`, `wave`, `web`.
 `heart-full` is always red.
+
+A `graph` in a list, such as the branches of a project, has tracks next to each other, and the first one is 0. Each entry tells its part:
+`{"dot": 0, "from": [0, 1], "to": [0], "past": [2]}` has a dot on the first track. The tracks in `from` come from the entry above and end
+in the dot, those in `to` go from the dot to the entry below, and those in `past` only pass. An entry with `on` has a larger dot.
 
 The file of a `sound` has 20 moments for each second, and for each moment 48 bytes: how loud 48 pitches are, from low to high.
 

@@ -4050,6 +4050,41 @@ fn the_branch_is_in_sight() {
 }
 
 #[test]
+fn a_list_draws_a_graph() {
+    let (port, _) = fake_server();
+    let mut w = Window::open("extension-graph", port, "none");
+    w.see("ready");
+    let folder = w.dir.join("config/extensions/den");
+    std::fs::create_dir_all(&folder).unwrap();
+    // The second one is a branch, and the last one has more tracks than there is room.
+    let script = r#"
+import json, sys
+items = [
+    {"id": "a", "text": "Join the tunnels", "tags": ["main", "origin/main"], "on": True, "graph": {"dot": 0, "to": [0, 1]}},
+    {"id": "b", "text": "Dig", "tags": ["a-long-name-of-a-branch"] * 9, "graph": {"dot": 1, "from": [1], "to": [1], "past": [0]}},
+    {"id": "c", "text": "No graph", "end": "1 d"},
+    {"id": "d", "text": "First", "graph": {"dot": 0, "from": [0, 1, 255]}}]
+for line in sys.stdin:
+    with open("got", "a") as f: f.write(line)
+    print(json.dumps({"show": [{"type": "list", "id": "list", "items": items}]}), flush=True)
+"#;
+    std::fs::write(folder.join("den.py"), script).unwrap();
+    std::fs::write(folder.join("extension.json"), r#"{"name": "den", "page": true, "run": ["python3", "den.py"]}"#).unwrap();
+    w.click("settings");
+    w.click("extensions settings");
+    w.click("turn on den");
+    w.click("close");
+    w.click("den");
+    w.see("main origin/main Join the tunnels");
+    // The lines only meet when nothing is between the entries.
+    let rect = |w: &Window, label: &str| w.h.get_by_label(label).rect();
+    let (first, last) = (rect(&w, "main origin/main Join the tunnels"), rect(&w, "First"));
+    assert_eq!((last.top() - first.top()) / first.height(), 3.0);
+    w.click("First");
+    w.until("the click", |_| std::fs::read_to_string(folder.join("got")).is_ok_and(|g| g.contains(r#"{"event":"click","id":"list","value":"d"}"#)));
+}
+
+#[test]
 fn lines_follow_the_time_until_the_user_scrolls() {
     let (port, _) = fake_server();
     let mut w = Window::open("extension-lines", port, "none");
@@ -4321,7 +4356,7 @@ done"#;
     w.click("turn on den");
     w.see("turn off den");
     w.click("close");
-    got(&mut w, r#"{"event":"start","version":4}"#);
+    got(&mut w, r#"{"event":"start","version":5}"#);
 
     w.click("den");
     got(&mut w, r#"{"event":"open"}"#);
