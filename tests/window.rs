@@ -2562,6 +2562,14 @@ fn planning_changes_nothing_even_with_full_access() {
         w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
         w.h.run_steps(3);
     }
+    // The user is there and can stop it, so it may try more often than in a task.
+    let all: Vec<_> = (0..5).map(|i| format!("bash {}", json!({"command": format!("echo {i} > made.txt")}))).collect();
+    w.say(&format!("/plan turns 5\n{}", all.join("\n")));
+    w.see("echo: This does not work in this step");
+    w.until("the agent to end", |h| h.query_by_label("stop").is_none());
+    assert!(!den.join("made.txt").exists());
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(3);
     // Reading works, and without a plan it may do everything again.
     w.say("/plan use read {\"path\":\"src/den.rs\"}");
     w.see("fn paw");
@@ -4876,6 +4884,41 @@ fn only_the_work_of_a_task_can_change_files() {
     assert_eq!(tools, ["find", "grep", "ls", "read"]);
     let sent = judge["messages"].to_string();
     assert!(sent.contains("New files, not shown here:\\ntail.txt") && !sent.contains("Nothing is changed or run now"), "{sent}");
+}
+
+#[test]
+#[ignore = "needs the pi coding agent and bubblewrap"]
+fn a_task_goes_on_when_the_model_never_says_what_done_means() {
+    let (port, seen) = fake_server();
+    let mut w = Window::project("real-stuck", port, Some("pi"));
+    w.patience = Duration::from_secs(25);
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
+    let _ = commit_all(&den);
+    w.see("ready");
+    w.click("tasks");
+    w.click("until done");
+    // It wants to run something again and again: another command each time, or always the same.
+    let other: Vec<_> = (0..9).map(|i| format!("bash {}", json!({"command": format!("echo {i} > made.txt")}))).collect();
+    for (title, lines) in [("turns 9", other.clone()), ("turns 8", vec![other[0].clone(); 8])] {
+        w.h.get_by_role(egui::accesskit::Role::MultilineTextInput).focus();
+        w.write(&format!("{title}\n{}", lines.join("\n")));
+        w.h.key_press(Key::Enter);
+        w.click("start tasks");
+        let ended = |c: &Value| c["title"].as_str().unwrap().starts_with(title) && c["errand"]["open"] == false;
+        w.until("the session on the disk", |_| Window::saved_in(&dir).iter().any(ended));
+        let chat = Window::saved_in(&dir).into_iter().find(ended).unwrap();
+        let messages = chat["messages"].as_array().unwrap();
+        let second = messages.iter().skip(1).position(|m| m["role"] == "user").unwrap() + 1;
+        let refused: Vec<_> = messages[..second].iter().flat_map(|m| m["tools"].as_array().cloned().unwrap_or_default()).map(|t| t["output"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(refused.len(), 4, "{refused:#?}");
+        assert!(refused[0].contains("Nothing is changed or run now") && refused[1].contains("write your answer now"), "{refused:#?}");
+        // The task is the only point then, and the work begins.
+        assert_eq!(messages[second]["text"], "do it. it is done when 1 point is true");
+        assert_eq!((&chat["errand"]["problem"], chat["errand"]["goal"]["points"].as_array().unwrap().len()), (&Value::Null, 1), "{chat:#}");
+    }
+    assert!(!w.shows("the tasks are paused"));
+    let asked = seen.chats.lock().unwrap()[0]["messages"].to_string();
+    assert!(asked.contains("no internet"), "{asked}");
 }
 
 #[test]

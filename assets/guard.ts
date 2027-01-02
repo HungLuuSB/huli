@@ -164,6 +164,13 @@ const steps = new Map<string, { writes: boolean, result: string, equal: number, 
 const running = new Map<string, string>();
 let refused = 0;
 
+/** While the model shall only read and then write, so many changes and commands are refused. They count together, also when each is another one. */
+const mostEarly = 4;
+let early = 0;
+const notYet = ["Nothing is changed or run now. Only read the files you need, and then write what was asked for.",
+  "This does not work in this step, also not with another command. You know enough: write your answer now, in the form that was asked for, "
+  + "and use no tool before it. Where you are not sure, take the simplest."];
+
 function remember(step: string, tool: string, result: string, failed: boolean) {
   const writes = writing.has(tool);
   // After a new change the same command or search can bring something else.
@@ -201,7 +208,7 @@ export default function (pi: ExtensionAPI) {
     // The user may want something done again.
     if (event.message.role !== "user") return;
     steps.clear();
-    refused = 0;
+    [refused, early] = [0, 0];
   });
   pi.on("tool_call", async (event, ctx) => {
     if (event.toolName === "bash") activate();
@@ -210,7 +217,8 @@ export default function (pi: ExtensionAPI) {
     const old = steps.get(step);
     if (old && (old.equal >= mostEqual || old.uses >= mostUses)) {
       refused += 1;
-      if (refused > mostRefused) ctx.ui.setStatus("huli", "stuck");
+      if (early) early += 1;
+      if (refused > mostRefused || (alone && early >= mostEarly)) ctx.ui.setStatus("huli", "stuck");
       return block(repeated);
     }
     const no = await check(event, ctx);
@@ -263,7 +271,10 @@ export default function (pi: ExtensionAPI) {
       return undefined;
     }
     if (answer === "plan") {
-      return block("Nothing is changed or run now. Only read the files you need, and then write what was asked for.");
+      early += 1;
+      // For a plan the user is there, and can stop it.
+      if (alone && early >= mostEarly) ctx.ui.setStatus("huli", "stuck");
+      return block(notYet[early > 1 ? 1 : 0]);
     }
     if (answer !== "allow") {
       return block(denied);

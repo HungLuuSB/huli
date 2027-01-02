@@ -3,6 +3,7 @@
 
 use super::view::{centered, heading, short, time};
 use super::{Active, App, Draft, Event, Mode, Part, Waiting, Work, announce, title};
+use crate::agent;
 use crate::goal::{self, Goal, ROUNDS, State};
 use crate::shell::{Output, Shell};
 use crate::store::{Changed, Chat, Message, Role};
@@ -490,12 +491,12 @@ impl App {
         self.ask_for_task(id, part);
     }
 
-    /// The model has written down what done means, and begins.
-    fn aimed(&mut self, id: &str) {
+    /// The model has written down what done means, and begins. When it got stuck, the task itself is the only point.
+    fn aimed(&mut self, id: &str, wrote: bool) {
         let Some(chat) = self.chat_mut(id) else { return };
         let (task, answer) = (chat.messages[0].text.clone(), chat.messages.last().map(|m| m.text.clone()).unwrap_or_default());
         let Some(goal) = chat.errand.as_mut().and_then(|e| e.goal.as_mut()) else { return };
-        goal.set(&answer);
+        goal.set(if wrote { &answer } else { "" });
         let (prompt, points) = (goal::work(&task, goal), many(goal.points.len(), "point"));
         let are = if goal.points.len() == 1 { "is" } else { "are" };
         self.say_for_task(id, format!("do it. it is done when {points} {are} true"), prompt, Part::Task);
@@ -615,7 +616,9 @@ impl App {
         let Some(errand) = &mut chat.errand else { return };
         let well = error.is_none() && !a.stopping && self.tasks.step(&id).is_some();
         match a.part {
-            Part::Goal if well => return self.aimed(&id),
+            Part::Goal if well => return self.aimed(&id, true),
+            // It could not say what done means. That is no reason not to begin.
+            Part::Goal if !a.stopping && self.tasks.step(&id).is_some() && error.as_deref() == Some(agent::STUCK) => return self.aimed(&id, false),
             Part::Judge if well => return self.judged(&id),
             // The check is still about these files.
             Part::Judge => {}

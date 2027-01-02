@@ -48,7 +48,9 @@ pub fn request(task: &str) -> String {
          use read, ls, find and grep, and read only what this needs. End your answer with a numbered list of 1 to 5 points that are \
          true when the task is done, one line for each. Somebody who has not seen your work has to be able to check each one in the \
          files, such as “an empty name gives an error, and a test shows it”. Take only what the task asks for or clearly needs, no \
-         steps of work, and no wishes of your own. For a question, the one point is what the answer has to say.]"
+         steps of work, and no wishes of your own. If the task can mean more than one thing, take the simplest. For a question, the one \
+         point is what the answer has to say. Commands have no internet, also later. If the task needs it, still write down what the \
+         task asks for, and do not look for a way around it: what cannot be done is said at the end.]"
     )
 }
 
@@ -69,7 +71,8 @@ pub fn judge(task: &str, goal: &Goal, check: &str, report: &str) -> String {
          true:\n{}\n{check}\n\nWhat the agent says about its work:\n{}\n\nJudge only these points. Something else that you would do \
          in another way is no reason for a no. End your answer with one line for each point, with its number, one of the words yes, no \
          or blocked, and the reason:\n1: yes | path:line that shows it\n2: no | what exactly is missing or wrong, and where\n3: blocked | \
-         what only the user can decide or do, or the rule of the project that forbids it\nSay no only when you can name what is wrong.",
+         what only the user can decide or do, the rule of the project that forbids it, or that it needs the internet, which commands \
+         do not have here\nSay no only when you can name what is wrong.",
         goal.list(),
         agent::cut_to(report.trim().to_owned(), LONGEST_REPORT, true)
     )

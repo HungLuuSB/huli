@@ -71,6 +71,8 @@ const ALONE: &str = "You work alone on this task, in a copy of the project that 
     user looks at the result later. So do the whole task, decide open points yourself, and do not commit. Commands run without \
     internet. When you have changed something, run the tests that fit, and repair what you broke. End with a short report: what \
     you changed, what you decided, and what you could not do or test.";
+/// The error of a turn that the guard has ended.
+pub const STUCK: &str = "stopped, because the model repeated the same step again and again";
 /// The tool that hands a task to a helper: an agent that starts fresh, can only read, and gives
 /// back its answer.
 pub const HELPER: &str = "helper";
@@ -602,7 +604,7 @@ fn follow(job: &Job, stdin: &mut Option<ChildStdin>, rx: &Receiver<In>, send: &d
             }
             // The guard refuses a step that was done again and again, and the model still wants it.
             "extension_ui_request" if !stopping && r.status_key == "huli" && r.status_text == "stuck" => {
-                end = Err("stopped, because the model repeated the same step again and again".into());
+                end = Err(STUCK.into());
                 stopping = true;
                 deadline = Some(Instant::now() + END);
                 tell(json!({"type": "abort"}))?;
