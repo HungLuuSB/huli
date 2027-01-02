@@ -176,6 +176,7 @@ impl App {
         let free = self.snapshot.online() && self.active.is_none() && self.waiting.is_empty();
         let busy = self.is_busy();
         let shown = self.view.tabs.shown().map(|p| p.path.clone());
+        let branch = self.branch.clone();
         let (mut close, mut commit, mut write, mut stop, mut look) = (false, false, false, false, None);
         let Some(c) = &mut self.commit else { return };
         let chosen = c.files.iter().flatten().filter(|f| f.1).count();
@@ -184,13 +185,24 @@ impl App {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.horizontal(|ui| {
-                let title = match &c.files {
-                    None => "commit".to_owned(),
-                    Some(f) if f.is_empty() => "everything is committed".into(),
-                    Some(f) if f.len() == 1 => "commit: 1 file".into(),
-                    Some(f) => format!("commit: {chosen} of {} files", f.len()),
+                let (to, color) = match &branch {
+                    Some(b) if b.name.is_empty() => (" to no branch".to_owned(), t.warning),
+                    Some(b) => (format!(" to {}", b.name), t.ink),
+                    None => (String::new(), t.ink),
                 };
-                ui.add(Label::new(RichText::new(title).size(t.small).color(t.ink)).selectable(false));
+                let title = match &c.files {
+                    None => format!("commit{to}"),
+                    Some(f) if f.is_empty() => "everything is committed".into(),
+                    Some(f) if f.len() == 1 => format!("commit{to}: 1 file"),
+                    Some(f) => format!("commit{to}: {chosen} of {} files", f.len()),
+                };
+                let galley = elided(ui, &title, regular(t.small), color, ui.available_width() - 90.0);
+                let (r, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &title));
+                ui.painter().galley(r.min, galley, color);
+                if let Some(b) = &branch {
+                    response.on_hover_text(b.about());
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     close = icon_button(Icon::Close, "close the commit").show(ui).clicked();
                     let Some(files) = c.files.as_mut().filter(|f| f.len() > 1) else { return };

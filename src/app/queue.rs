@@ -276,6 +276,15 @@ impl App {
         true
     }
 
+    /// Adds what an extension has made into tasks.
+    pub fn take_tasks(&mut self, new: Vec<Planned>) {
+        let name = new.last().and_then(|p| p.project.file_name()).unwrap_or_default().to_string_lossy().into_owned();
+        self.tasks.saved.waiting.extend(new);
+        self.save_queue();
+        self.said = Some((format!("added to the tasks of {name}").into(), Instant::now()));
+        self.next();
+    }
+
     /// Adds what follows "/tasks" in the message box. Returns false when the draft is something else.
     pub fn write_tasks(&mut self) -> bool {
         let draft = self.drafts.get(&self.current).cloned().unwrap_or_default();

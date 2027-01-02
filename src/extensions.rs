@@ -2,7 +2,8 @@
 //!
 //! An extension is a folder with an `extension.json`, which names the program to run. Huli writes
 //! what the user does to its input, and reads what to show from its output, one JSON object in
-//! each line. Huli draws everything itself, and tells an extension nothing about the chats.
+//! each line. Huli draws everything itself, and tells an extension nothing about the chats. One that is made for
+//! projects can ask for the folder of the open one.
 
 use crate::markdown::{self, Block};
 use eframe::egui;
@@ -19,11 +20,15 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// What Huli can do. 2 has lines with times, and pictures that fill the page. 3 has tools for the model, and Markdown.
-const VERSION: u32 = 3;
+/// 4 tells which project is open, if the extension asks for that.
+const VERSION: u32 = 4;
 /// So many tools are enough for one extension. Each takes room in the context.
 const MOST_TOOLS: usize = 16;
 /// The model gets no more of an answer.
 const LONGEST_ANSWER: usize = 12_000;
+/// The longest task that an extension can add, and how many at once.
+const LONGEST_TASK: usize = 12_000;
+const MOST_TASKS: usize = 20;
 /// The longest line that is read.
 const LONGEST: u64 = 1024 * 1024;
 /// How long a program may take to end by itself.
@@ -52,6 +57,8 @@ pub struct Extension {
     pub beside: bool,
     /// The languages of code, such as `html`, that it can show. A button next to such code hands it over.
     pub opens: Vec<String>,
+    /// Whether it gets the folder of the open project, and can add tasks for it.
+    pub project: bool,
     #[serde(skip)]
     pub folder: PathBuf,
 }
@@ -507,6 +514,10 @@ struct Said {
     mark: Option<bool>,
     /// A text for the message box. Only the user sends it.
     insert: Option<String>,
+    /// A task for the project it was told. Only the user starts it.
+    task: Option<String>,
+    /// It has done something to the project, so Huli looks at it again.
+    changed: Option<bool>,
     /// A short message, shown for a moment.
     say: Option<String>,
     /// What a tool has brought, for the model.
@@ -540,6 +551,8 @@ pub struct Shown {
     pub count: u64,
     pub mark: bool,
     pub insert: String,
+    pub tasks: Vec<String>,
+    pub changed: bool,
     pub say: Option<String>,
     /// What the tools have brought, by the numbers of their uses.
     pub answers: Vec<(String, Result<String, String>)>,
@@ -561,6 +574,8 @@ pub struct Running {
     /// What it was started with. Another one needs a new start.
     pub extension: Extension,
     pub shown: Arc<Mutex<Shown>>,
+    /// The project that it was told last.
+    pub project: Option<PathBuf>,
     /// Dropping this closes its input.
     to: Option<Sender<Value>>,
     ends: Sender<End>,
@@ -603,7 +618,7 @@ impl Running {
                 ctx.request_repaint();
             }
         });
-        let running = Self { extension: extension.clone(), shown, to: Some(to), ends, thread: Some(thread) };
+        let running = Self { extension: extension.clone(), shown, project: None, to: Some(to), ends, thread: Some(thread) };
         running.tell(json!({"event": "start", "version": VERSION}));
         running
     }
@@ -691,6 +706,10 @@ fn read(out: impl Read, name: &str, state: &Mutex<Shown>, ctx: &egui::Context) {
                     s.answers.push((a.call, result));
                 }
                 let room = (64 * 1024usize).saturating_sub(s.insert.len());
+                let tasks = said.task.iter().map(|t| t.trim()).filter(|t| !t.is_empty()).map(|t| crate::agent::cut_to(t.to_owned(), LONGEST_TASK, false));
+                s.tasks.extend(tasks.take(1));
+                s.tasks.truncate(MOST_TASKS);
+                s.changed |= said.changed.unwrap_or_default();
                 s.insert.extend(said.insert.iter().flat_map(|t| t.chars()).take(room));
             }
             Err(e) => s.problem = Some(format!("huli does not understand what it says: {e}")),

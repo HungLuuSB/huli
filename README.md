@@ -134,6 +134,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - New errors are found right after a change of the model, for example with `cargo check`, and it gets them before it goes on
 - Undo takes back what the model changed in the files, turn by turn, and asks first when you have changed them since. Redo brings it back
 - Click a changed line, or drag over the line numbers of a file, and write a note such as "round this" or "explain this". All notes go to the model with your next message, with their file and line
+- The branch is in sight, with `↑3` for three commits that are not pushed yet
 - Commit from the window: choose the files, and write the message or let the model write it. Nothing is pushed
 - The model can ask you with a few choices, and you pick one or write another answer
 - One page shows every tool and skill of the model, and which of them work without asking

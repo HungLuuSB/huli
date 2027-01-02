@@ -58,24 +58,75 @@ impl Change {
     }
 }
 
-pub fn look(folder: &Path) -> (Git, Vec<Change>) {
-    match status(folder, &[]) {
-        Some(changes) => (Git::Changed(changes.len()), changes),
-        None => (Git::Missing, Vec::new()),
+/// Where the next commit goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Branch {
+    /// Empty when no branch is checked out. Commits made there are easy to lose.
+    pub name: String,
+    /// The branch on the server that it belongs to, if there is one, and how many commits that one does not have yet.
+    pub server: String,
+    pub ahead: usize,
+}
+
+impl Branch {
+    /// From the first line of the status, such as `## master...origin/master [ahead 6, behind 1]`. How far it is behind
+    /// is only as new as the last time that somebody asked the server, so that is left out.
+    fn read(line: &str) -> Option<Self> {
+        let line = line.strip_prefix("## ")?;
+        if line.starts_with("HEAD (no branch)") {
+            return Some(Self::default());
+        }
+        let line = line.strip_prefix("No commits yet on ").unwrap_or(line);
+        let (names, state) = line.split_once(" [").unwrap_or((line, ""));
+        let (name, server) = names.split_once("...").unwrap_or((names, ""));
+        let ahead = state.split([',', ']']).find_map(|s| s.trim().strip_prefix("ahead ")?.parse().ok()).unwrap_or(0);
+        let server = if state.starts_with("gone") { "" } else { server };
+        Some(Self { name: name.to_owned(), server: server.to_owned(), ahead })
+    }
+
+    /// A few words for it.
+    pub fn short(&self) -> String {
+        match (self.name.as_str(), self.ahead) {
+            ("", _) => "no branch".into(),
+            (name, 0) => name.to_owned(),
+            (name, n) => format!("{name} ↑{n}"),
+        }
+    }
+
+    pub fn about(&self) -> String {
+        match (self.name.as_str(), self.server.as_str(), self.ahead) {
+            ("", ..) => "No branch is checked out. Commits that are made here are easy to lose, so switch to a branch first.".into(),
+            (name, "", _) => format!("The branch {name}. It is not on a server."),
+            (name, server, 0) => format!("The branch {name}. All its commits are in {server}."),
+            (name, server, 1) => format!("The branch {name}. 1 commit is not pushed to {server} yet."),
+            (name, server, n) => format!("The branch {name}. {n} commits are not pushed to {server} yet."),
+        }
+    }
+}
+
+pub fn look(folder: &Path) -> (Git, Option<Branch>, Vec<Change>) {
+    match status(folder, &["--branch"]) {
+        Some((branch, changes)) => (Git::Changed(changes.len()), branch, changes),
+        None => (Git::Missing, None, Vec::new()),
     }
 }
 
 /// The same with every file of a new folder, and with both names of a renamed file.
 pub fn uncommitted(folder: &Path) -> Vec<Change> {
-    status(folder, &["--no-renames", "--untracked-files=all"]).unwrap_or_default()
+    status(folder, &["--no-renames", "--untracked-files=all"]).unwrap_or_default().1
 }
 
-fn status(folder: &Path, more: &[&str]) -> Option<Vec<Change>> {
+fn status(folder: &Path, more: &[&str]) -> Option<(Option<Branch>, Vec<Change>)> {
     let args = [&["status", "--porcelain", "-z"], more, &["--", "."]].concat();
     let out = run(folder, &args).filter(|_| !is_ignored(folder))?;
     // Git names the files from the top of the repository.
     let top = run(folder, &["rev-parse", "--show-prefix"]).unwrap_or_default();
-    Some(changed(&String::from_utf8_lossy(&out), String::from_utf8_lossy(&top).trim_end_matches('\n')))
+    let out = String::from_utf8_lossy(&out);
+    let (branch, files) = match out.split_once('\0') {
+        Some((first, rest)) if first.starts_with("## ") => (Branch::read(first), rest),
+        _ => (None, &*out),
+    };
+    Some((branch, changed(files, String::from_utf8_lossy(&top).trim_end_matches('\n'))))
 }
 
 /// Runs git for these files, whose names are not patterns. An error is what it said.
@@ -243,6 +294,17 @@ mod tests {
         assert!(all[1].touches("src/") && all[1].touches("src/a b.rs") && !all[1].touches("src/a"));
         // The whole project is new in a larger repository.
         assert!(changed("?? sub/\0", "sub/")[0].touches("src/x"));
+    }
+
+    #[test]
+    fn the_branch_is_read_from_the_status() {
+        let of = |line: &str| Branch::read(line).map(|b| (b.short(), b.server));
+        assert_eq!(of("## master...origin/master [ahead 6, behind 1]"), Some(("master ↑6".into(), "origin/master".into())));
+        assert_eq!(of("## fix/a.b...origin/fix/a.b [behind 2]"), Some(("fix/a.b".into(), "origin/fix/a.b".into())));
+        assert_eq!(of("## old...origin/old [gone]"), Some(("old".into(), String::new())));
+        assert_eq!(of("## No commits yet on main"), Some(("main".into(), String::new())));
+        assert_eq!(of("## HEAD (no branch)"), Some(("no branch".into(), String::new())));
+        assert_eq!(of(" M src/a"), None);
     }
 
     #[test]

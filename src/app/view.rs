@@ -1510,11 +1510,24 @@ impl App {
             if let Some((folder, project, copy)) = chat.and_then(|c| Some((c.folder.clone()?, short(c.project()?), c.errand.is_some()))) {
                 let git = self.git().filter(|_| !copy);
                 let label = if copy { format!("{project} · a copy") } else { project };
-                let galley = elided(ui, &label, regular(t().small), t().muted, (ui.available_width() - 330.0).clamp(40.0, 360.0));
+                // The path gives way to the branch.
+                let free = ui.available_width() - 330.0;
+                let branch = self.branch.as_ref().filter(|_| git.is_some()).map(|b| {
+                    let (label, color) = (format!("· {}", b.short()), if b.name.is_empty() { t().warning } else { t().muted });
+                    (elided(ui, &label, regular(t().small), color, (free - 46.0).clamp(90.0, 220.0)), label, color, b.about())
+                });
+                let taken = branch.as_ref().map_or(0.0, |(g, ..)| g.size().x + 6.0);
+                let galley = elided(ui, &label, regular(t().small), t().muted, (free - taken).clamp(40.0, 360.0));
                 let (r, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
                 response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &label));
                 ui.painter().galley(r.min, galley, t().muted);
                 response.on_hover_text(folder.display().to_string());
+                if let Some((galley, label, color, about)) = branch {
+                    let (r, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+                    response.widget_info(|| WidgetInfo::labeled(egui::Role::Label, true, &label));
+                    ui.painter().galley(r.min, galley, color);
+                    response.on_hover_text(about);
+                }
                 if let Some((note, about)) = git.and_then(|g| Some((g.short()?, g.warning()?))) {
                     let color = if git == Some(Git::Missing) { t().warning } else { t().muted };
                     let note = RichText::new(format!("· {note}")).size(t().small).color(color);
@@ -1787,7 +1800,9 @@ impl App {
             for p in &projects {
                 let name = p.file_name().map_or_else(|| short(p), |n| n.to_string_lossy().into_owned());
                 let parent = p.parent().map(short).unwrap_or_default();
-                if line(ui, [&name, &parent, ""], 150.0, width, self.folder.as_ref() == Some(p), true).clicked() {
+                let chosen = self.folder.as_ref() == Some(p);
+                let branch = self.branch.as_ref().filter(|_| chosen).map(|b| short_name(&b.short())).unwrap_or_default();
+                if line(ui, [&name, &parent, &branch], 150.0, width, chosen, true).clicked() {
                     self.folder = Some(p.clone());
                     self.view.focus_input = true;
                 }
@@ -3476,6 +3491,15 @@ pub fn line(ui: &mut Ui, [name, about, note]: [&str; 3], names: f32, width: f32,
     put(about, t.small, t.muted, start, width - start - end - 16.0);
     put(note, t.small, t.muted, width - end, end);
     response.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+/// The start and the end of a long name, such as that of a branch.
+fn short_name(name: &str) -> String {
+    let all: Vec<char> = name.chars().collect();
+    if all.len() <= 26 {
+        return name.to_owned();
+    }
+    all[..14].iter().chain(['…'].iter()).chain(&all[all.len() - 11..]).collect()
 }
 
 /// How free the model is with the next message of a session.

@@ -19,7 +19,7 @@ use crate::edit::Unsaved;
 use crate::editor;
 use crate::extensions::{Extensions, Offer, Running};
 use crate::files::{self, File, Source};
-use crate::git::{self, Change, Git};
+use crate::git::{self, Branch, Change, Git};
 use crate::notes::{self, Note};
 use crate::plan::{self, Plan};
 use crate::presets::Presets;
@@ -69,7 +69,7 @@ pub enum Event {
     /// The files of a project.
     Listed(PathBuf, Vec<String>),
     /// What git knows about a project.
-    Git(PathBuf, Git, Vec<Change>),
+    Git(PathBuf, Git, Option<Branch>, Vec<Change>),
     /// Every file of a project that is not committed.
     Uncommitted(PathBuf, Vec<Change>),
     /// The changes for a commit, as text for the model.
@@ -342,6 +342,8 @@ pub struct App {
     listed: Option<(PathBuf, Vec<String>)>,
     /// The project that git was asked about, and its answer.
     git: Option<(PathBuf, Option<Git>)>,
+    /// The branch that is checked out in it.
+    branch: Option<Branch>,
     /// What is not committed in it.
     changes: Vec<Change>,
     commit: Option<commit::Commit>,
@@ -425,6 +427,7 @@ impl App {
             folder: None,
             listed: None,
             git: None,
+            branch: None,
             changes: Vec::new(),
             commit: None,
             venv: None,
@@ -594,11 +597,11 @@ impl App {
                     }
                 }
                 Event::Listed(..) => {}
-                Event::Git(folder, git, changes) => {
+                Event::Git(folder, git, branch, changes) => {
                     self.look_again(&folder);
                     if let Some((_, known)) = self.git.as_mut().filter(|(f, _)| *f == folder) {
                         *known = Some(git);
-                        self.changes = changes;
+                        (self.branch, self.changes) = (branch, changes);
                     }
                 }
                 Event::Uncommitted(folder, files) => self.uncommitted(&folder, files),
@@ -809,6 +812,7 @@ impl App {
         let known = self.git.take().filter(|(f, _)| *f == folder).and_then(|(_, git)| git);
         if known.is_none() {
             self.changes.clear();
+            self.branch = None;
         }
         self.git = Some((folder.clone(), known));
         let events = self.events.clone();
@@ -816,8 +820,8 @@ impl App {
         std::thread::spawn(move || {
             events.send(Event::Venv(folder.clone(), shell::venv(&folder)));
             events.send(Event::Listed(folder.clone(), list(&folder)));
-            let (git, changes) = git::look(&folder);
-            events.send(Event::Git(folder.clone(), git, changes));
+            let (git, branch, changes) = git::look(&folder);
+            events.send(Event::Git(folder.clone(), git, branch, changes));
             if commits {
                 let files = git::uncommitted(&folder);
                 events.send(Event::Uncommitted(folder, files));

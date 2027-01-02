@@ -6,7 +6,8 @@ use super::write::Boxes;
 use super::{App, Event};
 use crate::agent::Question;
 use crate::extensions::{Drawing, Entry, Extension, Item, Offer, Own, Pick, Place, Running, Sound, Style, Timed};
-use crate::store::Access;
+use crate::store::{Access, Chat};
+use crate::tasks::Planned;
 use crate::theme::{bold, regular, t};
 use crate::ui::{Icon, Kind, button, draw, elided, icon_button, input, panel, text};
 use eframe::egui::{
@@ -125,18 +126,39 @@ impl App {
         }
     }
 
+    /// Tells the extensions that are made for projects which one is open. In a chat, that is the last one.
+    fn tell_project(&mut self) {
+        let now = self.current_chat().and_then(Chat::project).or(self.folder.as_ref()).cloned();
+        for r in self.running.values_mut().filter(|r| r.extension.project && now.is_some() && r.project != now) {
+            r.tell(json!({"event": "project", "folder": now}));
+            r.project = now.clone();
+        }
+    }
+
     /// Takes what the extensions have said to the user.
     pub fn hear_extensions(&mut self) {
         self.hear_tools();
+        self.tell_project();
         let (mut insert, mut said) = (String::new(), None);
-        let mut open = Vec::new();
+        let (mut open, mut tasks, mut changed) = (Vec::new(), Vec::new(), false);
         for (id, r) in &self.running {
             let mut s = r.shown.lock().unwrap();
             insert += &std::mem::take(&mut s.insert);
             said = s.say.take().or(said);
+            let (new, other) = (std::mem::take(&mut s.tasks), std::mem::take(&mut s.changed));
+            if let Some(project) = r.project.as_ref().filter(|_| r.extension.project) {
+                tasks.extend(new.into_iter().map(|text| Planned { text, project: project.clone() }));
+                changed |= other;
+            }
             if let Some(wanted) = s.open.take().filter(|_| r.extension.page) {
                 open.push((id.clone(), r.extension.beside, wanted));
             }
+        }
+        if changed {
+            self.check_git();
+        }
+        if !tasks.is_empty() {
+            self.take_tasks(tasks);
         }
         for (id, beside, wanted) in open {
             let place = if beside { &mut self.view.beside_of } else { &mut self.view.page_of };
@@ -559,6 +581,9 @@ impl App {
                     let mut facts: Vec<String> = e.commands.iter().map(|c| format!("/{}", c.name)).collect();
                     facts.push(format!("runs {}", e.run.join(" ")));
                     text(ui, facts.join("  "), t.small, t.muted);
+                    if e.project {
+                        text(ui, "it is told the folder of the open project, and can add tasks for it to your list", t.small, t.muted);
+                    }
                     if let Some(why) = ended {
                         text(ui, why, t.small, t.error);
                     }

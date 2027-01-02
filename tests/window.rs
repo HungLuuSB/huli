@@ -1461,7 +1461,7 @@ fn git_and_the_context_are_watched() {
     let mut w = Window::project("session-git", port, None);
     let den = w.dir.join("den");
     let git = |args: &[&str]| {
-        let own = ["-c", "user.name=fox", "-c", "user.email=fox@den", "-c", "commit.gpgsign=false"];
+        let own = ["-c", "user.name=fox", "-c", "user.email=fox@den", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"];
         let out = std::process::Command::new("git").args(own).args(args).current_dir(&den).output().unwrap();
         assert!(out.status.success(), "{args:?}");
     };
@@ -1544,7 +1544,7 @@ fn click_line(w: &mut Window, line: &str) {
 fn commit_all(den: &Path) -> impl Fn(&[&str]) -> String + use<> {
     let den = den.to_owned();
     let git = move |args: &[&str]| {
-        let own = ["-c", "user.name=fox", "-c", "user.email=fox@den", "-c", "commit.gpgsign=false"];
+        let own = ["-c", "user.name=fox", "-c", "user.email=fox@den", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"];
         let out = std::process::Command::new("git").args(own).args(args).current_dir(&den).output().unwrap();
         assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
         String::from_utf8(out.stdout).unwrap()
@@ -1909,16 +1909,16 @@ fn changes_can_be_committed() {
     w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
     w.see("3 changes are not committed");
     w.click("commit them");
-    w.see("commit: 3 of 4 files");
+    w.see("commit to main: 3 of 4 files");
     // What is likely a secret is not chosen, and another one is left out.
     w.click("commit new/ear.txt");
-    w.see("commit: 2 of 4 files");
+    w.see("commit to main: 2 of 4 files");
     // A look at a file, and a note on it. Esc closes the file first.
     w.click("see src/den.rs");
     w.see("+ fn tail() {}");
     w.h.key_press(Key::Escape);
     w.h.run_steps(3);
-    assert!(!w.shows("+ fn tail() {}") && w.shows("commit: 2 of 4 files"));
+    assert!(!w.shows("+ fn tail() {}") && w.shows("commit to main: 2 of 4 files"));
     w.click("let the model write it");
     w.until("the message", |h| h.query_all_by_role(egui::accesskit::Role::MultilineTextInput).any(|n| n.value().is_some_and(|v| v.starts_with("echo: "))));
     let asked = seen.chats.lock().unwrap().last().unwrap().clone();
@@ -1940,14 +1940,14 @@ fn changes_can_be_committed() {
     std::fs::set_permissions(den.join(".git/hooks/pre-commit"), std::fs::Permissions::from_mode(0o755)).unwrap();
     w.write("/commit");
     w.h.key_press(Key::Enter);
-    w.see("commit: 1 of 2 files");
+    w.see("commit to main: 1 of 2 files");
     w.write("An ear");
     w.h.key_press(Key::Escape);
     w.h.run_steps(3);
-    assert!(!w.shows("commit: 1 of 2 files"));
+    assert!(!w.shows("commit to main: 1 of 2 files"));
     w.write("/commit");
     w.h.key_press(Key::Enter);
-    w.see("commit: 1 of 2 files");
+    w.see("commit to main: 1 of 2 files");
     // The files are known already, and the cursor still goes to the message of the commit.
     w.write(" too");
     assert_eq!(w.h.get_all_by_role(egui::accesskit::Role::MultilineTextInput).filter_map(|n| n.value()).filter(|v| !v.is_empty()).collect::<Vec<_>>(), ["An ear too"]);
@@ -3979,6 +3979,77 @@ done"#;
 }
 
 #[test]
+fn an_extension_for_projects_gets_the_open_one_and_adds_tasks() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("extension-project", port, None);
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
+    let _ = commit_all(&den);
+    w.see("ready");
+    // The second one does not ask for the project, so it gets nothing, and its task is not taken.
+    for (id, name, more) in [("den-keeper", "den keeper", r#", "project": true"#), ("stranger", "stranger", "")] {
+        let folder = dir.join("config/extensions").join(id);
+        std::fs::create_dir_all(&folder).unwrap();
+        let about = format!(r#"{{"name": "{name}", "run": ["sh", "a.sh"], "commands": [{{"name": "work-{}"}}]{more}}}"#, &name[..3]);
+        std::fs::write(folder.join("extension.json"), about).unwrap();
+        let say = json!({"task": format!("Dig, said {name}\n- deep\n- dry"), "changed": true});
+        std::fs::write(folder.join("say.json"), format!("{say}\n")).unwrap();
+        let script = format!("while read -r e; do echo \"$e\" >> got; case \"$e\" in *command*) echo fox > '{}/made.txt'; cat say.json ;; esac; done", den.display());
+        std::fs::write(folder.join("a.sh"), script).unwrap();
+    }
+    let got = |id: &str| std::fs::read_to_string(dir.join("config/extensions").join(id).join("got")).unwrap_or_default();
+    w.click("settings");
+    w.click("extensions settings");
+    w.see("it is told the folder of the open project");
+    assert_eq!(w.h.query_all_by_label_contains("it is told the folder").count(), 1);
+    w.click("turn on den keeper");
+    w.click("turn on stranger");
+    w.click("close");
+    let line = json!({"event": "project", "folder": den}).to_string();
+    w.until("the project", |_| got("den-keeper").contains(&line) && got("stranger").contains("start"));
+    assert_eq!(got("den-keeper").matches(r#""event":"project""#).count(), 1, "only when it is another one");
+    assert!(!got("stranger").contains(r#""event":"project""#));
+
+    w.write("/work-str");
+    w.h.key_press(Key::Enter);
+    w.until("the command", |_| got("stranger").contains("command"));
+    w.write("/work-den");
+    w.h.key_press(Key::Enter);
+    w.see("added to the tasks of den");
+    // Huli has looked at the project again, and waits for the user.
+    w.see("1 change is not committed");
+    w.click("tasks");
+    w.see("task 1: Dig, said den keeper");
+    assert!(!w.shows("task 2") && !w.shows("said stranger") && w.shows("start tasks"));
+    let queue: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("data/queue.json")).unwrap()).unwrap();
+    assert_eq!(queue["waiting"], json!([{"text": "Dig, said den keeper\n- deep\n- dry", "project": den}]));
+}
+
+#[test]
+fn the_branch_is_in_sight() {
+    let (port, _) = fake_server();
+    let mut w = Window::project("branch", port, None);
+    let (dir, den) = (w.dir.clone(), w.dir.join("den"));
+    let git = commit_all(&den);
+    // A server that does not have the last commit.
+    let server = dir.join("server").display().to_string();
+    git(&["clone", "-q", "--bare", ".", &server]);
+    git(&["remote", "add", "origin", &server]);
+    git(&["fetch", "-q"]);
+    git(&["branch", "-q", "-u", "origin/main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "more"]);
+    w.say("look");
+    w.see("it is in the den");
+    w.see("· main ↑1");
+    git(&["checkout", "-q", "--detach"]);
+    std::fs::write(den.join("new.txt"), "x").unwrap();
+    w.say("look again");
+    w.see("· no branch");
+    w.write("/commit");
+    w.h.key_press(Key::Enter);
+    w.see("commit to no branch: 1 file");
+}
+
+#[test]
 fn lines_follow_the_time_until_the_user_scrolls() {
     let (port, _) = fake_server();
     let mut w = Window::open("extension-lines", port, "none");
@@ -4250,7 +4321,7 @@ done"#;
     w.click("turn on den");
     w.see("turn off den");
     w.click("close");
-    got(&mut w, r#"{"event":"start","version":3}"#);
+    got(&mut w, r#"{"event":"start","version":4}"#);
 
     w.click("den");
     got(&mut w, r#"{"event":"open"}"#);

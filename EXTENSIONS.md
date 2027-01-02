@@ -63,6 +63,7 @@ To share an extension, publish its folder. Others put it into `~/.config/huli/ex
 | `page` | `true` opens it in place of the conversation, and not in the panel at the side. Optional |
 | `beside` | `true` opens its page next to the conversation, where the user can make it wider. In a narrow window it takes the whole place. From Huli 1.0.0 on. Optional |
 | `opens` | languages of code, such as `["html", "svg"]`. A button above such code in a chat, and above a file with such an ending, hands it over. From Huli 1.0.0 on. Optional |
+| `project` | `true` gives it the folder of the open project, and lets it add tasks for that. The settings tell the user. From Huli 1.0.1 on. Optional |
 | `icon` | lines on a grid of 24 by 24, each a list of `[x, y]` points. Optional |
 | `tools` | what the model can do with it, from Huli 1.0.0 on. See [Tools for the model](#tools-for-the-model). Optional |
 | `commands` | `name` with small letters, digits and `-`, and `about`. With `"text": true`, the user can write something after it. Optional |
@@ -77,7 +78,8 @@ One JSON object in each line of its standard input.
 
 | Line | When |
 |---|---|
-| `{"event": "start", "version": 3}` | first. Huli 0.5.0 says 2, and 1.0.0 says 3. Parts marked with ² need at least this version: an older Huli refuses `lines`, `markdown`, `editor`, `choice` and `screen`, and ignores the other keys |
+| `{"event": "start", "version": 4}` | first. Huli 0.5.0 says 2, 1.0.0 says 3, and 1.0.1 says 4. Parts marked with ² need at least this version: an older Huli refuses `lines`, `markdown`, `editor`, `choice` and `screen`, and ignores the other keys |
+| `{"event": "project", "folder": "/…"}` | another project was opened, or the first one. Only with `project` |
 | `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
 | `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
 | `{"event": "change", "id": "…", "value": …}` | a slider was moved, or the text of an input has changed |
@@ -114,6 +116,8 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | `mark` | `true` puts a dot on the icon, `false` removes it |
 | `say` | a short message in the bar at the top, for a moment |
 | `insert` | a text for the message box. Only the user sends it |
+| `task` | a text that becomes one task for the open project. It waits in the list until the user starts the tasks, and follows the others when they already run. Only with `project` |
+| `changed` | `true` after it has done something to the project, such as a commit, so that Huli looks at it again. Only with `project` |
 | `answer` | what a tool has brought, as `call` and `text`, or `error` when it did not work |
 
 | Part | Keys |
