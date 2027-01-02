@@ -4540,6 +4540,30 @@ fn the_model_of_a_chat_runs_commands() {
 
 #[test]
 #[ignore = "needs bubblewrap"]
+fn the_model_of_a_chat_has_enough_tools_and_knows_when_one_did_not_run() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("enough", port, "none");
+    w.see("ready");
+    w.click("cmd off");
+    w.see("cmd on");
+    // It calculates a lot before it shows something.
+    w.say(&format!("turns 30\ncmd {}", json!({"command": "echo fox $((6 * 7))"})));
+    w.see("echo: fox 42");
+    // Nothing that was refused looks like a success.
+    w.say(&format!("turns 41\ncmd {}", json!({"command": "echo den $((6 * 7))"})));
+    w.see("echo: NOT DONE. Huli did not run this tool, because the tools for this question are used up. Nothing was shown, saved or changed by it.");
+    // A model that does not stop gets no more tools.
+    w.say(&format!("turns 43\ncmd {}", json!({"command": "echo cub $((6 * 7))"})));
+    let tools = || seen.chats.lock().unwrap().last().unwrap()["tools"].as_array().map_or(0, Vec::len);
+    w.until("an answer without tools", |_| tools() == 0);
+    w.until("the end", |h| h.query_by_label("stop").is_none());
+    w.say("hello again");
+    w.see("echo: hello again");
+    assert_eq!(tools(), 1, "the next question has them again");
+}
+
+#[test]
+#[ignore = "needs bubblewrap"]
 fn the_model_of_a_chat_calculates_with_an_excel_file() {
     let (port, seen) = fake_server();
     // It lies in a message that was not sent before Huli was closed.

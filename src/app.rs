@@ -2046,17 +2046,19 @@ impl App {
         a.first = None;
         a.web.clear();
         let asked = chat.messages.iter().rposition(|m| m.role == Role::User).unwrap_or(0);
-        let uses: usize = chat.messages[asked..].iter().map(|m| m.tools.len()).sum();
-        let (ctx, cmd) = (self.snapshot.ctx, self.config.cmd);
-        let much = uses > MOST_USES || ctx > 0 && chat.context().0 * 100 > ctx * 80;
+        let uses = |of: fn(&str) -> bool| chat.messages[asked..].iter().flat_map(|m| &m.tools).filter(|t| of(&t.name)).count();
+        let (searches, uses) = (uses(web::is_web), uses(|_| true));
+        let cmd = self.config.cmd;
+        let full = room(chat, self.snapshot.ctx).is_some_and(|r| r < LEAST_ROOM);
         let mut refused = Vec::new();
         for t in chat.messages.last().into_iter().flat_map(|m| &m.tools) {
             let mut q = Question::online(t);
             q.known = named(chat, &q);
             match () {
-                _ if t.name == CMD && cmd && !much => a.questions.push_back(q),
+                _ if t.name == CMD && cmd && !full && uses <= MOST_USES => a.questions.push_back(q),
                 _ if !web::is_web(&t.name) && (t.name != CMD || !cmd) && offered.iter().all(|o| o.name != t.name) => refused.push((q.id, "there is no such tool")),
-                _ if much => refused.push((q.id, "This was enough. Answer now with what you have.")),
+                _ if full => refused.push((q.id, NO_ROOM)),
+                _ if uses > MOST_USES || web::is_web(&t.name) && searches > MOST_SEARCHES => refused.push((q.id, ENOUGH)),
                 _ => a.questions.push_back(q),
             }
         }
@@ -2075,17 +2077,27 @@ impl App {
             return agent.result(id.to_owned(), result);
         }
         let Some(chat) = self.chats.iter_mut().find(|c| c.id == a.chat) else { return };
+        let space = room(chat, self.snapshot.ctx);
         let Some(m) = chat.messages.last_mut() else { return };
         let Some(t) = m.tools.iter_mut().find(|t| t.id == id && !t.done) else { return };
         (t.done, t.failed) = (true, result.is_err());
         t.output = result.unwrap_or_else(|e| e);
+        if let Some(room) = space {
+            // In numbers and many languages, a token is about two letters.
+            t.output = agent::cut_to(std::mem::take(&mut t.output), (room * 2).max(400) as usize, false);
+        }
         t.lines = t.output.lines().count();
         if !m.tools.iter().all(|t| t.done) {
             return;
         }
         // Back to the model with what they brought.
         self.disk.save(chat);
-        let options = options(&config, &offered, &self.snapshot, &self.paths, chat);
+        let mut options = options(&config, &offered, &self.snapshot, &self.paths, chat);
+        // A model that goes on asking for tools would never answer.
+        let refused = chat.messages.iter().rev().take(3).filter(|m| !m.tools.is_empty() && m.tools.iter().all(|t| t.output.starts_with(NOT_DONE)));
+        if refused.count() == 3 {
+            options.tools.clear();
+        }
         let history = chat.sent().to_vec();
         chat.messages.push(Message::new(Role::Assistant, String::new()));
         a.work = Work::Chat { _request: Request::start(a.id, options, history, self.events.clone()) };
@@ -2761,8 +2773,22 @@ fn tables(chat: &Chat, folder: &std::path::Path) -> Vec<cmd::Table> {
     chat.messages.iter().flat_map(|m| &m.files).flat_map(|f| f.tables(folder)).collect()
 }
 
-/// Uses of the web for one question of a chat.
-const MOST_USES: usize = 12;
+/// Searches and pages for one question of a chat, and uses of all tools together.
+const MOST_SEARCHES: usize = 12;
+const MOST_USES: usize = 40;
+/// So many tokens have to be free for what a tool brings.
+const LEAST_ROOM: u64 = 300;
+/// A refusal has to be clear. A model took “this was enough” for a success, and said that a file was saved.
+const NOT_DONE: &str = "NOT DONE.";
+const ENOUGH: &str = "NOT DONE. Huli did not run this tool, because the tools for this question are used up. Nothing was shown, saved or changed by it. \
+    Answer now without tools, and say what is missing. The user can write “go on”, and then you can use tools again.";
+const NO_ROOM: &str = "NOT DONE. Huli did not run this tool, because the context of this conversation is almost full. Nothing was shown, saved or changed by it. \
+    Answer now in short and without tools, and say what is missing. The user can write “go on”, and then Huli makes room first.";
+
+/// The tokens that are left for tools. A tenth of the context stays free for the answer.
+fn room(chat: &Chat, ctx: u64) -> Option<u64> {
+    (ctx > 0).then(|| (ctx - ctx / 10).saturating_sub(chat.context().0))
+}
 
 fn announce(what: &'static str, title: String) {
     std::thread::spawn(move || {
@@ -2855,5 +2881,23 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tenth_of_the_context_stays_free_for_the_answer() {
+        let mut chat = Chat::new("x");
+        assert_eq!((room(&chat, 0), room(&chat, 65_536)), (None, Some(58_983)), "an unknown context has no limit");
+        // A page is still shown at 83%, and at 90% nothing runs any more.
+        for (used, runs) in [(54_393, true), (58_990, false), (70_000, false)] {
+            chat.messages = vec![Message { context: used, ..Message::new(Role::Assistant, String::new()) }];
+            assert_eq!(room(&chat, 65_536).unwrap() >= LEAST_ROOM, runs, "{used}");
+        }
+        // A refusal is never cut.
+        assert!([NO_ROOM, ENOUGH].iter().all(|t| t.starts_with(NOT_DONE) && t.len() <= 400), "{} {}", NO_ROOM.len(), ENOUGH.len());
     }
 }
