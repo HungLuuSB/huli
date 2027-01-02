@@ -4307,11 +4307,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
         _ if tool.denied => ("denied".into(), t.error),
         _ if tool.failed && tool.output.ends_with("stopped") => ("stopped".into(), t.muted),
         _ if !changes.is_empty() => (format!("+{} -{}", changed('+'), changed('-')), t.muted),
-        _ if tool.name == ASK && !tool.failed => {
-            let answer = if tool.output == agent::SKIPPED { "skipped" } else { tool.output.lines().next().unwrap_or_default() };
-            let short: String = answer.chars().take(40).collect();
-            (if short.len() < answer.len() { short + "…" } else { short }, t.accent)
-        }
+        _ if tool.name == ASK && !tool.failed => (String::new(), t.muted),
         _ if tool.failed => ("failed".into(), t.error),
         _ => match written.map_or(tool.lines, |w| w.lines().count()) {
             1 => ("1 line".into(), t.muted),
@@ -4339,10 +4335,14 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     // A command that does not fit here has a box of its own.
     let command = what.trim();
     let long = matches!(tool.name.as_str(), "bash" | CMD) && (command.contains('\n') || elided(ui, command, regular(t.small), t.ink, room).elided);
-    if !long {
+    let answered = tool.name == ASK && tool.done && !tool.failed;
+    if !long && !answered {
         put(what.lines().next().unwrap_or_default(), regular(t.small), t.ink, x, room);
     }
     let mut clicked = response.on_hover_cursor(CursorIcon::PointingHand).clicked();
+    if answered {
+        clicked |= answer_box(ui, tool, &what, open).clicked();
+    }
     if long && !open {
         clicked |= markdown::first_lines(ui, "bash", command, "show the whole command").clicked();
         ui.add_space(4.0);
@@ -4352,6 +4352,9 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
             shown.insert(tool.id.clone());
         }
         ui.memory_mut(|m| m.request_focus(Id::unique("message")));
+    }
+    if answered {
+        return;
     }
     let output = if tool.output.is_empty() { "nothing" } else { tool.output.trim_end() };
     let resized = format!("{RESIZED}{}", tool.id);
@@ -4375,7 +4378,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     // The box, and what its button copies.
     let ((place, more), copied) = match () {
         _ if open && !changes.is_empty() => (notes.diff(ui, &what, &changes, height), ""),
-        _ if open && tool.done && (tool.name == HELPER || tool.name == ASK || web::is_web(&tool.name) || !agent::is_own(&tool.name) && tool.name != RUN && tool.name != CMD) => {
+        _ if open && tool.done && (tool.name == HELPER || web::is_web(&tool.name) || !agent::is_own(&tool.name) && tool.name != RUN && tool.name != CMD) => {
             // Text, not code: its lines are broken.
             let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();
             (markdown::diff_box(ui, &lines, height), tool.output.as_str())
@@ -4400,6 +4403,41 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
         shown.insert(resized);
         ui.ctx().request_repaint();
     }
+}
+
+/// A question of the model with the answer of the user. Opened, it has the other choices too.
+fn answer_box(ui: &mut Ui, tool: &Tool, question: &str, open: bool) -> egui::Response {
+    let t = t();
+    let skipped = tool.output == agent::SKIPPED;
+    let answer = if skipped { "skipped, so the model decided" } else { tool.output.trim() };
+    let all = tool.args["choices"].as_array().into_iter().flatten().filter_map(|c| c.as_str()).map(str::trim).filter(|c| !c.is_empty());
+    let mut lines: Vec<&str> = all.filter(|c| open || *c == answer).collect();
+    if !lines.contains(&answer) {
+        lines.push(answer);
+    }
+    let shown = panel(t.surface, t.line, Margin::symmetric(13, 9)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing.y = 4.0;
+        let words = |ui: &mut Ui, s: &str, color| {
+            let format = egui::TextFormat { font_id: regular(t.text), color, line_height: Some((t.text * t.line_height).round()), ..Default::default() };
+            ui.add(Label::new(egui::text::LayoutJob::single_section(s.to_owned(), format)).selectable(false).wrap()).rect
+        };
+        words(ui, question.trim(), t.ink);
+        for line in lines {
+            let chosen = line == answer;
+            ui.horizontal_top(|ui| {
+                ui.add_space(22.0);
+                let r = words(ui, line, if chosen && !skipped { t.lit() } else { t.muted });
+                if chosen {
+                    let at = pos2(r.left() - 20.0, r.top() + t.text * t.line_height / 2.0);
+                    Icon::Check.paint(ui.painter(), Rect::from_center_size(at, vec2(13.0, 13.0)), if skipped { t.muted } else { t.accent });
+                }
+            });
+        }
+    });
+    let row = shown.response.interact(Sense::click());
+    row.widget_info(|| WidgetInfo::selected(egui::Role::Button, true, open, "show the other choices"));
+    row.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// What happens now, with a bar when its end is known.
@@ -4613,14 +4651,11 @@ fn thinking(ui: &mut Ui, m: &Message, open: &mut bool, live: bool, trail: Option
         *open = !*open;
     }
     if *open {
-        let r = ScrollArea::vertical().id_salt("thinking").max_height(320.0).min_scrolled_height(320.0).stick_to_bottom(live).show(ui, |ui| {
-            Frame::new().inner_margin(Margin { left: 16, right: 12, top: 0, bottom: 0 }).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("thinking").max_height(320.0).min_scrolled_height(320.0).stick_to_bottom(live).show(ui, |ui| {
+            Frame::new().inner_margin(Margin { left: 0, right: 12, top: 0, bottom: 0 }).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 text(ui, m.thinking.trim(), t.small, t.muted);
             });
         });
-        let mut shown = r.inner_rect;
-        shown.set_height(shown.height().min(r.content_size.y));
-        ui.painter().vline(shown.left() + 0.5, shown.y_range(), Stroke::new(1.0, t.line));
     }
 }

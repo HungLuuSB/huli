@@ -110,6 +110,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - A new chat greets you with a line that fits the time of day, with your name when you set it on the "look" page of the settings
 - Dots with a line show the steps of an answer: what it thought, ran and wrote. A failed step is red, one that still runs is a ring
 - A longer command shows its first two lines, and a click shows all of it
+- A question of the model stays there with your answer, and a click shows the other choices
 - Markdown, tables, and code blocks with highlighting and a copy button
 - Write with `**bold**`, `*italic*`, `` `code` `` and blocks of code between ```` ``` ````. The message box shows them while you type
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them

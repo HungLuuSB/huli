@@ -2720,6 +2720,11 @@ fn the_model_can_ask_with_choices() {
     w.see("waits for your answer");
     w.click("under a tree");
     w.see("asks Where should the fox sleep?");
+    w.see("echo: under a tree");
+    // The question stays with the answer. The other choices show after a click.
+    assert!(w.shows("Where should the fox sleep?") && w.h.query_by_label("under a tree").is_some() && w.h.query_by_label("in the den").is_none());
+    w.click("show the other choices");
+    w.see("in the den");
     answered(&mut w, "under a tree");
     // With the keys. Enter does nothing before one is marked.
     w.say(&format!("use ask_user {question}"));
