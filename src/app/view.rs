@@ -2468,6 +2468,7 @@ impl App {
                                     }
                                     _ => t.muted,
                                 };
+                                let step = said::plain(step);
                                 let label = RichText::new(step.as_str()).size(t.text).color(color);
                                 ui.add(Label::new(label).selectable(false).truncate()).on_hover_text(step.as_str());
                             }

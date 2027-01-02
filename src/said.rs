@@ -204,6 +204,11 @@ pub fn parts(s: &str) -> Vec<Part> {
     out
 }
 
+/// One line without its marks.
+pub fn plain(s: &str) -> String {
+    lines(s, &(0..s.len())).into_iter().filter(|(_, l)| !l.mark).map(|(r, _)| &s[r]).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,6 +229,7 @@ mod tests {
         assert_eq!(seen("**a *b***"), "[b:a ][bi:b]");
         assert_eq!(seen("`a*b*c` ``a ` b`` ```one line```"), "[c:a*b*c] [c:a ` b] [c:one line]");
         assert_eq!(seen("*cáo đỏ* **狐**"), "[i:cáo đỏ] [b:狐]");
+        assert_eq!(plain("In `a.py`, add **one** of 2*3"), "In a.py, add one of 2*3");
         assert_eq!(seen("*one*\n**two**"), "[i:one]\n[b:two]");
     }
 

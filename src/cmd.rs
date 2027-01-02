@@ -4,7 +4,7 @@
 //! programs of the system are there, Python among them, and nothing stays after the end.
 
 use crate::app::{Event, Events};
-use crate::web::{Running, Slot};
+use crate::web::{self, Running, Slot};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -23,8 +23,11 @@ const MOST: usize = 12_000;
 const MEMORY: u64 = 2 << 30;
 const ROOM: &str = "134217728";
 
-/// Programs at the same time. This counts only those in the sandbox.
-const PROGRAMS: &str = "ulimit -u 200; exec /usr/bin/bash --noprofile --norc -c \"$(cat)\" < /dev/null";
+/// Says that it is ready, and then runs the command that comes in. Just before that, a stop can miss the inner part of
+/// the sandbox, which goes on for a moment, but gets no command any more. The limit is for programs at the same time,
+/// and counts only those in the sandbox.
+const BEGIN: &str = "printf '\\1'; ulimit -u 200; exec /usr/bin/bash --noprofile --norc -c \"$(cat)\" < /dev/null";
+const READY: u8 = 1;
 
 /// Whether it can run here.
 pub fn is_here(sandbox: bool) -> bool {
@@ -62,7 +65,7 @@ fn sandbox() -> Command {
     for (name, value) in [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp"), ("LANG", "C.UTF-8"), ("OPENBLAS_NUM_THREADS", "1")] {
         c.args(["--setenv", name, value]);
     }
-    c.args(["--", SHELL, "--noprofile", "--norc", "-c", PROGRAMS]);
+    c.args(["--", SHELL, "--noprofile", "--norc", "-c", BEGIN]);
     c
 }
 
@@ -72,7 +75,8 @@ fn run(slot: &Slot, command: &str, longest: Duration) -> Result<String, String> 
     }
     let (mut out, input) = std::io::pipe().map_err(|e| e.to_string())?;
     let mut c = sandbox();
-    c.stdin(Stdio::piped()).stdout(input.try_clone().map_err(|e| e.to_string())?).stderr(input);
+    // Until the sandbox is almost complete, all of it is in this group.
+    c.process_group(0).stdin(Stdio::piped()).stdout(input.try_clone().map_err(|e| e.to_string())?).stderr(input);
     unsafe {
         c.pre_exec(|| {
             let most = libc::rlimit { rlim_cur: MEMORY, rlim_max: MEMORY };
@@ -86,23 +90,37 @@ fn run(slot: &Slot, command: &str, longest: Duration) -> Result<String, String> 
     {
         let mut s = slot.lock().unwrap();
         if s.0 {
-            let _ = child.kill();
+            web::end(&mut child);
         }
         s.1 = Some(child);
     }
-    let command = command.to_owned();
-    std::thread::spawn(move || stdin.as_mut().map(|i| i.write_all(command.as_bytes())));
     // After the time is over, its end is the end of what is read here.
     let (end, ended) = std::sync::mpsc::channel::<()>();
     let (watched, began) = (slot.clone(), Instant::now());
     let watch = std::thread::spawn(move || {
         let late = ended.recv_timeout(longest).is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout);
         if late && let Some(c) = &mut watched.lock().unwrap().1 {
-            let _ = c.kill();
+            web::end(c);
         }
         late
     });
     let (mut text, mut part, mut more) = (Vec::new(), vec![0; 64 * 1024], false);
+    let mut first = [0];
+    if out.read_exact(&mut first).is_ok() {
+        let stopped = {
+            let mut s = slot.lock().unwrap();
+            s.0 || s.1.as_mut().is_none_or(|c| !matches!(c.try_wait(), Ok(None)))
+        };
+        match (first[0], stdin.take()) {
+            (READY, Some(mut i)) if !stopped => {
+                let command = command.to_owned();
+                std::thread::spawn(move || i.write_all(command.as_bytes()));
+            }
+            (READY, _) => {}
+            (other, _) => text.push(other), // it could not begin, and says why
+        }
+    }
+    drop(stdin);
     while let Ok(n @ 1..) = out.read(&mut part) {
         // All of it is read, so that the program can end, but no more is kept than is needed.
         let room = (MOST * 4).saturating_sub(text.len());
@@ -206,5 +224,25 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         drop(running);
         assert_eq!(t.join().unwrap().unwrap_err(), "stopped");
+    }
+
+    #[test]
+    #[ignore = "needs bubblewrap"]
+    fn nothing_goes_on_after_a_very_early_stop() {
+        let name = format!("77{}", std::process::id());
+        for ms in (0..8).chain(0..8).chain(0..8) {
+            let slot = Slot::default();
+            let (running, other, command) = (Running::of(&slot), slot.clone(), format!("sleep {name}"));
+            let t = std::thread::spawn(move || run(&other, &command, Duration::from_secs(9)));
+            while slot.lock().unwrap().1.is_none() {
+                std::thread::yield_now();
+            }
+            std::thread::sleep(Duration::from_millis(ms));
+            drop(running);
+            assert_eq!(t.join().unwrap().unwrap_err(), "stopped");
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let left = Command::new("pgrep").args(["-f", &format!("sleep {name}")]).output().unwrap();
+        assert!(left.stdout.is_empty(), "{}", String::from_utf8_lossy(&left.stdout));
     }
 }

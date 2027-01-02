@@ -80,9 +80,15 @@ impl Drop for Running {
         let mut slot = self.0.lock().unwrap();
         slot.0 = true;
         if let Some(c) = &mut slot.1 {
-            let _ = c.kill();
+            end(c);
         }
     }
+}
+
+/// Ends a program, with the others in its group when it has one of its own.
+pub fn end(c: &mut Child) {
+    unsafe { libc::kill(-(c.id() as i32), libc::SIGKILL) };
+    let _ = c.kill();
 }
 
 /// Uses a tool, and reports what came back as [`Event::Web`] with these two numbers.

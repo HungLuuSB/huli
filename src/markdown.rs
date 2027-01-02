@@ -298,7 +298,7 @@ pub fn code_box(ui: &mut Ui, lang: &str, text: &str, height: f32, live: bool) ->
 pub fn first_lines(ui: &mut Ui, lang: &str, text: &str, name: &str) -> egui::Response {
     let t = t();
     let mut job = code_job(lang, text);
-    job.wrap = egui::text::TextWrapping { max_width: ui.available_width() - 26.0, max_rows: 2, break_anywhere: true, overflow_character: None };
+    job.wrap = egui::text::TextWrapping { max_width: ui.available_width() - 26.0, max_rows: 2, break_anywhere: false, overflow_character: None };
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let more = match text.lines().count().saturating_sub(2) {
         0 => "…".to_owned(),

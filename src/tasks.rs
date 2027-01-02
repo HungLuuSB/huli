@@ -148,7 +148,7 @@ pub fn sandboxed(folder: &Path, command: &str) -> String {
         &["timeout", "--foreground", "-k", "5", &most, "bwrap"][..],
         &["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--tmpfs", "/run"],
         &["--bind", &here, &here, "--ro-bind-try", &git, &git, "--chdir", &here],
-        &["--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent", "--new-session"],
+        &["--unshare-net", "--unshare-pid", "--unshare-ipc", "--die-with-parent"],
         &["--", "bash", "-c", command],
     ]
     .concat();
