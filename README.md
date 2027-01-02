@@ -162,7 +162,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - [Huli player](https://github.com/HungLuuSB/huli-player) is one of them: music from YouTube Music that starts at once, with lyrics that follow the song, and a small dock below the list of chats
 - [Huli notes](https://github.com/HungLuuSB/huli-notes) is another: read, write and search your own notes, and let the model answer from them
 - [Huli preview](https://github.com/HungLuuSB/huli-preview) shows the dashboards, infographics and small apps that the model writes next to your chat, and saves them as PNG or HTML
-- [Huli github](https://github.com/HungLuuSB/huli-github) shows the open project on GitHub: push and pull, issues that become tasks, pull requests and builds
+- [Huli github](https://github.com/HungLuuSB/huli-github) shows the open project on GitHub: its branches as a graph, push, pull and merge, issues that become tasks, pull requests and builds
 
 ## Benchmarks
 

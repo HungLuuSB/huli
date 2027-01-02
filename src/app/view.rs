@@ -599,10 +599,16 @@ impl App {
                     Input::Top => (Panel::top("composer_top"), Margin { left: 0, right: 0, top: 2, bottom: 12 }),
                     _ => (Panel::bottom("composer"), Margin { left: 0, right: 0, top: 6, bottom: 12 }),
                 };
-                p.resizable(false)
+                let r = p
+                    .resizable(false)
                     .show_separator_line(false)
                     .frame(Frame::new().inner_margin(margin))
                     .show(ui, |ui| self.composer(ui, layout.input != Input::Top));
+                // It gets the height of the frame before. A long text that is put in at once would be cut until something moves.
+                let (id, height) = (Id::unique("composer height"), r.response.rect.height());
+                if ui.data_mut(|d| std::mem::replace(d.get_temp_mut_or(id, 0.0), height) != height) {
+                    ui.ctx().request_repaint();
+                }
             }
             egui::CentralPanel::default().frame(Frame::new()).show(ui, |ui| {
                 if self.view.settings.is_some() {
