@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 pub const ROUNDS: usize = 3;
 /// More points are too much for one task.
 const MOST: usize = 6;
+/// Huli adds this to every list. The model may choose points that are easier than what the user wants, and it cannot change this one.
+const ITSELF: &str = "What the task itself asks for is there, and not only a way to get it";
 /// The one who judges gets no more of the report.
 const LONGEST_REPORT: usize = 3_000;
 
@@ -49,8 +51,9 @@ pub fn request(task: &str) -> String {
          true when the task is done, one line for each. Somebody who has not seen your work has to be able to check each one in the \
          files, such as “an empty name gives an error, and a test shows it”. Take only what the task asks for or clearly needs, no \
          steps of work, and no wishes of your own. If the task can mean more than one thing, take the simplest. For a question, the one \
-         point is what the answer has to say. Commands have no internet, also later. If the task needs it, still write down what the \
-         task asks for, and do not look for a way around it: what cannot be done is said at the end.]"
+         point is what the answer has to say. Commands have no internet, also later. If the task needs it, do not look for \
+         a way around it: what cannot be done is said at the end. Huli itself adds one more point: that the result the task asks for is \
+         there.]"
     )
 }
 
@@ -58,7 +61,8 @@ pub fn request(task: &str) -> String {
 pub fn work(task: &str, goal: &Goal) -> String {
     format!(
         "Now do it. All tools work again. The task was:\n{task}\n\nIt is done when all of this is true:\n{}\nLater somebody else looks at \
-         your changes and checks each point. Do not change anything that neither the task nor a point needs.",
+         your changes and checks each point. Do not change anything that neither the task nor a point needs. When something cannot be done here, never put \
+         something made up in its place: leave it, and say so in your report.",
         goal.list()
     )
 }
@@ -72,7 +76,9 @@ pub fn judge(task: &str, goal: &Goal, check: &str, report: &str) -> String {
          in another way is no reason for a no. End your answer with one line for each point, with its number, one of the words yes, no \
          or blocked, and the reason:\n1: yes | path:line that shows it\n2: no | what exactly is missing or wrong, and where\n3: blocked | \
          what only the user can decide or do, the rule of the project that forbids it, or that it needs the internet, which commands \
-         do not have here\nSay no only when you can name what is wrong.",
+         do not have here\nSay no only when you can name what is wrong.\nThe last point is about the words of the user, and not about the other \
+         points: look whether the result itself is there. When it is not, and it cannot be reached here, say blocked and what the user has to do, \
+         also when everything is prepared for it.",
         goal.list(),
         agent::cut_to(report.trim().to_owned(), LONGEST_REPORT, true)
     )
@@ -90,13 +96,11 @@ pub fn go_on(goal: &Goal) -> String {
 }
 
 impl Goal {
-    /// Takes the points from the answer of the model. Without a list, the task itself is the only one.
+    /// Takes the points from the answer of the model. The task itself is always the last one, and without a list the only one.
     pub fn set(&mut self, answer: &str) {
         let mut all = plan::steps(answer);
         all.truncate(MOST);
-        if all.is_empty() {
-            all.push("everything that the task asks for is done".into());
-        }
+        all.push(ITSELF.into());
         self.points = all.into_iter().map(|text| Point { text, ..Default::default() }).collect();
     }
 
@@ -166,11 +170,11 @@ mod tests {
     fn the_points_are_what_the_model_lists() {
         let mut g = Goal::default();
         g.set("I read it.\n\n1. **An empty name** gives an error\n2. a test shows it\n");
-        assert_eq!(g.points.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["An empty name gives an error", "a test shows it"]);
+        assert_eq!(g.points.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["An empty name gives an error", "a test shows it", ITSELF]);
         g.set("I do not know.");
-        assert_eq!(g.points.len(), 1);
+        assert_eq!(g.points.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), [ITSELF]);
         g.set(&(1..10).map(|i| format!("{i}. x\n")).collect::<String>());
-        assert_eq!(g.points.len(), MOST);
+        assert_eq!((g.points.len(), g.points[MOST].text.as_str()), (MOST + 1, ITSELF));
     }
 
     #[test]

@@ -232,8 +232,9 @@ while read -r line; do
         *'First only find out'*) answer='I read it.\n\n1. a fox is there\n2. it is red' ;;
         *'Now do it. All tools'*) echo fox > fox.txt; case "$line" in *shy*) echo shy >> fox.txt ;; esac ;;
         *'not true yet'*) grep -q shy fox.txt || echo red >> fox.txt ;;
-        *'Another agent worked'*) answer='1: yes | fox.txt:1\n2: no | the fox has no color'
-          grep -q red fox.txt && answer='1: yes | fox.txt:1\n2: yes | fox.txt:2' ;;
+        *'Another agent worked'*) answer='1: yes | fox.txt:1\n2: no | the fox has no color\n3: yes | fox.txt'
+          grep -q red fox.txt && answer='1: yes | fox.txt:1\n2: yes | fox.txt:2\n3: yes | fox.txt'
+          case "$line" in *'fetch a fox'*) answer='1: yes | fox.txt:1\n2: yes | fox.txt:2\n3: blocked | there is no internet to fetch it' ;; esac ;;
       esac
       say '{"type":"message_start","message":{"role":"user"}}'
       say '{"type":"message_start","message":{"role":"assistant"}}'
@@ -4747,36 +4748,45 @@ fn a_task_goes_on_until_it_is_done() {
     w.see("ready");
     w.click("tasks");
     w.click("until done");
-    w.write("- paint a fox\n- paint a shy fox\n- paint a slow fox");
+    w.write("- paint a fox\n- paint a shy fox\n- fetch a fox\n- paint a slow fox");
     w.h.key_press(Key::Enter);
-    w.see("task 3: paint a slow fox");
+    w.see("task 4: paint a slow fox");
     w.click("start tasks");
-    w.see("open paint a fox: 2 of 2 points true · 1 file +2 -0");
+    w.see("open paint a fox: 3 of 3 points true · 1 file +2 -0");
     // Nothing was different after the second look, so there is no third.
-    w.see("open paint a shy fox: 1 of 2 points true · 1 file +2 -0");
+    w.see("open paint a shy fox: 2 of 3 points true · 1 file +2 -0");
+    // All is prepared, but what the user wants is not there. The model cannot change that, so it does not go on.
+    w.see("open fetch a fox: 2 of 3 points true · 1 file +1 -0");
     w.see("the model finds out what done means");
     w.click("stop the task");
     w.see("open paint a slow fox: not done: stopped by you");
 
     let of = |title: &str| Window::saved_in(&dir).into_iter().find(|c| c["title"] == title).unwrap();
     let asked = |c: &Value| c["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").map(|m| m["text"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-    w.until("the sessions on the disk", |_| Window::saved_in(&dir).iter().filter(|c| c["errand"]["open"] == false).count() == 3);
+    w.until("the sessions on the disk", |_| Window::saved_in(&dir).iter().filter(|c| c["errand"]["open"] == false).count() == 4);
     let (look, more) = ("is it done? another look with fresh eyes", "go on: 1 point is not true yet");
     let (red, shy) = (of("paint a fox"), of("paint a shy fox"));
-    assert_eq!(asked(&red), ["paint a fox", "do it. it is done when 2 points are true", look, more, look]);
-    assert_eq!(asked(&shy), ["paint a shy fox", "do it. it is done when 2 points are true", look, more]);
+    assert_eq!(asked(&red), ["paint a fox", "do it. it is done when 3 points are true", look, more, look]);
+    assert_eq!(asked(&shy), ["paint a shy fox", "do it. it is done when 3 points are true", look, more]);
+    let fetched = of("fetch a fox");
+    assert_eq!(asked(&fetched), ["fetch a fox", "do it. it is done when 3 points are true", look]);
+    assert_eq!(fetched["errand"]["goal"]["points"][2]["state"], "blocked");
     assert_eq!((&red["errand"]["goal"]["rounds"], &shy["errand"]["goal"]["points"][1]["state"]), (&json!(1), &json!("open")));
 
     // The one who judges starts fresh, can only read, and gets the task, the points and the real changes.
     let log = std::fs::read_to_string(dir.join("pi.log")).unwrap();
     let judges: Vec<_> = log.lines().filter(|l| l.contains("--no-session")).collect();
-    assert!(judges.len() == 3 && judges.iter().all(|l| l.contains("--tools read,grep,find,ls ") && !l.contains("--session ")), "{judges:#?}");
+    assert!(judges.len() == 4 && judges.iter().all(|l| l.contains("--tools read,grep,find,ls ") && !l.contains("--session ")), "{judges:#?}");
     let told = log.lines().find(|l| l.contains("Another agent worked")).unwrap();
-    assert!(["paint a fox", "1. a fox is there", "it is in the den", "fox.txt", "No tests were run"].iter().all(|s| told.contains(s)), "{told}");
+    assert!(["paint a fox", "1. a fox is there", "3. What the task itself asks for", "it is in the den", "fox.txt", "No tests were run"].iter().all(|s| told.contains(s)), "{told}");
 
     // The user sees what is missing.
     w.h.get_by_label_contains("open paint a shy fox").click();
     w.see("the fox has no color");
+    w.click("tasks");
+    w.h.get_by_label_contains("open fetch a fox").click();
+    w.see("there is no internet to fetch it");
+    w.see("needs you");
 }
 
 #[test]
