@@ -272,6 +272,13 @@ impl Theme {
         }
     }
 
+    /// The color of an icon that is on: that of the theme, or that of text where it looks like an icon that is off.
+    pub fn lit(&self) -> Color32 {
+        let far = |a: u8, b: u8| f32::from(a.abs_diff(b)).powi(2);
+        let (a, m) = (self.accent, self.muted);
+        if far(a.r(), m.r()) + far(a.g(), m.g()) + far(a.b(), m.b()) < 50.0_f32.powi(2) { self.ink } else { a }
+    }
+
     pub fn is_light(&self) -> bool {
         brightness(self.bg) > brightness(self.ink)
     }

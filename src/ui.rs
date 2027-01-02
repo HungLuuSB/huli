@@ -368,7 +368,7 @@ pub enum Kind {
     Primary,
     /// Turned on.
     On,
-    /// Turned on, without a border: in the color of the theme, with a dot below it.
+    /// Turned on, without a border: in another color, with a dot below it.
     Dot,
     /// The one that matters most, as a full circle.
     Main,
@@ -462,7 +462,7 @@ impl<'a> Button<'a> {
                 Kind::Normal => (t.surface, if hot { t.muted } else { t.line }, t.ink),
                 Kind::On => (t.surface, t.muted, t.ink),
                 Kind::Main => (if hot { t.accent } else { t.ink }, Color32::TRANSPARENT, t.bg),
-                Kind::Dot => (if hot { t.surface } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, t.accent),
+                Kind::Dot => (if hot { t.surface } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, t.lit()),
                 Kind::Small => (t.bg, if hot { t.muted } else { t.line }, if hot { t.ink } else { t.muted }),
                 Kind::Row => {
                     (if hot { t.surface } else { Color32::TRANSPARENT }, Color32::TRANSPARENT, if hot { t.ink } else { t.muted })
@@ -476,7 +476,7 @@ impl<'a> Button<'a> {
             let round = if self.kind == Kind::Main { rect.height() / 2.0 } else { t.radius * 0.6 };
             p.rect(rect, round, fade(fill), Stroke::new(1.0, fade(line)), StrokeKind::Inside);
             if self.kind == Kind::Dot {
-                p.circle_filled(pos2(rect.center().x, rect.bottom() - 2.0), 1.5, fade(ink));
+                p.circle_filled(pos2(rect.center().x, rect.bottom() - 2.0), 1.5, fade(self.color.unwrap_or(t.accent)));
             }
             // A switch has its word in the middle, and a line of a menu at its start.
             let free = if matches!(self.kind, Kind::On | Kind::Small) { (rect.width() - natural.x).max(0.0) / 2.0 } else { 0.0 };
