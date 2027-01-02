@@ -170,6 +170,9 @@ footer nav a:hover { color: var(--ink); }
   #themes i { width: 18px; height: 18px; }
   .pick button { padding-inline: .8rem; }
   .names span { display: none; }
+  /* Six names are two rows of three. */
+  .names { display: grid; grid-template-columns: repeat(3, auto); border-radius: 28px; }
+  .names button { justify-content: center; }
   /* Only the middle of the window, large enough to read. */
   .head p span { display: inline; }
   .shot a { aspect-ratio: 1580 / 940; }
@@ -294,7 +297,8 @@ footer nav a:hover { color: var(--ink); }
     <a class="card" style="--at:-1" href="ethereal/notes.webp" aria-label="huli notes"><img data-pic="notes" src="ethereal/notes.webp" width="1920" height="1200" loading="lazy" alt="A note with a table and code, next to the list of all notes"></a>
     <a class="card" style="--at:0" href="ethereal/player.webp" aria-label="huli player" aria-current=true><img data-pic="player" src="ethereal/player.webp" width="1920" height="1200" loading="lazy" alt="A search in Huli player, with the song that plays below it"></a>
     <a class="card" style="--at:1" href="ethereal/preview.webp" aria-label="huli preview"><img data-pic="preview" src="ethereal/preview.webp" width="1920" height="1200" loading="lazy" alt="A dashboard with four large numbers, charts and a table, next to the chat in which the model made it"></a>
-    <a class="card far" style="--at:2" href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md" aria-label="your own"><code aria-label="A short Python program that shows a text and a button"><span><b>import</b> json, sys
+    <a class="card far" style="--at:2" href="ethereal/github.webp" aria-label="huli github"><img data-pic="github" src="ethereal/github.webp" width="1920" height="1200" loading="lazy" alt="The commits of a project, with lines that show where each branch begins and where it was joined"></a>
+    <a class="card far" style="--at:3" href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md" aria-label="your own"><code aria-label="A short Python program that shows a text and a button"><span><b>import</b> json, sys
 
 <b>for</b> line <b>in</b> sys.stdin:
     event = json.loads(line)
@@ -312,6 +316,7 @@ footer nav a:hover { color: var(--ink); }
   <button type="button" aria-pressed="false"><span>huli </span>notes</button>
   <button type="button" aria-pressed="true"><span>huli </span>player</button>
   <button type="button" aria-pressed="false"><span>huli </span>preview</button>
+  <button type="button" aria-pressed="false"><span>huli </span>github</button>
   <button type="button" aria-pressed="false">your own</button>
 </div>
 <div class="about" aria-live="polite">
@@ -346,6 +351,14 @@ footer nav a:hover { color: var(--ink); }
         <div class="tile cell"><h3>for the model</h3><ul><li>Shows a page, and then changes it</li><li>Learns what is still broken there</li><li>Makes charts from your Excel file</li></ul></div>
       </div>
       <p class="note"><a href="https://github.com/HungLuuSB/huli-preview">Get huli preview</a>, it needs Chrome or a relative</p>
+    </div>
+    <div class="one">
+      <p class="cell"><span>The open project, on GitHub. Nothing is sent or </span><span>changed there before you have said yes to that.</span></p>
+      <div class="grid r2">
+        <div class="tile cell"><h3>for you</h3><ul><li>Draws all the branches as a graph</li><li>Push, pull, merge and also rebase</li><li>Makes a task out of an open issue</li></ul></div>
+        <div class="tile cell"><h3>for the model</h3><ul><li>Reads the issues and the comments</li><li>Knows why the newest build failed</li><li>Writes drafts which only you send</li></ul></div>
+      </div>
+      <p class="note"><a href="https://github.com/HungLuuSB/huli-github">Get huli github</a>, it needs the program gh as well</p>
     </div>
     <div class="one">
       <p class="cell"><span>A folder with a program. Huli tells it what you </span><span>do, and it tells Huli what to show. That's all.</span></p>
