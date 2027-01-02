@@ -1,11 +1,12 @@
 //! Drawing the window.
 
-use super::commands::{AUTO_COMPACT, about, about_access, about_layout, mention, percent};
+use super::commands::{AUTO_COMPACT, about, about_layout, mention, percent};
 use super::jump::Jump;
 use super::rail::Side;
 use super::tabs::{Tab, Tabs, changed_files};
 use super::{App, Choice, Mode, Own, Progress, write};
 use crate::agent::{self, ASK, HELPER, installed};
+use crate::cmd::{self, CMD};
 use crate::complete::Found;
 use crate::diff;
 use crate::files::{File, Kind as FileKind, Source};
@@ -14,7 +15,6 @@ use crate::git::Git;
 use crate::markdown::{self, Block};
 use crate::notes::Note;
 use crate::process;
-use crate::python::{self, PYTHON};
 use crate::rules;
 use crate::search::Search;
 use crate::server::State;
@@ -238,12 +238,10 @@ pub struct ViewState {
     recolored: bool,
     /// Whether the files of the project have room in the window.
     room: bool,
-    /// Whether the programs for a screenshot are installed.
-    screenshots: bool,
     /// Whether commands can run in a sandbox.
     pub sandbox: bool,
-    /// Whether the model of a chat can run Python.
-    pub python: bool,
+    /// Whether the model of a chat can run commands.
+    pub cmd: bool,
 }
 
 impl Default for ViewState {
@@ -309,9 +307,8 @@ impl Default for ViewState {
             code: None,
             recolored: false,
             room: false,
-            screenshots: installed("slurp") && installed("grim"),
             sandbox: installed("bwrap"),
-            python: python::is_here(installed("bwrap")),
+            cmd: cmd::is_here(installed("bwrap")),
         }
     }
 }
@@ -724,7 +721,7 @@ impl App {
 
     fn web_switch(&mut self, ui: &mut Ui) {
         let on = self.config.web;
-        let r = button(if on { "web on" } else { "web off" }).kind(if on { Kind::On } else { Kind::Quiet }).show(ui);
+        let r = icon_button(Icon::Web, if on { "web on" } else { "web off" }).kind(if on { Kind::Dot } else { Kind::Quiet }).show(ui);
         let who = if self.config.search_address.trim().is_empty() { "exa.ai, a free service that also learns from them" } else { "your SearXNG server" };
         let about = match on {
             true => format!("The model may search. Searches go to {who}."),
@@ -735,15 +732,15 @@ impl App {
         }
     }
 
-    fn python_switch(&mut self, ui: &mut Ui) {
-        let on = self.config.python;
-        let r = button(if on { "python on" } else { "python off" }).kind(if on { Kind::On } else { Kind::Quiet }).show(ui);
+    fn cmd_switch(&mut self, ui: &mut Ui) {
+        let on = self.config.cmd;
+        let r = icon_button(Icon::Terminal, if on { "cmd on" } else { "cmd off" }).kind(if on { Kind::Dot } else { Kind::Quiet }).show(ui);
         let about = match on {
-            true => "The model may calculate with Python: without internet, without your files, and for a short time.",
-            false => "Let the model calculate with small Python programs, instead of in its head. They run without internet and without your files.",
+            true => "The model may run commands and Python, and never asks first: they have no internet, none of your files, and little time.",
+            false => "Let the model run commands and Python to calculate, instead of in its head. They have no internet and none of your files, so it never asks first.",
         };
         if r.on_hover_text(about).clicked() {
-            self.set_python(!on);
+            self.set_cmd(!on);
         }
     }
 
@@ -2137,14 +2134,15 @@ impl App {
                     if terminal {
                         self.terminal_place(ui);
                     } else {
-                        self.add_menu(ui);
+                        self.add_buttons(ui);
+                        ui.add_space(6.0);
                         self.thinking_menu(ui);
                         self.web_switch(ui);
-                        if self.view.mode == Mode::Chat && self.view.python {
-                            self.python_switch(ui);
+                        if self.view.mode == Mode::Chat && self.view.cmd {
+                            self.cmd_switch(ui);
                         }
                         if self.view.mode == Mode::Code {
-                            self.access_menu(ui);
+                            self.access_switch(ui);
                         }
                         ui.add_space(4.0);
                         self.preset_menu(ui);
@@ -2569,44 +2567,23 @@ impl App {
         }
     }
 
-    fn add_menu(&mut self, ui: &mut Ui) {
-        let t = t();
-        let r = icon_button(Icon::Plus, "add").show(ui);
-        egui::Popup::menu(&r).gap(4.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut row = |name: &str, about: &str, ready: bool| {
-                let clicked = line(ui, [name, about, ""], 130.0, 440.0, false, ready).clicked();
-                if clicked {
-                    ui.close();
-                }
-                clicked
-            };
-            if row("files", "pictures, videos, text, code, pdf", !self.choosing) {
-                self.choose_files();
-            }
-            if row("copied picture", "the last picture you copied", true) {
-                self.add_clipboard();
-            }
-            if self.view.screenshots && row("screenshot", "mark a part of the screen", true) {
-                self.add_screenshot();
-            }
-            if row("command", "the same as typing /", true) {
-                let draft = self.drafts.entry(self.current.clone()).or_default();
-                if draft.is_empty() {
-                    draft.push('/');
-                }
-                self.view.cursor_to_end = true;
-            }
-            self.view.focus_input |= ui.should_close();
-        });
+    fn add_buttons(&mut self, ui: &mut Ui) {
+        let files = icon_button(Icon::File, "add files").enabled(!self.choosing).show(ui);
+        if files.on_hover_text("pictures, videos, text, code, pdf").clicked() {
+            self.choose_files();
+        }
+        let picture = icon_button(Icon::Picture, "add the copied picture").show(ui);
+        if picture.on_hover_text("the last picture you copied, like ctrl+v").clicked() {
+            self.add_clipboard();
+        }
     }
 
     fn thinking_menu(&mut self, ui: &mut Ui) {
         let t = t();
         let now = self.thinking();
         let label = format!("think {}", now.name());
-        let kind = if now == Thinking::Off { Kind::Quiet } else { Kind::On };
-        let r = button(&label).trailing(Icon::Down).kind(kind).show(ui);
+        let kind = if now == Thinking::Off { Kind::Quiet } else { Kind::Dot };
+        let r = icon_button(Icon::Light, &label).kind(kind).show(ui);
         let mut picked = None;
         egui::Popup::menu(&r).gap(4.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
@@ -2622,31 +2599,18 @@ impl App {
         }
     }
 
-    fn access_menu(&mut self, ui: &mut Ui) {
-        let t = t();
+    /// Between "ask" and "auto". Full access is only given in the settings, next to its warning, and ends here.
+    fn access_switch(&mut self, ui: &mut Ui) {
         let now = self.config.access;
-        let label = format!("access {}", now.name());
-        let kind = if now == Access::Ask { Kind::Quiet } else { Kind::On };
-        let r = button(&label).trailing(Icon::Down).kind(kind).color((now == Access::Full).then_some(t.warning)).show(ui);
-        let mut picked = None;
-        egui::Popup::menu(&r).gap(4.0).frame(panel(t.surface, t.line, Margin::same(4))).show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            for access in Access::ALL {
-                // Complete power is only given next to its warning.
-                let note = if *access == Access::Full && now != Access::Full { "in the settings" } else { "" };
-                if line(ui, [&access.name(), about_access(*access), note], 50.0, 470.0, *access == now, true).clicked() {
-                    picked = Some(*access);
-                    ui.close();
-                }
-            }
-        });
-        match picked {
-            Some(Access::Full) if now != Access::Full => {
-                self.open_settings();
-                self.view.page = Page::Code;
-            }
-            Some(access) => self.set_access(access),
-            None => {}
+        let kind = if now == Access::Ask { Kind::Quiet } else { Kind::Dot };
+        let r = icon_button(Icon::Shield, &format!("access {}", now.name())).kind(kind).color((now == Access::Full).then_some(t().warning)).show(ui);
+        let (about, next) = match now {
+            Access::Ask => ("The model asks before every change and command. Click to let it work alone in the project, by your rules.", Access::Auto),
+            Access::Auto => ("The model works alone in the project, by your rules. Click to let it ask before every change and command.", Access::Ask),
+            Access::Full => ("The model has complete power and asks nothing. Click to let it ask again.", Access::Ask),
+        };
+        if r.on_hover_text(about).clicked() {
+            self.set_access(next);
         }
     }
 
@@ -2656,7 +2620,7 @@ impl App {
         let t = t();
         heading(ui, "tools");
         let access = self.config.access;
-        let mut about = format!("what the model can do in code mode, with access {}. a chat only has the two for the web, python, and those of extensions", access.name());
+        let mut about = format!("what the model can do in code mode, with access {}. a chat only has the two for the web, cmd, and those of extensions", access.name());
         if access != Access::Full {
             about += ". the tools for files also ask when a file is outside of the project";
         }
@@ -2672,10 +2636,10 @@ impl App {
             };
             tool_row(ui, name, about, standing, color);
         }
-        if self.view.python {
-            let standing = rules::standing(PYTHON, &self.config, self.view.sandbox);
+        if self.view.cmd {
+            let standing = rules::standing(CMD, &self.config, self.view.sandbox);
             let color = if standing == "off" { t.muted } else { t.ink };
-            tool_row(ui, PYTHON, "calculates with a small program. only in a chat", standing, color);
+            tool_row(ui, CMD, "runs commands and python without your files. only in a chat", standing, color);
         }
         for o in self.offered() {
             let standing = rules::standing(&o.name, &self.config, self.view.sandbox);
@@ -4055,8 +4019,7 @@ fn describe(tool: &Tool, folder: Option<&Path>) -> (String, String) {
             let language = Path::new(path).extension().map(|e| e.to_string_lossy().into_owned());
             (path.to_owned(), language.unwrap_or_default())
         }
-        PYTHON => (get("code").trim().to_owned(), String::new()),
-        "bash" | RUN => (get("command").to_owned(), String::new()),
+        "bash" | RUN | CMD => (get("command").to_owned(), String::new()),
         HELPER => (get("task").to_owned(), String::new()),
         ASK => (get("question").to_owned(), String::new()),
         web::SEARCH => (get("query").to_owned(), String::new()),
@@ -4103,7 +4066,7 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
     }
     let icon = Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), vec2(11.0, 11.0));
     (if open { Icon::Down } else { Icon::Right }).paint(p, icon, t.muted);
-    let ran = since.filter(|_| !tool.done && matches!(tool.name.as_str(), "bash" | RUN | HELPER | PYTHON)).map_or(0, |s| s.elapsed().as_secs());
+    let ran = since.filter(|_| !tool.done && matches!(tool.name.as_str(), "bash" | RUN | HELPER | CMD)).map_or(0, |s| s.elapsed().as_secs());
     if ran > 0 {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -4163,14 +4126,14 @@ fn tool_card(ui: &mut Ui, tool: &Tool, folder: Option<&Path>, since: Option<Inst
             text(ui, found, t.small, if tool.errors > 0 { t.warning } else { t.muted });
         });
     }
-    if open && tool.name == PYTHON {
-        ui.push_id("program", |ui| markdown::code_box(ui, "python", &what, height, false));
+    if open && tool.name == CMD {
+        ui.push_id("program", |ui| markdown::code_box(ui, "bash", &what, height, false));
         ui.add_space(4.0);
     }
     // The box, and what its button copies.
     let ((place, more), copied) = match () {
         _ if open && !changes.is_empty() => (notes.diff(ui, &what, &changes, height), ""),
-        _ if open && tool.done && (tool.name == HELPER || tool.name == ASK || web::is_web(&tool.name) || !agent::is_own(&tool.name) && tool.name != RUN && tool.name != PYTHON) => {
+        _ if open && tool.done && (tool.name == HELPER || tool.name == ASK || web::is_web(&tool.name) || !agent::is_own(&tool.name) && tool.name != RUN && tool.name != CMD) => {
             // Text, not code: its lines are broken.
             let lines: Vec<diff::Line> = output.lines().map(|l| (' ', l.to_owned())).collect();
             (markdown::diff_box(ui, &lines, height), tool.output.as_str())

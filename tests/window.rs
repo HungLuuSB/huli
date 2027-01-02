@@ -2851,7 +2851,6 @@ fn the_agent_searches_only_through_huli() {
 
     // In auto, pages that a search has named open by themselves.
     w.click("access ask");
-    w.click("auto");
     let t = attempt(&mut w, "web_read", json!({"url": "https://fox.example/red"}), None);
     assert!(t["failed"] == true && t["output"].as_str().unwrap().contains("fox.example was not found"), "{t}");
     // But not an address that the model made up. The user did not write this one, because of the escape.
@@ -3019,7 +3018,6 @@ fn auto_works_alone_inside_its_rules() {
     let read = |name: &str| std::fs::read_to_string(den.join(name)).unwrap();
     let bash = |command: &str| json!({"command": command});
     w.click("access ask");
-    w.click("auto");
     w.see("access auto");
 
     // Edits and commands in the project go through.
@@ -3060,8 +3058,8 @@ fn auto_works_alone_inside_its_rules() {
     attempt(&mut w, "read", json!({"path": "../outside.txt"}), Some("deny"));
 
     // Full is only given in the settings, next to its warning.
-    w.click("access auto");
-    w.click("full");
+    w.click("settings");
+    w.click("code settings");
     w.see("complete power over your account");
     w.h.get_by_label_contains("full: complete power").click();
     w.h.run_steps(3);
@@ -3071,7 +3069,7 @@ fn auto_works_alone_inside_its_rules() {
     attempt(&mut w, "bash", bash("rm made.txt && echo gone > ../outside.txt"), None);
     assert_eq!(std::fs::read_to_string(w.dir.join("outside.txt")).unwrap(), "gone\n");
     w.click("access full");
-    w.click("ask");
+    w.see("access ask");
     attempt(&mut w, "bash", bash("ls"), Some("deny"));
 }
 
@@ -3082,7 +3080,6 @@ fn output_shows_while_a_command_runs() {
     let mut w = Window::project("live-output", port, Some("pi"));
     let den = w.dir.join("den");
     w.click("access ask");
-    w.click("auto");
     w.say(&format!("use bash {}", json!({"command": "echo dig; until [ -e found ]; do sleep 0.1; done; echo bone"})));
     let line = |h: &Harness<'static>, s: &str| h.query_all_by_label(s).next().is_some();
     w.until("the first line", |h| line(h, "dig"));
@@ -3094,7 +3091,6 @@ fn output_shows_while_a_command_runs() {
 
     // An edit shows its lines with numbers, before and after.
     w.click("access auto");
-    w.click("ask");
     let edit = json!({"path": "src/den.rs", "edits": [{"oldText": "fn paw() {}", "newText": "fn tail() {}\nfn ear() {}"}]});
     w.say(&format!("use edit {edit}"));
     w.see("- fn paw() {}\n2 + fn tail() {}\n3 + fn ear() {}");
@@ -4372,24 +4368,25 @@ fn tasks_work_in_copies_until_their_results_are_kept() {
 
 #[test]
 #[ignore = "needs bubblewrap"]
-fn the_model_of_a_chat_calculates_with_python() {
+fn the_model_of_a_chat_runs_commands() {
     let (port, seen) = fake_server();
-    let mut w = Window::open("python", port, "none");
+    let mut w = Window::open("cmd", port, "none");
     w.see("ready");
     let offered = || seen.chats.lock().unwrap().last().unwrap()["tools"].as_array().map_or(0, Vec::len);
-    let code = json!({"code": "price = 21\nprice * 3"});
-    w.say(&format!("use python {code}"));
+    let command = json!({"command": "python3 -c 'print(21 * 3)'"});
+    w.say(&format!("use cmd {command}"));
     w.see("echo: there is no such tool");
     assert_eq!(offered(), 0, "off until the user wants it");
-    w.click("python off");
-    w.see("python on");
-    w.say(&format!("use python {code}"));
+    assert!(w.shows("add files") && w.shows("add the copied picture") && !w.shows("access ask"));
+    w.click("cmd off");
+    w.see("cmd on");
+    w.say(&format!("use cmd {command}"));
     w.see("echo: 63");
     assert_eq!(offered(), 1);
     assert!(!w.shows("wants to"), "it asks nothing");
-    w.say("use python {\"code\": \"1 / 0\"}");
+    w.say("use cmd {\"command\": \"python3 -c '1 / 0'\"}");
     w.see("ZeroDivisionError");
-    w.say("use python {\"code\": \"while True: pass\"}");
+    w.say("use cmd {\"command\": \"while :; do :; done\"}");
     w.click("stop");
     w.until("the end", |h| h.query_by_label("stop").is_none());
 }

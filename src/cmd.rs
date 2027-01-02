@@ -1,0 +1,210 @@
+//! Runs commands of the model in a chat, so that it does not have to calculate in its head.
+//!
+//! They run in a sandbox of their own: without internet, and without any file of the user. Only the
+//! programs of the system are there, Python among them, and nothing stays after the end.
+
+use crate::app::{Event, Events};
+use crate::web::{Running, Slot};
+use serde_json::{Value, json};
+use std::io::{Read, Write};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+pub const CMD: &str = "cmd";
+/// Those of the system: others may lie in the home folder, which the sandbox does not have.
+const SHELL: &str = "/usr/bin/bash";
+const PYTHON: &str = "/usr/bin/python3";
+const LONGEST: Duration = Duration::from_secs(20);
+/// The model gets so many characters of what was printed.
+const MOST: usize = 12_000;
+/// Memory for one program, in bytes, and for the files of all.
+const MEMORY: u64 = 2 << 30;
+const ROOM: &str = "134217728";
+
+/// Programs at the same time. This counts only those in the sandbox.
+const PROGRAMS: &str = "ulimit -u 200; exec /usr/bin/bash --noprofile --norc -c \"$(cat)\" < /dev/null";
+
+/// Whether it can run here.
+pub fn is_here(sandbox: bool) -> bool {
+    sandbox && Path::new(SHELL).exists()
+}
+
+/// The tool for a chat request.
+pub fn tool() -> Value {
+    let python = if Path::new(PYTHON).exists() { "python3 is there: python3 - <<'EOF' takes a longer program, which has to print its result. " } else { "" };
+    let about = format!(
+        "Run a bash command on Linux and get what it prints. Use it for every calculation, and for dates, counting, sorting and \
+         converting, instead of doing that in your head. {python}Each run starts fresh, has no internet and none of the user's \
+         files, so put the data into the command."
+    );
+    json!({"type": "function", "function": {"name": CMD, "description": about, "parameters": {
+        "type": "object", "properties": {"command": {"type": "string", "description": "the command"}}, "required": ["command"]}}})
+}
+
+/// Runs the command, and reports what it printed as [`Event::Web`] with these two numbers.
+pub fn start(id: u64, question: String, args: &Value, events: Events) -> Running {
+    let slot = Slot::default();
+    let (running, command) = (Running::of(&slot), args["command"].as_str().unwrap_or_default().to_owned());
+    std::thread::spawn(move || events.send(Event::Web(id, question, run(&slot, &command, LONGEST))));
+    running
+}
+
+fn sandbox() -> Command {
+    let mut c = Command::new("bwrap");
+    // Where these are links into /usr, the same folder is there twice.
+    for place in ["/usr", "/bin", "/lib", "/lib64", "/etc/ld.so.cache", "/etc/localtime", "/etc/alternatives"] {
+        c.args(["--ro-bind-try", place, place]);
+    }
+    c.args(["--proc", "/proc", "--dev", "/dev", "--size", ROOM, "--tmpfs", "/tmp", "--remount-ro", "/", "--chdir", "/tmp"]);
+    c.args(["--unshare-all", "--die-with-parent", "--new-session", "--clearenv"]);
+    for (name, value) in [("PATH", "/usr/bin:/bin"), ("HOME", "/tmp"), ("LANG", "C.UTF-8"), ("OPENBLAS_NUM_THREADS", "1")] {
+        c.args(["--setenv", name, value]);
+    }
+    c.args(["--", SHELL, "--noprofile", "--norc", "-c", PROGRAMS]);
+    c
+}
+
+fn run(slot: &Slot, command: &str, longest: Duration) -> Result<String, String> {
+    if command.trim().is_empty() {
+        return Err("“command” is missing".into());
+    }
+    let (mut out, input) = std::io::pipe().map_err(|e| e.to_string())?;
+    let mut c = sandbox();
+    c.stdin(Stdio::piped()).stdout(input.try_clone().map_err(|e| e.to_string())?).stderr(input);
+    unsafe {
+        c.pre_exec(|| {
+            let most = libc::rlimit { rlim_cur: MEMORY, rlim_max: MEMORY };
+            libc::setrlimit(libc::RLIMIT_AS, &most);
+            Ok(())
+        });
+    }
+    let mut child = c.spawn().map_err(|e| format!("the sandbox cannot be started: {e}"))?;
+    drop(c); // has the other end of the pipe
+    let mut stdin = child.stdin.take();
+    {
+        let mut s = slot.lock().unwrap();
+        if s.0 {
+            let _ = child.kill();
+        }
+        s.1 = Some(child);
+    }
+    let command = command.to_owned();
+    std::thread::spawn(move || stdin.as_mut().map(|i| i.write_all(command.as_bytes())));
+    // After the time is over, its end is the end of what is read here.
+    let (end, ended) = std::sync::mpsc::channel::<()>();
+    let (watched, began) = (slot.clone(), Instant::now());
+    let watch = std::thread::spawn(move || {
+        let late = ended.recv_timeout(longest).is_err_and(|e| e == std::sync::mpsc::RecvTimeoutError::Timeout);
+        if late && let Some(c) = &mut watched.lock().unwrap().1 {
+            let _ = c.kill();
+        }
+        late
+    });
+    let (mut text, mut part, mut more) = (Vec::new(), vec![0; 64 * 1024], false);
+    while let Ok(n @ 1..) = out.read(&mut part) {
+        // All of it is read, so that the program can end, but no more is kept than is needed.
+        let room = (MOST * 4).saturating_sub(text.len());
+        more |= n > room;
+        text.extend_from_slice(&part[..n.min(room)]);
+    }
+    drop(end);
+    let late = watch.join().unwrap_or(false);
+    let child = slot.lock().unwrap().1.take();
+    let status = child.ok_or("stopped")?.wait().map_err(|e| e.to_string())?;
+    let text = String::from_utf8_lossy(&text);
+    let mut shown: String = text.chars().take(MOST).collect();
+    if more || shown.len() < text.len() {
+        shown += "\n[the rest was left out. print less]";
+    }
+    let shown = shown.trim_end().to_owned();
+    let with = |note: String| if shown.is_empty() { note } else { format!("{shown}\n{note}") };
+    match () {
+        _ if slot.lock().unwrap().0 => Err("stopped".into()),
+        _ if late => Err(with(format!("[ended after {} seconds, which is the limit. find a faster way]", began.elapsed().as_secs()))),
+        _ if status.signal().is_some() => Err(with("[it was ended by the system]".into())),
+        _ if !status.success() => Err(with(format!("[it ended with code {}]", status.code().unwrap_or(1)))),
+        _ if shown.is_empty() => Ok("[it ran, and printed nothing]".into()),
+        _ => Ok(shown),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(command: &str) -> Result<String, String> {
+        run(&Slot::default(), command, Duration::from_secs(5))
+    }
+
+    fn py(code: &str) -> Result<String, String> {
+        sh(&format!("python3 - <<'EOF'\n{code}\nEOF"))
+    }
+
+    #[test]
+    fn it_is_described_in_few_words() {
+        assert!(tool().to_string().len() < 800);
+    }
+
+    #[test]
+    #[ignore = "needs bubblewrap"]
+    fn commands_run_and_say_what_is_wrong() {
+        assert_eq!(sh("echo $((21 * 3))").unwrap(), "63");
+        assert_eq!(sh("printf 'b\\na\\nb\\n' | sort | uniq -c | awk '{print $2, $1}'").unwrap(), "a 1\nb 2");
+        assert_eq!(sh("echo $(( ($(date -d 2027-04-30 +%s) - $(date -d 2027-01-02 +%s)) / 86400 ))").unwrap(), "118");
+        assert_eq!(sh("python3 -c 'print(round(0.1 + 0.2, 2))'").unwrap(), "0.3");
+        assert_eq!(py("def f(n):\n    return n if n < 2 else f(n - 1) + f(n - 2)\nprint([f(i) for i in range(8)])").unwrap(), "[0, 1, 1, 2, 3, 5, 8, 13]");
+        assert_eq!(sh("echo \"it's\" 'a \"fox\"' > x; cat x").unwrap(), "it's a \"fox\"");
+        assert_eq!(sh("cat").unwrap(), "[it ran, and printed nothing]", "it waits for nobody");
+        assert_eq!(sh("x=1").unwrap(), "[it ran, and printed nothing]");
+        let e = py("a = 1\nprint('first', flush=True)\na / 0").unwrap_err();
+        assert!(e.starts_with("first\nTraceback") && e.contains("line 3") && e.ends_with("ZeroDivisionError: division by zero\n[it ended with code 1]"), "{e}");
+        let e = sh("nothing-like-this").unwrap_err();
+        assert!(e.contains("command not found") && e.ends_with("[it ended with code 127]"), "{e}");
+        assert!(sh("echo 'a").unwrap_err().contains("unexpected EOF"));
+        assert!(sh(" ").is_err());
+        let long = sh("yes | head -c 400000").unwrap();
+        assert!(long.len() < MOST + 100 && long.ends_with("print less]"));
+    }
+
+    #[test]
+    #[ignore = "needs bubblewrap"]
+    fn commands_reach_nothing_of_the_user() {
+        let home = std::env::var("HOME").unwrap();
+        let secret = std::env::temp_dir().join(format!("huli-cmd-{}", std::process::id()));
+        std::fs::write(&secret, "secret").unwrap();
+        for path in [home.as_str(), "/home", "/root", "/run", "/var", "/etc/passwd", "/sys", secret.to_str().unwrap()] {
+            assert_eq!(sh(&format!("[ -e '{path}' ] || echo none")).unwrap(), "none", "{path}");
+        }
+        let env = sh("env | cut -d= -f1 | sort | tr '\\n' ' '").unwrap();
+        assert_eq!(env, "HOME LANG OPENBLAS_NUM_THREADS PATH PWD SHLVL _");
+        assert!(sh("echo x > /dev/tcp/127.0.0.1/1").is_err());
+        assert_eq!(sh("wc -l < /proc/net/dev").unwrap(), "3", "only its own");
+        assert!(sh("touch /usr/x").is_err() && sh("touch /x").is_err() && sh("touch x").is_ok());
+        assert!(sh("ls -d /proc/[0-9]* | wc -l").unwrap().parse::<u32>().unwrap() < 7);
+        std::fs::remove_file(secret).unwrap();
+    }
+
+    #[test]
+    #[ignore = "needs bubblewrap"]
+    fn commands_have_limits() {
+        let began = Instant::now();
+        let e = run(&Slot::default(), "echo begin; while :; do :; done", Duration::from_secs(1)).unwrap_err();
+        assert!(e.starts_with("begin\n[ended after 1 second"), "{e}");
+        assert!(began.elapsed() < Duration::from_secs(3));
+        assert!(py("x = bytearray(3 << 30)").unwrap_err().contains("MemoryError"));
+        assert!(sh("head -c 300M /dev/zero > big").unwrap_err().contains("No space left"));
+        // One that starts others ends with all of them, and it can't start very many.
+        let e = run(&Slot::default(), "sleep 61 & while :; do :; done", Duration::from_secs(1)).unwrap_err();
+        assert!(e.contains("[ended after"), "{e}");
+        let many = py("import subprocess\ntry:\n    for i in range(400): subprocess.Popen(['sleep', '61'])\nexcept BlockingIOError: print(i > 50)").unwrap();
+        assert_eq!(many, "True");
+        let slot = Slot::default();
+        let (running, other) = (Running::of(&slot), slot.clone());
+        let t = std::thread::spawn(move || run(&other, "while :; do :; done", Duration::from_secs(9)));
+        std::thread::sleep(Duration::from_millis(300));
+        drop(running);
+        assert_eq!(t.join().unwrap().unwrap_err(), "stopped");
+    }
+}

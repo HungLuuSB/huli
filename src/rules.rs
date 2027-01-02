@@ -1,7 +1,7 @@
 //! Decides which of the agent's wishes need an answer from the user.
 
 use crate::agent::{ASK, Answer, HELPER, Question};
-use crate::python::PYTHON;
+use crate::cmd::CMD;
 use crate::store::{Access, Config};
 use crate::web;
 use serde_json::json;
@@ -64,8 +64,8 @@ pub fn standing(tool: &str, config: &Config, sandbox: bool) -> &'static str {
     let free = |q: &Question| answer(q, config, sandbox, false);
     match tool {
         web::SEARCH | web::READ if !config.web => "off",
-        PYTHON if !config.python => "off",
-        PYTHON => "in the sandbox",
+        CMD if !config.cmd => "off",
+        CMD => "in the sandbox",
         // These can only read. Outside of the project they ask, except with full access.
         "read" | "ls" | "find" | "grep" | HELPER | ASK => "allowed",
         _ => match (free(&known), free(&new)) {

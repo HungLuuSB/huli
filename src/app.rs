@@ -13,6 +13,7 @@ mod view;
 mod write;
 
 use crate::agent::{self, Agent, Answer, Question, Task};
+use crate::cmd::{self, CMD};
 use crate::complete::{self, Found};
 use crate::edit::Unsaved;
 use crate::editor;
@@ -23,7 +24,6 @@ use crate::notes::{self, Note};
 use crate::plan::{self, Plan};
 use crate::presets::Presets;
 use crate::process;
-use crate::python::{self, PYTHON};
 use crate::rules;
 use crate::server::{self, Options, Poller, Request, Snapshot, State, Update};
 use crate::shell::{self, Shell};
@@ -39,7 +39,7 @@ use eframe::egui;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -1340,29 +1340,15 @@ impl App {
 
     /// Adds the picture that was copied last.
     fn add_clipboard(&mut self) {
-        self.add_from("there is no picture in the clipboard", || {
-            let p = arboard::Clipboard::new().ok()?.get_image().ok()?;
-            let image = egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.bytes);
-            Some(Source::Pixels(image.into()))
-        });
-    }
-
-    /// Lets the user mark a part of the screen, and adds it as a picture.
-    fn add_screenshot(&mut self) {
-        self.add_from("no part of the screen was marked", || {
-            let area = Command::new("slurp").stderr(Stdio::null()).output().ok().filter(|o| o.status.success())?;
-            let area = String::from_utf8(area.stdout).ok()?;
-            let shot = Command::new("grim").args(["-g", area.trim(), "-"]).output().ok().filter(|o| o.status.success())?;
-            Some(Source::Bytes(shot.stdout))
-        });
-    }
-
-    fn add_from(&mut self, nothing: &'static str, get: impl FnOnce() -> Option<Source> + Send + 'static) {
         self.adding += 1;
         let (draft, folder, events) = (self.current.clone(), self.paths.files(), self.events.clone());
         std::thread::spawn(move || {
-            let file = get().ok_or_else(|| nothing.to_owned()).and_then(|s| files::add(s, &folder));
-            events.send(Event::Added(draft, file));
+            let get = || {
+                let p = arboard::Clipboard::new().ok()?.get_image().ok()?;
+                Some(egui::ColorImage::from_rgba_unmultiplied([p.width, p.height], &p.bytes))
+            };
+            let image = get().ok_or_else(|| "there is no picture in the clipboard".to_owned());
+            events.send(Event::Added(draft, image.and_then(|i| files::add(Source::Pixels(i.into()), &folder))));
         });
     }
 
@@ -1993,7 +1979,7 @@ impl App {
                 _ if known => Some(Answer::Allow),
                 Work::Agent(_) => rules::answer(q, &self.config, self.view.sandbox, again),
                 // It reaches nothing, so there is nothing to ask.
-                Work::Chat { .. } if q.tool == PYTHON => Some(Answer::Allow),
+                Work::Chat { .. } if q.tool == CMD => Some(Answer::Allow),
                 // In a chat the switch is the permission, but not for addresses out of nowhere.
                 Work::Chat { .. } => rules::online(q, Access::Auto),
             };
@@ -2032,9 +2018,9 @@ impl App {
             a.web.push(web::start(helper.map_or(a.id, |h| h.id), q.id, &q.tool, &q.input, &self.config.search_address, self.events.clone()));
             return;
         }
-        if q.tool == PYTHON && answer != Answer::Deny {
+        if q.tool == CMD && answer != Answer::Deny {
             a.sent = Instant::now();
-            a.web.push(python::start(a.id, q.id, &q.input, self.events.clone()));
+            a.web.push(cmd::start(a.id, q.id, &q.input, self.events.clone()));
             return;
         }
         if !agent::is_own(&q.tool) && answer != Answer::Deny {
@@ -2060,15 +2046,15 @@ impl App {
         a.web.clear();
         let asked = chat.messages.iter().rposition(|m| m.role == Role::User).unwrap_or(0);
         let uses: usize = chat.messages[asked..].iter().map(|m| m.tools.len()).sum();
-        let (ctx, python) = (self.snapshot.ctx, self.config.python);
+        let (ctx, cmd) = (self.snapshot.ctx, self.config.cmd);
         let much = uses > MOST_USES || ctx > 0 && chat.context().0 * 100 > ctx * 80;
         let mut refused = Vec::new();
         for t in chat.messages.last().into_iter().flat_map(|m| &m.tools) {
             let mut q = Question::online(t);
             q.known = named(chat, &q);
             match () {
-                _ if t.name == PYTHON && python && !much => a.questions.push_back(q),
-                _ if !web::is_web(&t.name) && (t.name != PYTHON || !python) && offered.iter().all(|o| o.name != t.name) => refused.push((q.id, "there is no such tool")),
+                _ if t.name == CMD && cmd && !much => a.questions.push_back(q),
+                _ if !web::is_web(&t.name) && (t.name != CMD || !cmd) && offered.iter().all(|o| o.name != t.name) => refused.push((q.id, "there is no such tool")),
                 _ if much => refused.push((q.id, "This was enough. Answer now with what you have.")),
                 _ => a.questions.push_back(q),
             }
@@ -2118,13 +2104,13 @@ impl App {
         self.view.focus_input = true;
     }
 
-    fn set_python(&mut self, on: bool) {
-        if on && !python::is_here(self.view.sandbox) {
-            self.problem = Some("this needs python3 and bubblewrap on this computer".into());
+    fn set_cmd(&mut self, on: bool) {
+        if on && !cmd::is_here(self.view.sandbox) {
+            self.problem = Some("this needs bubblewrap on this computer".into());
             return;
         }
         let mut config = self.config.clone();
-        config.python = on;
+        config.cmd = on;
         self.set_config(config);
         self.view.focus_input = true;
     }
@@ -2752,8 +2738,8 @@ fn options(config: &Config, offered: &[Offer], server: &Snapshot, paths: &Paths,
         system += &format!("\n\nSummary of the conversation so far:\n{}", c.summary);
     }
     let mut tools = if config.web { web::tools() } else { Vec::new() };
-    if config.python {
-        tools.push(python::tool());
+    if config.cmd {
+        tools.push(cmd::tool());
     }
     tools.extend(offered.iter().map(Offer::function));
     Options {

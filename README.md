@@ -110,7 +110,7 @@ project folder: it reads files, edits them and runs commands, and you decide how
 - A new chat greets you with a line that fits the time of day, with your name when you set it on the "look" page of the settings
 - Markdown, tables, and code blocks with highlighting and a copy button
 - Add pictures, text files and PDFs, or paste a picture. Videos too, with a model that reads them
-- Exact numbers: with "python on", the model calculates with small Python programs instead of in its head. They run in a sandbox, without internet and without your files
+- Exact numbers: with the command icon on, the model calculates with commands and Python instead of in its head. They run in a sandbox, without internet and without your files
 - Web search, off until you switch it on, with [Exa](https://exa.ai) or your own [SearXNG](https://docs.searxng.org)
 
 **Code**
@@ -190,10 +190,10 @@ sudo pacman -S --needed git rust curl fontconfig ttf-jetbrains-mono-nerd ripgrep
 |---|---|
 | [RustingStrata](https://github.com/RustingStudio/RustingStrata) and a GGUF model | the model server |
 | [pi](https://pi.dev), `ripgrep`, `fd` | Code mode |
-| `bubblewrap` | the sandbox of the "auto" access, of tasks, of the check after a change, and of Python in a chat |
+| `bubblewrap` | the sandbox of the "auto" access, of tasks, of the check after a change, and of commands in a chat |
 | `curl` | web search |
-| `python` | optional: exact numbers in a chat, and the extensions below |
-| `poppler`, `grim` and `slurp`, `ffmpeg` | optional: PDFs, screenshots, videos |
+| `python` | optional: longer calculations in a chat, and the extensions below |
+| `poppler`, `ffmpeg` | optional: PDFs, videos |
 
 **2. Install Huli** for your user, without root. This gets the ready-made program, for 64-bit Intel and AMD computers:
 
@@ -265,7 +265,7 @@ your next message, so that you can go on with "fix this", click "context off" be
 `!!`. A program that needs a terminal does not work there, such as `vim`, or `sudo` when it asks for the password. Each command starts in the project folder, so
 `cd` only counts within one command: `!cd web && npm test`.
 
-The model reads the project freely. The access menu next to the message box sets the rest:
+The model reads the project freely. Its access sets the rest. The shield at the message box changes between ask and auto, and full is in the settings:
 
 | Access | What the model may do |
 |---|---|
@@ -368,15 +368,28 @@ The levels of thinking depend on the model: one has `medium`, another `xhigh` or
 levels that the server reports for the loaded model. When a model does not have the level you chose, Huli
 uses the closest one, and goes back to your choice with a model that has it.
 
-### Python in a chat
+### The icons at the message box
 
-Language models guess numbers. Click "python off" at the message box, or type `/python`, and the model of a chat writes a small program for a calculation,
-a date or a list, and answers with what it printed. A click on the line shows the program. It runs without asking, because it can't reach anything: no internet,
-none of your files, at most 20 seconds and 2 GB of memory, and nothing of it stays. It needs `python` and `bubblewrap`.
+| Icon | What it does |
+|---|---|
+| file | adds pictures, videos, text, code and PDFs |
+| picture | adds the picture you copied last |
+| light bulb | how much the model thinks |
+| globe | web search on or off |
+| `>_` | in Chat: commands on or off |
+| shield | in Code mode: let the model work alone, or ask you first |
+
+A dot below an icon means that it is on. Hold the mouse on one to read what it does now.
+
+### Commands in a chat
+
+Language models guess numbers. Click `>_` at the message box, or type `/cmd`, and the model of a chat runs a command or a small Python program for a
+calculation, a date or a list, and answers with what it printed. A click on the line shows all of it. It never asks first, because it can't reach anything: no
+internet, none of your files, at most 20 seconds and 2 GB of memory, and nothing of it stays. It needs `bubblewrap`, and `python` for the programs.
 
 ### Web search
 
-It is off until you click "web off" at the message box, or type `/web`. The model can then search and
+It is off until you click the globe at the message box, or type `/web`. The model can then search and
 read pages. Searches and the addresses of pages go to [exa.ai](https://exa.ai), which is free, needs no
 account, has a daily limit, and uses searches to train its models. Nothing else of a chat
 is sent, but the model writes the searches, and could put something from the chat into one.
@@ -416,7 +429,7 @@ you nor a search has named. In Code mode with access "ask", it asks before every
 | `/plan add a login` | in Code mode: make a plan first, and start it when you agree |
 | `/tasks add a test for the empty list` | in Code mode: add a task for the model to do alone. Without a text it opens the page |
 | `/web` | let the model search the web, or not any more |
-| `/python` | let the model of a chat calculate with Python, or not any more |
+| `/cmd` | let the model of a chat run commands and Python in a sandbox, or not any more |
 | `/preset teacher` | choose who the model is in this chat, with a list of all presets |
 | `/thinking low` | set the thinking to one of the levels of your model |
 | `/theme nord` | change the colors, with a list of all themes |

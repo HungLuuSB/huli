@@ -2,6 +2,7 @@
 
 pub mod agent;
 pub mod app;
+pub mod cmd;
 pub mod complete;
 pub mod diff;
 pub mod edit;
@@ -18,7 +19,6 @@ pub mod notes;
 pub mod plan;
 pub mod presets;
 pub mod process;
-pub mod python;
 pub mod rules;
 pub mod search;
 pub mod server;

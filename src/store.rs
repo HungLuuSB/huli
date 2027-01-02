@@ -425,8 +425,8 @@ pub struct Config {
     pub check_changes: bool,
     /// Whether the model may search the web and read pages.
     pub web: bool,
-    /// Whether the model of a chat may run Python in a sandbox.
-    pub python: bool,
+    /// Whether the model of a chat may run commands in a sandbox of their own.
+    pub cmd: bool,
     /// The user's own SearXNG server to search with, instead of exa.ai.
     pub search_address: String,
     pub system_prompt: String,
@@ -645,7 +645,7 @@ impl Default for Config {
             run_freely: String::new(),
             check_changes: true,
             web: false,
-            python: false,
+            cmd: false,
             search_address: String::new(),
             system_prompt: "You are Huli, a helpful assistant. Answer clearly and to the point.".into(),
             memory: true,

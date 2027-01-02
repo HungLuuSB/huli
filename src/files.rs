@@ -51,8 +51,6 @@ pub struct File {
 
 pub enum Source {
     Path(PathBuf),
-    /// A picture file that is only in memory.
-    Bytes(Vec<u8>),
     Pixels(Arc<ColorImage>),
 }
 
@@ -60,10 +58,6 @@ pub enum Source {
 pub fn add(source: Source, folder: &Path) -> Result<File, String> {
     let (name, kind, bytes, extension, size) = match source {
         Source::Path(path) => read(&path)?,
-        Source::Bytes(b) => {
-            let (b, extension, size) = picture(b).map_err(|e| format!("cannot read the picture: {e}"))?;
-            ("picture".into(), Kind::Image, b, extension, size)
-        }
         Source::Pixels(p) => {
             let raw = p.pixels().iter().flat_map(|c| c.to_srgba_unmultiplied()).collect();
             let image = RgbaImage::from_raw(p.width() as u32, p.height() as u32, raw).ok_or("cannot read the picture")?;
@@ -300,7 +294,8 @@ mod tests {
         fs::write(dir.join("b.bin"), [0u8, 159, 146, 150]).unwrap();
         fs::write(dir.join("empty.txt"), " \n").unwrap();
         let text = add(Source::Path(dir.join("a.rs")), &kept).unwrap();
-        let image = add(Source::Bytes(png(30, 20)), &kept).unwrap();
+        fs::write(dir.join("c.png"), png(30, 20)).unwrap();
+        let image = add(Source::Path(dir.join("c.png")), &kept).unwrap();
         assert_eq!((image.kind, image.size), (Kind::Image, (512, 341)));
         assert_eq!(content("why?", std::slice::from_ref(&text), &kept), "<file name=\"a.rs\">\nfn main() {}\n</file>\n\nwhy?");
         let both = content("why?", &[text, image.clone()], &kept);

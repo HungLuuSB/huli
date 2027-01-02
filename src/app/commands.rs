@@ -2,7 +2,7 @@
 
 use super::App;
 use crate::server::State;
-use crate::store::{Access, Corners, Preset, Role, Thinking};
+use crate::store::{Corners, Preset, Role, Thinking};
 use crate::theme;
 use eframe::egui;
 
@@ -20,7 +20,7 @@ enum Action {
     Plan,
     Tasks,
     Web,
-    Python,
+    Cmd,
     Compact,
     AutoCompacts,
     AutoCompact(u32),
@@ -52,7 +52,7 @@ const ALL: [(&str, &str, Action); 25] = [
     ("/plan", "in code mode: make a plan first, and start it when you agree", Action::Plan),
     ("/tasks", "in code mode: let the model do several things alone, each in its own copy of the project", Action::Tasks),
     ("/web", "let the model search the web, or not any more", Action::Web),
-    ("/python", "let the model of a chat calculate with Python, or not any more", Action::Python),
+    ("/cmd", "let the model of a chat run commands and Python in a sandbox, or not any more", Action::Cmd),
     ("/theme", "choose the colors", Action::Themes),
     ("/layout", "choose where things are", Action::Layouts),
     ("/add", "add files or pictures", Action::Add),
@@ -114,14 +114,6 @@ pub fn about_layout(preset: Preset) -> &'static str {
         Preset::Tiles => "separate panels with gaps",
         Preset::Terminal => "tabs on top, dense lines",
         Preset::Soft => "round panels and bubbles",
-    }
-}
-
-pub fn about_access(access: Access) -> &'static str {
-    match access {
-        Access::Ask => "asks before every change and command",
-        Access::Auto => "works alone in the project, by your rules",
-        Access::Full => "complete power, asks nothing",
     }
 }
 
@@ -356,7 +348,7 @@ impl App {
             Action::Theme(name) => self.set_theme(ctx, name),
             Action::Layout(p) => self.set_layout(ctx, self.config.layout.with(p)),
             Action::Web => self.set_web(!self.config.web),
-            Action::Python => self.set_python(!self.config.python),
+            Action::Cmd => self.set_cmd(!self.config.cmd),
             Action::Compact => self.compact(String::new()),
             Action::Context => self.view.usage = true,
             Action::Commit => self.toggle_commit(),
