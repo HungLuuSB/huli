@@ -547,6 +547,7 @@ cargo test -- --ignored   # needs pi, bubblewrap, and a model server on port 808
 ```
 
 Bug reports and ideas are welcome in the [issues](https://github.com/HungLuuSB/huli/issues).
+Please be kind there: the [code of conduct](CODE_OF_CONDUCT.md) says what that means.
 
 ## Support
 
@@ -559,3 +560,4 @@ Huli is free and open source. If it is useful to you, you can
 
 Built on [egui](https://github.com/emilk/egui), [pi](https://pi.dev) and
 [RustingStrata](https://github.com/RustingStudio/RustingStrata).
+The licenses of all the Rust packages in the program come with the download, in `share/licenses/huli`.

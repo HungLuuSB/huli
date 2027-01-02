@@ -32,6 +32,7 @@ jobs:
           install -Dm644 assets/huli.desktop pack/share/applications/huli.desktop
           install -Dm644 assets/huli.svg pack/share/icons/hicolor/scalable/apps/huli.svg
           install -Dm644 LICENSE pack/share/licenses/huli/LICENSE
+          python3 .github/notices.py > pack/share/licenses/huli/THIRD-PARTY.txt
           tar -C pack --owner=0 --group=0 -czf huli-x86_64-linux.tar.gz bin share
           sha256sum huli-x86_64-linux.tar.gz > huli-x86_64-linux.tar.gz.sha256
           cat huli-x86_64-linux.tar.gz.sha256
