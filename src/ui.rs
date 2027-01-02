@@ -71,7 +71,7 @@ pub enum Icon {
 }
 
 /// The icons that an extension can use for its buttons.
-const NAMED: [(&str, Icon); 39] = [
+const NAMED: [(&str, Icon); 43] = [
     ("add", Icon::Plus),
     ("back", Icon::Back),
     ("bell", Icon::Bell),
@@ -82,6 +82,7 @@ const NAMED: [(&str, Icon); 39] = [
     ("down", Icon::Down),
     ("up", Icon::Up),
     ("edit", Icon::Edit),
+    ("expand", Icon::Expand),
     ("file", Icon::File),
     ("folder", Icon::Folder),
     ("heart", Icon::Heart),
@@ -95,6 +96,7 @@ const NAMED: [(&str, Icon); 39] = [
     ("next", Icon::Next),
     ("note", Icon::Note),
     ("pause", Icon::Pause),
+    ("picture", Icon::Picture),
     ("play", Icon::Play),
     ("power", Icon::Power),
     ("radio", Icon::Radio),
@@ -105,12 +107,14 @@ const NAMED: [(&str, Icon); 39] = [
     ("search", Icon::Search),
     ("send", Icon::Send),
     ("settings", Icon::Sliders),
+    ("shrink", Icon::Shrink),
     ("shuffle", Icon::Shuffle),
     ("stop", Icon::Stop),
     ("trash", Icon::Trash),
     ("volume", Icon::Volume),
     ("volume-off", Icon::VolumeOff),
     ("wave", Icon::Wave),
+    ("web", Icon::Web),
 ];
 
 /// Draws lines on a 24 by 24 grid.

@@ -724,7 +724,9 @@ impl Paths {
             "" => self.config.join("presets"),
             own => expand(own),
         };
-        Folders { skills: std::iter::once(self.config.join("skills")).chain(more).collect(), presets }
+        // An extension can bring skills. They are there while it is turned on.
+        let brought = c.extensions.iter().map(|id| self.config.join("extensions").join(id).join("skills")).filter(|f| f.is_dir());
+        Folders { skills: std::iter::once(self.config.join("skills")).chain(more).chain(brought).collect(), presets }
     }
 
     /// Whether Huli was never used here.

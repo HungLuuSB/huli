@@ -217,10 +217,13 @@ pub struct ViewState {
     pub agent: bool,
     pub fonts: Option<Vec<String>>,
     /// The extension whose panel this frame shows, and the one that was told so.
-    pub panel_shown: Option<String>,
-    pub panel_told: Option<String>,
+    pub panel_shown: Vec<String>,
+    pub panel_told: Vec<String>,
     /// The extension whose page is open in place of the conversation.
     pub page_of: Option<String>,
+    /// The one whose page stands next to the conversation, and whether the window has room for both.
+    pub beside_of: Option<String>,
+    pub wide: bool,
     /// The place of the tasks is open: their page, or the session of one.
     pub tasks: bool,
     pub task: bool,
@@ -299,9 +302,11 @@ impl Default for ViewState {
             setup: None,
             agent: false,
             fonts: None,
-            panel_shown: None,
-            panel_told: None,
+            panel_shown: Vec::new(),
+            panel_told: Vec::new(),
             page_of: None,
+            beside_of: None,
+            wide: true,
             tasks: false,
             task: false,
             boxes: Default::default(),
@@ -452,6 +457,8 @@ impl App {
             self.view.thumbs.insert(copy, Some(texture));
         }
         self.check_tabs();
+        self.view.wide = ui.available_width() > 1000.0;
+        self.show_openers(ui.ctx());
         let (jump, new, side, files, find, save, next, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::CTRL, Key::K),
@@ -489,7 +496,7 @@ impl App {
         }
         let page = self.page_open().map(str::to_owned);
         if escape && self.view.jumping.is_none() && page.is_some() {
-            self.view.page_of = None;
+            self.close_page();
             self.view.focus_input = true;
         } else if escape && self.view.jumping.is_none() && self.tasks_open() {
             self.leave_tasks();
@@ -543,6 +550,11 @@ impl App {
             let main = tile(Margin { left: gap, right: gap, top: gap, bottom: gap });
             egui::CentralPanel::default().frame(main).show(ui, |ui| self.extension_page(ui, &id));
             return self.end_frame(ui);
+        }
+        if let Some(id) = self.beside_open().map(str::to_owned) {
+            let all = ui.available_width();
+            let p = Panel::right("beside").resizable(true).show_separator_line(!tiles).default_size((all * 0.55).round()).size_range(360.0..=(all - 400.0).max(360.0));
+            p.frame(tile(to_right)).show(ui, |ui| self.extension_page(ui, &id));
         }
         // A small window has no room for the files.
         self.view.room = self.project().is_some() && ui.available_width() > FILES + 520.0;
@@ -1001,7 +1013,8 @@ impl App {
         let mut find = self.view.find.take();
         let Some(Tab { path, page, since, compared: was, .. }) = self.view.tabs.all.get(at) else { return };
         let (mut edit, mut mention, mut full) = (None, false, self.view.full);
-        let (mut outside, mut save) = (false, false);
+        let (mut outside, mut save, mut opened) = (false, false, None);
+        let opener = self.opener_of(path);
         let own = self.edit_of(path);
         let (pencil, unsaved) = own.map_or((false, false), |e| (e.on, e.is_unsaved()));
         let changing = pencil || unsaved;
@@ -1029,6 +1042,11 @@ impl App {
                 }
                 if let Some(name) = &program {
                     outside = button(name).icon(Icon::Link).kind(Kind::Quiet).show(ui).on_hover_text("your own editor, from the settings").clicked();
+                }
+                if let Some((id, name)) = &opener
+                    && button(name).named(&format!("show in {name}")).icon(Icon::Play).kind(Kind::Quiet).show(ui).on_hover_text("show this file in the extension").clicked()
+                {
+                    opened = Some(id.clone());
                 }
                 mention = button("mention").icon(Icon::Plus).kind(Kind::Quiet).show(ui).on_hover_text("name this file in your message").clicked();
                 let facts = match page {
@@ -1195,6 +1213,10 @@ impl App {
         }
         if let (Some(on), Some(raw)) = (edit, raw) {
             self.set_edit(&path, &raw, on);
+        }
+        if let Some(id) = opened {
+            let file = self.project().map_or_else(|| path.clone().into(), |p| p.join(&path));
+            self.hand_over(&id, serde_json::json!({"event": "file", "file": file}));
         }
         if outside {
             self.open_in_editor(path);

@@ -260,7 +260,10 @@ pub fn code(ui: &mut Ui, i: usize, lang: &str, text: &str) {
                 ui.add_space(9.0);
                 let name = if lang.is_empty() { "text" } else { lang };
                 ui.add(Label::new(egui::RichText::new(name).size(t.small).color(t.muted)).selectable(false));
-                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| copy_button(ui, text));
+                ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                    copy_button(ui, text);
+                    open_button(ui, lang, text);
+                });
             })
             .response
             .rect;
@@ -271,6 +274,26 @@ pub fn code(ui: &mut Ui, i: usize, lang: &str, text: &str) {
             });
         });
     });
+}
+
+/// The extensions that can show code, by its language: the folder and the name of each.
+pub type Openers = std::sync::Arc<Vec<(String, String, String)>>;
+
+/// The code that the user wants to see in an extension.
+#[derive(Clone, Default)]
+pub struct Opened {
+    pub of: String,
+    pub lang: String,
+    pub text: String,
+}
+
+/// A button for an extension that can show this code.
+fn open_button(ui: &mut Ui, lang: &str, text: &str) {
+    let all = ui.data(|d| d.get_temp::<Openers>(egui::Id::NULL)).unwrap_or_default();
+    let Some((_, of, name)) = all.iter().find(|(l, ..)| l.eq_ignore_ascii_case(lang)) else { return };
+    if button(name).named(&format!("show in {name}")).icon(Icon::Play).kind(Kind::Quiet).show(ui).clicked() {
+        ui.data_mut(|d| d.insert_temp(egui::Id::NULL, Opened { of: of.clone(), lang: lang.to_lowercase(), text: text.to_owned() }));
+    }
 }
 
 /// Code or other text that keeps its lines, in a box of at most this height.

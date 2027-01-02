@@ -277,7 +277,8 @@ impl App {
         let rest = text.strip_prefix('/')?;
         let rest = rest.strip_prefix("skill:").unwrap_or(rest);
         let (name, question) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-        Some(self.skills.all.iter().find(|s| s.name == name)?.prompt(question.trim()))
+        let tools = self.config.cmd || self.config.web || !self.offered().is_empty();
+        Some(self.skills.all.iter().find(|s| s.name == name)?.prompt(question.trim(), tools))
     }
 
     fn last_reply(&self) -> Option<&str> {

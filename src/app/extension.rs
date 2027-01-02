@@ -14,7 +14,8 @@ use eframe::egui::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 pub fn paint(icon: &Drawing, painter: &Painter, rect: Rect, color: egui::Color32) {
@@ -28,6 +29,11 @@ pub fn paint(icon: &Drawing, painter: &Painter, rect: Rect, color: egui::Color32
 const PATIENCE: Duration = Duration::from_secs(60);
 /// What a button for choosing tells Huli. The extension gets a `submit` with what was chosen.
 const PICK: &str = "pick";
+/// The keys that a screen gets. Letters come as a text.
+const KEYS: [egui::Key; 12] = {
+    use egui::Key::*;
+    [Enter, Backspace, Delete, Tab, ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Home, End, PageUp, PageDown]
+};
 
 /// One use of a tool that an extension works on.
 pub struct Call {
@@ -59,7 +65,8 @@ impl App {
             r.end();
         }
         // The next one has to hear that its panel is open.
-        self.view.panel_told.take_if(|open| open == id);
+        self.view.panel_told.retain(|open| open != id);
+        self.view.pictures.screens.retain(|(of, _), _| of != id);
     }
 
     pub fn turned_on(&self) -> impl Iterator<Item = &Extension> {
@@ -122,18 +129,24 @@ impl App {
     pub fn hear_extensions(&mut self) {
         self.hear_tools();
         let (mut insert, mut said) = (String::new(), None);
-        let mut open = None;
+        let mut open = Vec::new();
         for (id, r) in &self.running {
             let mut s = r.shown.lock().unwrap();
             insert += &std::mem::take(&mut s.insert);
             said = s.say.take().or(said);
-            if std::mem::take(&mut s.open) && r.extension.page {
-                open = Some(id.clone());
+            if let Some(wanted) = s.open.take().filter(|_| r.extension.page) {
+                open.push((id.clone(), r.extension.beside, wanted));
             }
         }
-        if open.is_some() {
-            self.view.page_of = open;
-            self.leave_settings();
+        for (id, beside, wanted) in open {
+            let place = if beside { &mut self.view.beside_of } else { &mut self.view.page_of };
+            if wanted {
+                *place = Some(id);
+                self.leave_settings();
+            } else if place.as_ref() == Some(&id) {
+                *place = None;
+                self.view.focus_input = true;
+            }
         }
         if let Some(what) = said {
             self.said = Some((what.into(), Instant::now()));
@@ -148,17 +161,17 @@ impl App {
     /// Tells the extensions whose panel has opened or closed in this frame.
     pub fn tell_panels(&mut self) {
         self.tell_boxes(false);
-        let now = self.view.panel_shown.take();
+        let now = std::mem::take(&mut self.view.panel_shown);
         if now == self.view.panel_told {
             return;
         }
-        let tell = |id: &Option<String>, event: &str| {
-            if let Some(r) = id.as_ref().and_then(|id| self.running.get(id)) {
+        let tell = |all: &[String], without: &[String], event: &str| {
+            for r in all.iter().filter(|id| !without.contains(id)).filter_map(|id| self.running.get(id)) {
                 r.tell(json!({"event": event}));
             }
         };
-        tell(&self.view.panel_told, "close");
-        tell(&now, "open");
+        tell(&self.view.panel_told, &now, "close");
+        tell(&now, &self.view.panel_told, "open");
         self.view.pictures.next(0);
         self.view.panel_told = now;
     }
@@ -205,7 +218,7 @@ impl App {
                 break;
             }
             let side = Side::Extension(e.id.clone());
-            let on = if e.page { self.page_open() == Some(&e.id) } else { self.shows(&side) };
+            let on = if e.page { self.is_page_open(&e.id) } else { self.shows(&side) };
             let clicked = rail_button(ui, r, &|p, r, c| paint(&e.icon, p, r, c), &e.name, on).clicked();
             if self.is_marked(&e.id) {
                 dot(ui, r);
@@ -228,7 +241,7 @@ impl App {
         let all: Vec<Extension> = self.turned_on().cloned().collect();
         for e in all {
             let (r, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
-            let response = rail_button(ui, r, &|p, r, c| paint(&e.icon, p, r.shrink(2.0), c), &e.name, self.page_open() == Some(&e.id));
+            let response = rail_button(ui, r, &|p, r, c| paint(&e.icon, p, r.shrink(2.0), c), &e.name, self.is_page_open(&e.id));
             if self.is_marked(&e.id) {
                 dot(ui, r);
             }
@@ -261,7 +274,7 @@ impl App {
     }
 
     fn extension_panel(&mut self, ui: &mut Ui, id: &str) {
-        self.view.panel_shown = Some(id.to_owned());
+        self.view.panel_shown.push(id.to_owned());
         ui.spacing_mut().item_spacing.y = 0.0;
         if self.extension_trouble(ui, id) {
             return;
@@ -334,21 +347,74 @@ impl App {
 
     /// The extension whose page is open.
     pub fn page_open(&self) -> Option<&str> {
-        let id = self.view.page_of.as_deref().filter(|_| self.view.settings.is_none() && self.view.setup.is_none())?;
-        self.turned_on().any(|e| e.page && e.id == id).then_some(id)
+        let full = self.open_as(&self.view.page_of, false);
+        full.or_else(|| self.open_as(&self.view.beside_of, true).filter(|_| !self.view.wide))
+    }
+
+    /// The one whose page is open next to the conversation. A narrow window has no room for both.
+    pub fn beside_open(&self) -> Option<&str> {
+        self.open_as(&self.view.beside_of, true).filter(|_| self.view.wide && self.page_open().is_none())
+    }
+
+    fn open_as<'a>(&self, id: &'a Option<String>, beside: bool) -> Option<&'a str> {
+        let id = id.as_deref().filter(|_| self.view.settings.is_none() && self.view.setup.is_none())?;
+        self.turned_on().any(|e| e.page && e.beside == beside && e.id == id).then_some(id)
+    }
+
+    fn is_page_open(&self, id: &str) -> bool {
+        self.page_open() == Some(id) || self.beside_open() == Some(id)
+    }
+
+    /// Closes the page that stands in place of the conversation.
+    pub fn close_page(&mut self) {
+        if self.view.page_of.take().is_none() {
+            self.view.beside_of = None;
+        }
+    }
+
+    /// Tells the code boxes which extensions can show something, and hands over what the user has chosen there.
+    pub fn show_openers(&mut self, ctx: &egui::Context) {
+        let all = self.turned_on().flat_map(|e| e.opens.iter().map(|l| (l.clone(), e.id.clone(), e.name.clone())));
+        let all: crate::markdown::Openers = Arc::new(all.collect());
+        let opened = ctx.data_mut(|d| {
+            d.insert_temp(Id::NULL, all);
+            d.remove_temp::<crate::markdown::Opened>(Id::NULL)
+        });
+        if let Some(o) = opened {
+            self.hand_over(&o.of, json!({"event": "code", "language": o.lang, "text": o.text}));
+        }
+    }
+
+    /// The extension that can show this file, and its name.
+    pub fn opener_of(&self, path: &str) -> Option<(String, String)> {
+        let end = std::path::Path::new(path).extension()?.to_str()?.to_lowercase();
+        self.turned_on().find(|e| e.opens.contains(&end)).map(|e| (e.id.clone(), e.name.clone()))
+    }
+
+    /// Lets an extension show something of the user, who has clicked on that.
+    pub fn hand_over(&mut self, id: &str, what: Value) {
+        if let Some(r) = self.running.get(id) {
+            r.tell(what);
+        }
     }
 
     /// Opens the page, or closes it when it is open.
     fn toggle_page(&mut self, id: &str) {
-        let open = self.page_open() == Some(id);
-        self.view.page_of = (!open).then(|| id.to_owned());
+        let open = self.is_page_open(id);
+        let beside = self.turned_on().any(|e| e.id == id && e.beside);
+        let place = if beside { &mut self.view.beside_of } else { &mut self.view.page_of };
+        *place = (!open).then(|| id.to_owned());
+        if beside {
+            // It stands next to the conversation, and not next to a page of another one.
+            self.view.page_of = None;
+        }
         self.leave_settings();
         self.view.focus_input = open;
     }
 
     /// An extension in place of the conversation: its parts at the left, in the middle, and below.
     pub fn extension_page(&mut self, ui: &mut Ui, id: &str) {
-        self.view.panel_shown = Some(id.to_owned());
+        self.view.panel_shown.push(id.to_owned());
         ui.add_space(0.0);
         if self.running.get(id).is_none_or(|r| r.shown.lock().unwrap().count == 0 || r.shown.lock().unwrap().ended.is_some()) {
             ui.add_space(20.0);
@@ -410,6 +476,10 @@ impl App {
                 ui.painter().hline(r.response.rect.x_range(), r.response.rect.bottom(), line);
             }
             let frame = Frame::new().inner_margin(Margin { left: 24, right: 24, top: 14, bottom: 20 });
+            if let [Item::Screen { id: screen, file }] = &items[..] {
+                // It has edges of its own.
+                return pen.screen(ui, screen, file);
+            }
             if items.last().is_some_and(Item::fills) {
                 frame.show(ui, |ui| pen.items(ui, &items));
                 return;
@@ -499,7 +569,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(28.0);
                     let asks = self.config.access != Access::Full;
-                    text(ui, if asks { "tools for the model, which asks you before it uses one" } else { "tools for the model, without asking, because the access is full" }, t.small, if asks { t.muted } else { t.warning });
+                    text(ui, if asks { "tools for the model, which asks you before it uses one" } else { "tools for the model. in code mode it does not ask, because the access is full" }, t.small, if asks { t.muted } else { t.warning });
                 });
             }
             for o in e.offers().filter(|_| on) {
@@ -600,6 +670,50 @@ pub struct Pictures {
     frame: u64,
     /// The sound of the song that plays, and its file.
     sound: (String, Arc<OnceLock<Vec<u8>>>),
+    /// What the extensions draw themselves, by their folders and the parts.
+    screens: HashMap<(String, String), Screen>,
+}
+
+/// A picture that an extension draws again and again.
+#[derive(Default)]
+struct Screen {
+    /// The file of the picture that is shown, or about to be.
+    file: String,
+    shown: Option<egui::TextureHandle>,
+    /// The next picture, once another thread has read it. Only one is read at a time.
+    next: Arc<Mutex<Option<egui::ColorImage>>>,
+    reading: Arc<AtomicBool>,
+    /// The size it has been told, and the one since when.
+    told: [u32; 2],
+    size: ([u32; 2], f64),
+    /// Where the pointer was, and when that was told.
+    pointer: (egui::Vec2, f64),
+}
+
+impl Screen {
+    /// Takes the newest picture, and reads the next one.
+    fn refresh(&mut self, ctx: &egui::Context, file: &str) {
+        if let Some(image) = self.next.lock().unwrap().take() {
+            match &mut self.shown {
+                Some(texture) => texture.set(image, egui::TextureOptions::LINEAR),
+                None => self.shown = Some(ctx.load_texture("screen", image, egui::TextureOptions::LINEAR)),
+            }
+        }
+        if file.is_empty() {
+            (self.shown, self.file) = (None, String::new());
+        } else if self.file != file && !self.reading.swap(true, Ordering::AcqRel) {
+            self.file = file.to_owned();
+            let (path, next, reading, ctx) = (self.file.clone(), self.next.clone(), self.reading.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let image = crate::files::frame(path.as_ref());
+                if image.is_some() {
+                    *next.lock().unwrap() = image;
+                }
+                reading.store(false, Ordering::Release);
+                ctx.request_repaint();
+            });
+        }
+    }
 }
 
 /// What is heard at one moment.
@@ -889,6 +1003,77 @@ impl Pen<'_> {
         self.events.push(json!({"event": "click", "id": id}));
     }
 
+    /// A picture that the extension draws for exactly this place, and what the user does on it.
+    fn screen(&mut self, ui: &mut Ui, id: &str, file: &str) {
+        let (now, scale) = (ui.input(|i| i.time), ui.ctx().pixels_per_point());
+        let (r, _) = ui.allocate_exact_size(ui.available_size().max(vec2(8.0, 8.0)), Sense::hover());
+        let key = self.key.with(("screen", id));
+        let response = ui.interact(r, key, Sense::click_and_drag());
+        response.widget_info(|| WidgetInfo::labeled(egui::Role::Image, true, id));
+        let s = self.pictures.screens.entry((self.of.to_owned(), id.to_owned())).or_default();
+        s.refresh(ui.ctx(), file);
+        if let Some(texture) = &s.shown {
+            // While the place changes, the last picture keeps its shape.
+            let [w, h] = texture.resolution().map(|n| n as f32);
+            let fits = (r.width() * scale / w).min(r.height() * scale / h);
+            let fits = if (fits - 1.0).abs() < 0.02 { 1.0 } else { fits };
+            let place = Rect::from_min_size(r.min, vec2(w, h) * fits / scale);
+            ui.painter().with_clip_rect(r).image(texture.id(), place, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
+        }
+        // Its size is told once it stands still.
+        let size = [(r.width() * scale).round() as u32, (r.height() * scale).round() as u32];
+        if s.size.0 != size {
+            s.size = (size, now);
+        }
+        if s.told != size {
+            if s.told == [0, 0] || now - s.size.1 > 0.15 {
+                s.told = size;
+                self.events.push(json!({"event": "size", "id": id, "width": size[0], "height": size[1], "scale": scale}));
+            } else {
+                ui.ctx().request_repaint_after(Duration::from_millis(160));
+            }
+        }
+        let mut tell = |what: &str, more: Value| {
+            let mut event = json!({"event": "screen", "id": id, "what": what});
+            event.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+            self.events.push(event);
+        };
+        let at = |p: egui::Pos2| (p - r.min) * scale;
+        if let Some(p) = response.interact_pointer_pos().or(response.hover_pos()).map(at) {
+            let (down, up, by) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.smooth_scroll_delta()));
+            // Many movements in a row are told as one.
+            if s.pointer.0 != p && (now - s.pointer.1 > 0.04 || down || up) {
+                s.pointer = (p, now);
+                tell("move", json!({"x": p.x, "y": p.y}));
+            } else if s.pointer.0 != p {
+                ui.ctx().request_repaint_after(Duration::from_millis(40));
+            }
+            if down && response.contains_pointer() {
+                response.request_focus();
+                tell("down", json!({"x": p.x, "y": p.y}));
+            }
+            if up {
+                tell("up", json!({"x": p.x, "y": p.y}));
+            }
+            if by != egui::Vec2::ZERO && response.contains_pointer() {
+                tell("scroll", json!({"x": p.x, "y": p.y, "dx": -by.x * scale, "dy": -by.y * scale}));
+            }
+        }
+        if response.has_focus() {
+            let all = egui::EventFilter { tab: true, horizontal_arrows: true, vertical_arrows: true, escape: false };
+            ui.memory_mut(|m| m.set_focus_lock_filter(key, all));
+            for e in ui.input(|i| i.events.clone()) {
+                match e {
+                    egui::Event::Text(text) | egui::Event::Paste(text) => tell("text", json!({"text": text})),
+                    egui::Event::Key { key, pressed: true, modifiers, .. } if !modifiers.command && KEYS.contains(&key) => {
+                        tell("key", json!({"key": key.name(), "shift": modifiers.shift}));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     fn item(&mut self, ui: &mut Ui, i: &Item) {
         let t = t();
         match i {
@@ -923,6 +1108,7 @@ impl Pen<'_> {
                     self.boxes.show(ui, self.key.with(("box", id)), (self.of, id), text, file, *focus);
                 });
             }
+            Item::Screen { id, file } => self.screen(ui, id, file),
             Item::Choice { id, value, items } => {
                 let all: Vec<(Icon, &str)> = items.iter().map(|e| (Icon::named(&e.icon).unwrap_or(Icon::File), e.text.as_str())).collect();
                 let now = items.iter().position(|e| e.id == *value).unwrap_or(0);

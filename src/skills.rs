@@ -26,13 +26,15 @@ impl Skill {
         self.body.trim()
     }
 
-    /// The message to send for a question that uses this skill.
-    pub fn prompt(&self, question: &str) -> String {
+    /// The message to send for a question that uses this skill, and whether the chat has tools.
+    pub fn prompt(&self, question: &str, tools: bool) -> String {
         let folder = self.path.parent().unwrap_or(Path::new("/")).display();
+        let can = match tools {
+            true => "You cannot open the files of the user in this chat, and only have the tools that you are given.",
+            false => "There are no tools in this chat: you cannot run commands or open files. Tell the user what to do instead.",
+        };
         let mut s = format!(
-            "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {folder}.\n\n{}\n</skill>\n\n\
-             There are no tools in this chat: you cannot run commands or open files. \
-             Tell the user what to do instead.",
+            "<skill name=\"{}\" location=\"{}\">\nReferences are relative to {folder}.\n\n{}\n</skill>\n\n{can}",
             self.name,
             self.path.display(),
             self.body.trim(),
@@ -142,7 +144,8 @@ mod tests {
         let p = PathBuf::from("/s/tidy/SKILL.md");
         let s = parse(p.clone(), "---\nname: tidy\ndescription: >\n  Clean up\n  a folder.\nlicense: MIT\n---\n\nDo it.\n").unwrap();
         assert_eq!((s.name.as_str(), s.about.as_str(), s.body.trim()), ("tidy", "Clean up a folder.", "Do it."));
-        let sent = s.prompt("my desk");
+        let sent = s.prompt("my desk", false);
+        assert!(sent.contains("There are no tools") && !s.prompt("my desk", true).contains("There are no tools"));
         assert!(sent.starts_with("<skill name=\"tidy\" location=\"/s/tidy/SKILL.md\">") && sent.ends_with("\n\nmy desk"));
         assert_eq!(parse(p.clone(), "---\ndescription: \"a: b\"\n---\nx").unwrap().about, "a: b");
         assert_eq!(parse(p.clone(), "---\nname: tidy\n---\nx"), None, "no description");

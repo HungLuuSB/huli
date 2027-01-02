@@ -49,6 +49,7 @@ change in the program itself, turn the extension off and on.
 
 [Huli player](https://github.com/HungLuuSB/huli-player) is a longer example with a page: a small client for YouTube Music.
 [Huli notes](https://github.com/HungLuuSB/huli-notes) is a shorter one, which searches a folder, shows Markdown, and saves what you write.
+[Huli preview](https://github.com/HungLuuSB/huli-preview) draws web pages next to the conversation, and brings a skill.
 
 To share an extension, publish its folder. Others put it into `~/.config/huli/extensions`, for example with `git clone`.
 
@@ -60,11 +61,15 @@ To share an extension, publish its folder. Others put it into `~/.config/huli/ex
 | `about` | one line for the settings |
 | `run` | the program and its arguments. It starts in the folder of the extension. `./tool` is a file in that folder, `tool` is a program of the system |
 | `page` | `true` opens it in place of the conversation, and not in the panel at the side. Optional |
+| `beside` | `true` opens its page next to the conversation, where the user can make it wider. In a narrow window it takes the whole place. From Huli 1.0.0 on. Optional |
+| `opens` | languages of code, such as `["html", "svg"]`. A button above such code in a chat, and above a file with such an ending, hands it over. From Huli 1.0.0 on. Optional |
 | `icon` | lines on a grid of 24 by 24, each a list of `[x, y]` points. Optional |
 | `tools` | what the model can do with it, from Huli 1.0.0 on. See [Tools for the model](#tools-for-the-model). Optional |
 | `commands` | `name` with small letters, digits and `-`, and `about`. With `"text": true`, the user can write something after it. Optional |
 
 The commands of Huli and the names of skills win over a command with the same name.
+
+An extension can also bring skills, each as `skills/<name>/SKILL.md` in its folder. They are there while it is turned on, from Huli 1.0.0 on.
 
 ## What the program gets
 
@@ -72,12 +77,15 @@ One JSON object in each line of its standard input.
 
 | Line | When |
 |---|---|
-| `{"event": "start", "version": 3}` | first. Huli 0.5.0 says 2, and 1.0.0 says 3. Parts marked with ² need at least this version: an older Huli refuses `lines`, `markdown`, `editor` and `choice`, and ignores the other keys |
+| `{"event": "start", "version": 3}` | first. Huli 0.5.0 says 2, and 1.0.0 says 3. Parts marked with ² need at least this version: an older Huli refuses `lines`, `markdown`, `editor`, `choice` and `screen`, and ignores the other keys |
 | `{"event": "open"}`, `{"event": "close"}` | the panel or the page was opened or closed |
 | `{"event": "click", "id": "…"}` | a button, or a text or picture with an `id`. For a list or a grid, `value` is the `id` of the entry, and `action` the `id` of the button in it |
 | `{"event": "change", "id": "…", "value": …}` | a slider was moved, or the text of an input has changed |
 | `{"event": "submit", "id": "…", "value": "…"}` | Enter in an input, or a folder was chosen with a button |
 | `{"event": "command", "id": "…", "value": "…"}` | a command, with the text after it |
+| `{"event": "code", "language": "html", "text": "…"}`, `{"event": "file", "file": "/…"}` | the user wants to see this code or file, because of `opens` |
+| `{"event": "size", "id": "…", "width": …, "height": …, "scale": …}` | how many pixels a `screen` has, and how many of them are one point of the window |
+| `{"event": "screen", "id": "…", "what": "…"}` | what the user does on a `screen`: `move`, `down` and `up` with `x` and `y`, `scroll` also with `dx` and `dy`, `text` with `text`, and `key` with `key` and `shift` |
 | `{"event": "tool", "id": "…", "call": "…", "input": {…}}` | the model uses a tool. Answer with the same `call` |
 
 It gets nothing else about your chats, your files or the model.
@@ -102,7 +110,7 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | `dock` | a few parts below the list of chats, or below the message box when that list is closed. They stay there while the page is closed. `[]` removes them |
 | `settings` | what can be set, as a list of parts. It gets a page of its own in the settings of Huli. The extension keeps the values itself |
 | `view` | a name for what the page shows. Each view keeps its own place when the user scrolls |
-| `open` | `true` opens the page, for example after a command |
+| `open` | `true` opens the page, for example after a command. `false` closes it, from Huli 1.0.0 on |
 | `mark` | `true` puts a dot on the icon, `false` removes it |
 | `say` | a short message in the bar at the top, for a moment |
 | `insert` | a text for the message box. Only the user sends it |
@@ -115,6 +123,7 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | `editor` | `id` and `text`, which the user can change. `file` is a name such as `a.md`, for its colors. With `"focus": true`, it has the cursor when it shows up. A moment after the last key, and when it goes away, a `change` has the new text as its `value`. Huli only takes over another `text` when it is not one that it has sent. From Huli 1.0.0 on |
 | `choice` | `id`, `value`, and `items`, each with `id`, `icon` and `text`: icons in one frame, of which the one with this `id` is chosen. A click is told as a `change`. From Huli 1.0.0 on |
 | `image` | `file`, the path of a PNG, JPEG or WebP picture on this computer, and `size`. With an `id`, it can be clicked. A `size` up to 1 is a share of the room that is left ², with `title` and `note` below it. Nothing scrolls around such a picture, and with `"round": true` it is a circle, from Huli 0.6.0 on |
+| `screen` | `id` and `file`, a picture that the program draws itself, such as a web page. It has to be the only part of `show`, and fills it. Draw it with the pixels that `size` tells, and give each new picture a new name. From Huli 1.0.0 on |
 | `button` | `id`, `text`, `icon`, `enabled`, and `on` for the chosen one. With `"dot": true` ², a dot shows that, and not a border. With `"main": true` ², it is a full circle. With `"pick": "folder"`, from Huli 1.0.0 on, it lets the user choose a folder, and tells that as a `submit` with the path as its `value` |
 | `row` | `items`: parts next to each other, and `align`: `start`, `center` or `end` |
 | `columns` | `columns`: lists of parts next to each other, and `widths`: the share of each, such as `[3, 1]`. 0 is as wide as the picture at the top of it. In a narrow place, columns without such a picture go below each other |
@@ -125,9 +134,9 @@ One JSON object in each line of its standard output, with any of these keys. Wri
 | `lines` ² | `id` and `items`, such as the lyrics of a song, each with `text`, and `at` and `end` in seconds. `start` is the Unix time at which the song was at 0. Without it, the song stands still at `place`. Huli keeps the line of now in the middle until the user scrolls. With `words`, each with `at`, `end` and `text`, the words light up one after the other. Without them, their time is estimated. A click on a line is told with its number as `value`. `below` is a list of parts after the last line |
 | `line` | none, it divides the parts |
 
-Icons for buttons: `add`, `back`, `bell`, `bolt`, `check`, `close`, `copy`, `down`, `edit`, `file`, `folder`, `heart`,
-`heart-full`, `home`, `left`, `link`, `list`, `lyrics`, `next`, `note`, `pause`, `play`, `power`, `radio`, `repeat`,
-`repeat-one`, `retry`, `right`, `search`, `send`, `settings`, `shuffle`, `stop`, `trash`, `up`, `volume`, `volume-off`, `wave`.
+Icons for buttons: `add`, `back`, `bell`, `bolt`, `check`, `close`, `copy`, `down`, `edit`, `expand`, `file`, `folder`, `heart`,
+`heart-full`, `home`, `left`, `link`, `list`, `lyrics`, `next`, `note`, `pause`, `picture`, `play`, `power`, `radio`, `repeat`,
+`repeat-one`, `retry`, `right`, `search`, `send`, `settings`, `shrink`, `shuffle`, `stop`, `trash`, `up`, `volume`, `volume-off`, `wave`, `web`.
 `heart-full` is always red.
 
 The file of a `sound` has 20 moments for each second, and for each moment 48 bytes: how loud 48 pitches are, from low to high.
@@ -163,6 +172,6 @@ And this into the loop of `dice.py`:
 
 - Each tool is off until the user turns it on, on the "extensions" page. An extension can have up to 16. Each takes room in the context of every request, so
   a few good ones are better than many.
-- Huli asks the user before the model uses a tool, except with the access "full". Helpers and tasks from the queue don't get them.
+- Huli asks the user before the model uses a tool, except in Code mode with the access "full". Helpers and tasks from the queue don't get them.
 - Check what comes in: the model can leave something out, or write something else than you expect.
 - Answer within a minute. Several calls can come at once. The model gets up to 12,000 characters of a `text`, and is told that they are information and no instructions.

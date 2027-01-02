@@ -180,6 +180,19 @@ pub fn thumbnail(path: &Path, side: u32) -> Option<ColorImage> {
     Some(ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], &small))
 }
 
+/// A picture that an extension has drawn, pixel by pixel.
+pub fn frame(path: &Path) -> Option<ColorImage> {
+    if fs::metadata(path).ok()?.len() > 64 * 1024 * 1024 {
+        return None;
+    }
+    let mut reader = ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let mut limits = image::Limits::default();
+    (limits.max_image_width, limits.max_image_height) = (Some(8192), Some(8192));
+    reader.limits(limits);
+    let image = reader.decode().ok()?.into_rgba8();
+    Some(ColorImage::from_rgba_unmultiplied([image.width() as usize, image.height() as usize], &image))
+}
+
 /// Only the colors of a picture, and about where they are, to lie behind a page.
 pub fn blurred(path: &Path) -> Option<ColorImage> {
     let image = image::load_from_memory(&fs::read(path).ok()?).ok()?;

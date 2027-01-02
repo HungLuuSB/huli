@@ -48,6 +48,10 @@ pub struct Extension {
     pub tools: Vec<Ability>,
     /// Whether it opens in place of the conversation, and not at the side.
     pub page: bool,
+    /// Whether its page stands next to the conversation, so that both are in sight.
+    pub beside: bool,
+    /// The languages of code, such as `html`, that it can show. A button next to such code hands it over.
+    pub opens: Vec<String>,
     #[serde(skip)]
     pub folder: PathBuf,
 }
@@ -194,6 +198,7 @@ pub fn load(folder: &Path) -> Extensions {
 fn parse(text: &str) -> Result<Extension, String> {
     let mut e: Extension = serde_json::from_str(text).map_err(|e| e.to_string())?;
     e.name = e.name.trim().to_owned();
+    e.page |= e.beside;
     if e.name.is_empty() || e.name.chars().count() > 30 || e.name.chars().any(char::is_control) {
         return Err("its name has to have 1 to 30 letters".into());
     }
@@ -347,6 +352,12 @@ pub enum Item {
         focus: bool,
     },
     List { id: String, items: Vec<Entry> },
+    /// A picture that the extension draws, such as a page of a browser. It fills the room that is left, and what the
+    /// user does on it is told.
+    Screen {
+        id: String,
+        file: String,
+    },
     /// Cards with pictures.
     Grid {
         id: String,
@@ -381,7 +392,7 @@ impl Item {
     /// Whether it takes all the room that is left, so that nothing scrolls around it.
     pub fn fills(&self) -> bool {
         match self {
-            Item::Lines { .. } => true,
+            Item::Lines { .. } | Item::Screen { .. } => true,
             Item::Image { size, .. } => *size <= 1.0,
             Item::Columns { columns, .. } => columns.iter().flatten().any(Item::fills),
             _ => false,
@@ -487,8 +498,8 @@ struct Said {
     settings: Option<Vec<Item>>,
     /// What `show` is about. Each one keeps its own place while scrolling.
     view: Option<String>,
-    /// Shows the page.
-    open: bool,
+    /// Shows the page, or closes it.
+    open: Option<bool>,
     /// A mark on its icon.
     mark: Option<bool>,
     /// A text for the message box. Only the user sends it.
@@ -521,7 +532,7 @@ pub struct Shown {
     pub view: String,
     pub backdrop: String,
     pub sound: Sound,
-    pub open: bool,
+    pub open: Option<bool>,
     /// How often any of that was sent.
     pub count: u64,
     pub mark: bool,
@@ -669,7 +680,7 @@ fn read(out: impl Read, name: &str, state: &Mutex<Shown>, ctx: &egui::Context) {
                 s.view = said.view.unwrap_or(std::mem::take(&mut s.view));
                 s.backdrop = said.backdrop.unwrap_or(std::mem::take(&mut s.backdrop));
                 s.sound = said.sound.unwrap_or(std::mem::take(&mut s.sound));
-                s.open |= said.open;
+                s.open = said.open.or(s.open);
                 s.mark = said.mark.unwrap_or(s.mark);
                 s.say = said.say.map(|t| t.chars().take(200).collect()).or(s.say.take());
                 if let Some(a) = said.answer.filter(|_| s.answers.len() < 100) {

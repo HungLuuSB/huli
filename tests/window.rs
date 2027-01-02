@@ -4093,6 +4093,93 @@ for line in sys.stdin:
 }
 
 #[test]
+fn an_extension_draws_a_page_next_to_the_conversation() {
+    let (port, seen) = fake_server();
+    let mut w = Window::open("extension-beside", port, "none");
+    w.see("ready");
+    let folder = w.dir.join("config/extensions/den");
+    std::fs::create_dir_all(folder.join("skills/dig")).unwrap();
+    std::fs::write(folder.join("skills/dig/SKILL.md"), "---\nname: dig\ndescription: Digs a den\n---\nDig deep.").unwrap();
+    for (name, color) in [("a.png", [200, 90, 20]), ("b.png", [20, 90, 200])] {
+        image::RgbImage::from_pixel(64, 40, image::Rgb(color)).save(folder.join(name)).unwrap();
+    }
+    let about = r#"{"name": "den", "beside": true, "opens": ["html"], "run": ["sh", "den.sh"]}"#;
+    let script = r#"
+p=a
+while read -r e; do
+    echo "$e" >> got
+    case "$e" in
+        *'"event":"code"'*|*'"event":"file"'*) p=b; echo '{"open": true}' ;;
+        *'"id":"away"'*) echo '{"open": false}' ;;
+    esac
+    echo '{"top": [{"type": "button", "id": "away", "text": "put away"}], "show": [{"type": "screen", "id": "page", "file": "'$PWD'/'$p'.png"}]}'
+done"#;
+    std::fs::write(folder.join("den.sh"), script).unwrap();
+    std::fs::write(folder.join("extension.json"), about).unwrap();
+    let got = |w: &mut Window, line: &str| {
+        w.until(line, |_| std::fs::read_to_string(folder.join("got")).is_ok_and(|g| g.lines().any(|l| l.contains(line))));
+    };
+    let count = |line: &str| std::fs::read_to_string(folder.join("got")).unwrap().lines().filter(|l| l.contains(line)).count();
+    w.click("settings");
+    w.click("extensions settings");
+    w.click("turn on den");
+    w.click("close");
+
+    // The skill that it brings is there, and a button hands over code of its language.
+    w.write("/dig a hole\n```html\n<b>fox</b>\n```\n");
+    w.h.key_press(Key::Enter);
+    w.see("show in den");
+    assert!(seen.chats.lock().unwrap().iter().any(|c| c.to_string().contains("Dig deep.")));
+    w.h.get_all_by_label("show in den").next().unwrap().click();
+    got(&mut w, r#"{"event":"code","language":"html","text":"<b>fox</b>"}"#);
+
+    // The page stands at the right, and the conversation stays.
+    w.see("put away");
+    got(&mut w, r#"{"event":"open"}"#);
+    got(&mut w, r#""event":"size","height""#);
+    let place = w.h.get_by_label("page").rect();
+    let composer = w.h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+    assert!(place.left() > composer.right() && place.width() > 300.0 && place.height() > 400.0, "{place:?} {composer:?}");
+
+    // What the user does on it is told, from its left upper corner on.
+    let at = place.min + egui::vec2(40.0, 30.0);
+    w.h.event(Event::PointerMoved(at));
+    w.h.run_steps(8);
+    for pressed in [true, false] {
+        w.h.event(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        w.h.run_steps(2);
+    }
+    got(&mut w, r#""what":"down","x":40.0,"y":30.0"#);
+    got(&mut w, r#""what":"up""#);
+    w.h.event(Event::Text("vixen".into()));
+    w.h.key_press(Key::Backspace);
+    w.h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -50.0), phase: egui::TouchPhase::Move, modifiers: Modifiers::NONE, source: egui::MouseWheelSource::Unknown });
+    w.h.run_steps(8);
+    got(&mut w, r#""text":"vixen""#);
+    got(&mut w, r#""key":"Backspace""#);
+    got(&mut w, r#""what":"scroll""#);
+
+    // Another chat leaves it open, and it can close itself.
+    let opened = count(r#"{"event":"open"}"#);
+    w.h.key_press_modifiers(Modifiers::CTRL, Key::N);
+    w.h.run_steps(5);
+    assert!(w.shows("put away"));
+    w.click("put away");
+    w.until("it is closed", |h| h.query_by_label("put away").is_none());
+    got(&mut w, r#"{"event":"close"}"#);
+    assert_eq!(count(r#"{"event":"open"}"#), opened);
+
+    // Its icon opens it again. In a narrow window it takes the whole place.
+    w.click("den");
+    w.see("put away");
+    w.h.set_size(egui::vec2(900.0, 700.0));
+    w.h.run_steps(5);
+    assert!(w.shows("put away") && w.h.query_by_role(egui::accesskit::Role::MultilineTextInput).is_none());
+    w.h.key_press(Key::Escape);
+    w.until("it is closed", |h| h.query_by_label("put away").is_none());
+}
+
+#[test]
 fn an_extension_adds_a_panel_and_commands() {
     let (port, _) = fake_server();
     let mut w = Window::open("extension", port, "none");
