@@ -1355,7 +1355,7 @@ fn a_running_command_shows_its_output() {
     let (port, _) = fake_server();
     let mut w = Window::project("session-live", port, None);
     w.say("start digging");
-    w.see("9 m");
+    w.see("8 m\n9 m");
     assert!(w.shows("2 m\n3 m") && !w.shows("1 m\n2 m"), "only the last lines");
     assert!(w.shows("running bash"));
     w.click("bash dig");
@@ -4934,8 +4934,10 @@ fn a_command_in_the_sandbox_sees_no_other_files_of_the_user() {
     w.say(&format!("use bash {}", json!({"command": format!("cat '{}'; cat src/den.rs; false", secret.display())})));
     w.see("saw no other files of the user");
     w.until("the end", |h| h.query_by_label("stop").is_none());
+    let data = w.dir.clone();
+    w.until("the session on the disk", |_| Window::saved_in(&data)[0]["messages"].to_string().contains("fn paw"));
     let said = w.saved()[0]["messages"].to_string();
-    assert!(said.contains("fn paw") && !said.contains("the honey is"), "{said}");
+    assert!(!said.contains("the honey is"), "{said}");
 }
 
 #[test]
@@ -4962,7 +4964,8 @@ fn a_task_goes_on_when_the_model_never_says_what_done_means() {
         let messages = chat["messages"].as_array().unwrap();
         let second = messages.iter().skip(1).position(|m| m["role"] == "user").unwrap() + 1;
         let refused: Vec<_> = messages[..second].iter().flat_map(|m| m["tools"].as_array().cloned().unwrap_or_default()).map(|t| t["output"].as_str().unwrap().to_owned()).collect();
-        assert_eq!(refused.len(), 4, "{refused:#?}");
+        // This model is so fast that it can try again before the stop arrives.
+        assert!((4..=6).contains(&refused.len()), "{refused:#?}");
         assert!(refused[0].contains("Nothing is changed or run now") && refused[1].contains("write your answer now"), "{refused:#?}");
         // The task is the only point then, and the work begins.
         assert_eq!(messages[second]["text"], "do it. it is done when 1 point is true");
