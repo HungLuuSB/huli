@@ -145,7 +145,7 @@ footer nav a:hover { color: var(--ink); }
 
 /* Things rise a little when they come into sight, where the browser can do that by itself. */
 @supports (animation-timeline: view()) {
-  @media (prefers-reduced-motion: no-preference) {
+@media (prefers-reduced-motion: no-preference) {
     @keyframes rise { from { opacity: 0; translate: 0 28px; } }
     section > .head, .tile, .fan, .low { animation: rise linear both; animation-timeline: view(); animation-range: entry 0% entry 55%; }
     .one .tile { animation: none; }
@@ -169,6 +169,7 @@ footer nav a:hover { color: var(--ink); }
   #themes button[aria-pressed=true] { font-size: 14px; gap: .6rem; }
   #themes i { width: 18px; height: 18px; }
   .pick button { padding-inline: .8rem; }
+  .names span { display: none; }
   /* Only the middle of the window, large enough to read. */
   .head p span { display: inline; }
   .shot a { aspect-ratio: 1580 / 940; }
@@ -263,7 +264,7 @@ footer nav a:hover { color: var(--ink); }
 </div>
 <div class="tile numbers">
   <div class="cell"><b>0.09 s</b>opening time</div>
-  <div class="cell"><b>56 MB</b>memory usage</div>
+  <div class="cell"><b>60 MB</b>memory usage</div>
   <div class="cell"><b>24 MB</b>video memory</div>
   <div class="cell"><b>0%</b>idle CPU use</div>
 </div>
@@ -292,7 +293,8 @@ footer nav a:hover { color: var(--ink); }
     <a class="card far" style="--at:-2" href="ethereal/dice.webp" aria-label="dice"><img data-pic="dice" src="ethereal/dice.webp" width="1920" height="1200" loading="lazy" alt="A small panel with a button that rolls a die, next to a chat in which the model rolled two dice"></a>
     <a class="card" style="--at:-1" href="ethereal/notes.webp" aria-label="huli notes"><img data-pic="notes" src="ethereal/notes.webp" width="1920" height="1200" loading="lazy" alt="A note with a table and code, next to the list of all notes"></a>
     <a class="card" style="--at:0" href="ethereal/player.webp" aria-label="huli player" aria-current=true><img data-pic="player" src="ethereal/player.webp" width="1920" height="1200" loading="lazy" alt="A search in Huli player, with the song that plays below it"></a>
-    <a class="card" style="--at:1" href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md" aria-label="your own"><code aria-label="A short Python program that shows a text and a button"><span><b>import</b> json, sys
+    <a class="card" style="--at:1" href="ethereal/preview.webp" aria-label="huli preview"><img data-pic="preview" src="ethereal/preview.webp" width="1920" height="1200" loading="lazy" alt="A dashboard with four large numbers, charts and a table, next to the chat in which the model made it"></a>
+    <a class="card far" style="--at:2" href="https://github.com/HungLuuSB/huli/blob/master/EXTENSIONS.md" aria-label="your own"><code aria-label="A short Python program that shows a text and a button"><span><b>import</b> json, sys
 
 <b>for</b> line <b>in</b> sys.stdin:
     event = json.loads(line)
@@ -307,8 +309,9 @@ footer nav a:hover { color: var(--ink); }
   </div>
 <div class="pick names" role="group" aria-label="extension">
   <button type="button" aria-pressed="false">dice</button>
-  <button type="button" aria-pressed="false">huli notes</button>
-  <button type="button" aria-pressed="true">huli player</button>
+  <button type="button" aria-pressed="false"><span>huli </span>notes</button>
+  <button type="button" aria-pressed="true"><span>huli </span>player</button>
+  <button type="button" aria-pressed="false"><span>huli </span>preview</button>
   <button type="button" aria-pressed="false">your own</button>
 </div>
 <div class="about" aria-live="polite">
@@ -335,6 +338,14 @@ footer nav a:hover { color: var(--ink); }
         <div class="tile cell"><h3>for the model</h3><ul><li>Plays a song, an album or a mood</li><li>Pauses, or goes to the next song</li><li>Knows what plays, and comes next</li></ul></div>
       </div>
       <p class="note"><a href="https://github.com/HungLuuSB/huli-player">Get huli player</a>, and turn it on in the settings</p>
+    </div>
+    <div class="one">
+      <p class="cell"><span>Dashboards and small apps that the model makes, </span><span>next to your chats. They open without internet.</span></p>
+      <div class="grid r2">
+        <div class="tile cell"><h3>for you</h3><ul><li>Click and scroll in the whole page</li><li>Save it as PNG or as one HTML file</li><li>Start a clear report using /report</li></ul></div>
+        <div class="tile cell"><h3>for the model</h3><ul><li>Shows a page, and then changes it</li><li>Learns what is still broken there</li><li>Makes charts from your Excel file</li></ul></div>
+      </div>
+      <p class="note"><a href="https://github.com/HungLuuSB/huli-preview">Get huli preview</a>, it needs Chrome or a relative</p>
     </div>
     <div class="one">
       <p class="cell"><span>A folder with a program. Huli tells it what you </span><span>do, and it tells Huli what to show. That's all.</span></p>
